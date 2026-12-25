@@ -1,11 +1,12 @@
 //! Scene-linear radiance stays untouched until the native display pass.
 use super::{NativeContext, NativeSubmission, NativeTexture, Result, invalid};
+use crate::native::runtime::compute::{ComputeBatch, SurfacePool};
 use crate::{
     NativeShaderBatch, ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderExtent,
     ShaderKernel, ShaderPass, ShaderPipeline, ShaderResource, ShaderResourceKind as R,
     ShaderSources, ShaderTextureFormat as F,
 };
-use std::time::Instant;
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 /// SDR response curve applied before the single linear-to-sRGB conversion.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,12 +48,16 @@ impl RayDisplay {
 pub(super) struct Display {
     settings: RayDisplay,
     pipeline: ShaderPipeline,
+    // The viewport owns the meter scratch, never the previous frame's gain.
+    // A new batch can lease only textures no longer pinned by a submission.
+    surfaces: Rc<RefCell<SurfacePool>>,
 }
 impl Display {
-    pub(super) fn new(size: [u32; 2], settings: RayDisplay) -> Result<Self> {
+    pub(super) fn new(ctx: &NativeContext, size: [u32; 2], settings: RayDisplay) -> Result<Self> {
         Ok(Self {
             settings,
             pipeline: pipeline(size, settings)?,
+            surfaces: Rc::new(RefCell::new(SurfacePool::new(ctx))),
         })
     }
     pub(super) fn update(&mut self, size: [u32; 2], settings: RayDisplay) -> Result<()> {
@@ -81,7 +86,10 @@ pub(super) fn submit(
     jobs: &mut Vec<NativeSubmission>,
 ) -> Result<()> {
     let start = Instant::now();
-    let mut b = NativeShaderBatch::new(ctx);
+    let mut b = NativeShaderBatch {
+        context: ctx.clone(),
+        batch: ComputeBatch::with_surfaces(Rc::clone(&encode.surfaces)),
+    };
     let [lo, hi] = encode.settings.auto_exposure.unwrap_or_default();
     let (w, h) = color.size();
     let [mw, mh] = meter_size([w, h]);

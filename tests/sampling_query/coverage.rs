@@ -1134,6 +1134,116 @@ fn sparse_lighting_finishes_the_camera_pass_on_partial_local_tiles() -> Result<(
 }
 
 #[test]
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn ray_display_queue_ahead_preserves_exposure_and_rr_across_edits() -> Result<()> {
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            model: Mat4::IDENTITY,
+            motion_id: 1,
+            material: 0,
+        }],
+        materials: &[pbr::Material {
+            color: [1.; 4],
+            metallic: 0.,
+            ..Default::default()
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let settings = pbr::RaySettings {
+        mode: TransportMode::Path,
+        filter: Some(RayFilter::Rtxpt(RayModel::F)),
+        ..Default::default()
+    };
+    let draw = |queued: bool| -> Result<_> {
+        let mut renderer = Renderer3D::new(&ctx);
+        let mut pending = None;
+        let mut targets = Vec::new();
+        for frame in 0..6 {
+            // Change meter dimensions while the preceding frame is still in flight.
+            let size = if frame < 4 { [137, 97] } else { [265, 129] };
+            let target = ctx.create_texture(size[0], size[1])?;
+            renderer.set_ray_display(pbr::RayDisplay {
+                tone_map: pbr::RayToneMap::Hable,
+                auto_exposure: match frame {
+                    1 => Some([-2., -1.]),
+                    3 => None,
+                    _ => Some([-4., 6.]),
+                },
+            })?;
+            let lights = [Light::lux(
+                [0., 0., -1.],
+                if frame < 2 {
+                    [4., 0., 0.]
+                } else {
+                    [0., 0., 4.]
+                },
+            )];
+            let result = if frame == 0 || frame == 4 {
+                scene.render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View::default(),
+                    settings,
+                    &lights,
+                )?
+            } else {
+                renderer.render_ray_poses(&target, View::default(), &lights)?
+            };
+            targets.push(target);
+            if queued {
+                if let Some(previous) = pending.replace(result) {
+                    previous.wait()?;
+                }
+            } else {
+                result.wait()?;
+            }
+        }
+        if let Some(last) = pending {
+            last.wait()?;
+        }
+        let mut displays = Vec::new();
+        for target in targets {
+            displays.push(target.readback()?.readback()?.pixels);
+        }
+        assert_ne!(displays[0], displays[1], "exposure edit had no effect");
+        let raw = device.read_f32(renderer.ray_transport_output().ok_or("missing radiance")?)?;
+        assert!(raw.iter().any(|p| p[2] > p[0] + 0.1));
+        Ok((
+            raw,
+            device.read_f32(renderer.ray_output().ok_or("missing RR")?)?,
+            displays,
+        ))
+    };
+    let serial = draw(false)?;
+    let queued = draw(true)?;
+    assert!(serial.0 == queued.0, "current radiance was overwritten");
+    assert!(
+        serial.1 == queued.1,
+        "RR used a different color or guide frame"
+    );
+    for (frame, (expected, actual)) in serial.2.iter().zip(&queued.2).enumerate() {
+        assert!(expected == actual, "display mismatch at frame {frame}");
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn local_keeps_sheet_sun_and_sky_in_rtxpt_input() -> Result<()> {
     if std::env::var_os("TILEINK_DLSS_RR").is_none() {
         return Ok(());

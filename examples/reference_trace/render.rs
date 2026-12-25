@@ -258,5 +258,5 @@ fn serve(dir: &std::path::Path) -> Result<()> {
         println!("TILEINK {reply}");
         io::stdout().flush()?;
     }
-    Ok(())
+    session.finish()
 }

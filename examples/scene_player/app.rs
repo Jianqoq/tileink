@@ -33,6 +33,7 @@ struct Options {
     filter: Option<Filter>,
     max_bounces: Option<u32>,
     trace_percent: Option<u32>,
+    queue_ahead: bool,
     roulette: Option<bool>,
     smoke: Option<PathBuf>,
 }
@@ -60,6 +61,7 @@ impl Options {
         let mut filter = None;
         let mut max_bounces = None;
         let mut trace_percent = None;
+        let mut queue_ahead = false;
         let mut roulette = None;
         let mut size = [1280, 720];
         let mut smoke = None;
@@ -84,6 +86,7 @@ impl Options {
                     let value = args.next().ok_or("Missing lighting percentage")?;
                     trace_percent = Some(parse_rate(&value.to_string_lossy())?);
                 }
+                Some("--queue-ahead") => queue_ahead = true,
                 Some("--roulette") => roulette = Some(true),
                 Some("--no-roulette") => roulette = Some(false),
                 Some("--raw") => filter = Some(Filter::Off),
@@ -95,7 +98,7 @@ impl Options {
                 }
                 Some("--help" | "-h") => {
                     println!(
-                        "scene_player [scene.json | folder] [--size WIDTHxHEIGHT] [--raw | --rr] [--max-bounces N] [--trace-percent 100|75|50|25] [--roulette | --no-roulette] [--smoke folder]"
+                        "scene_player [scene.json | folder] [--size WIDTHxHEIGHT] [--raw | --rr] [--max-bounces N] [--trace-percent 100|75|50|25] [--roulette | --no-roulette] [--queue-ahead] [--smoke folder]"
                     );
                     return Ok(None);
                 }
@@ -116,6 +119,7 @@ impl Options {
             filter,
             max_bounces,
             trace_percent,
+            queue_ahead,
             roulette,
             smoke,
         }))
@@ -223,6 +227,7 @@ pub fn run() -> Result {
     if frame.trace_percent.unwrap_or(100) != 100 && !frame.can_subsample() {
         return Err("Sparse lighting requires --rr, 1 SPP and cache Off".into());
     }
+    frame.queue_ahead |= opt.queue_ahead;
     frame.single_frame = false;
     frame.reset = true;
     let mut camera = Camera::new(Mat4::from_cols_array(&frame.view))?;
@@ -389,6 +394,7 @@ pub fn run() -> Result {
             break;
         }
     }
+    session.finish()?;
     host.finish()?;
     if opt.smoke.is_some() && count != 16 {
         return Err("Presentation stopped before verification finished".into());

@@ -8,6 +8,8 @@ title: Independent sampling
 
 ## GPU light transport
 
+The player waits for the current frame by default. With `--queue-ahead`, the CPU submits the next frame before waiting for the preceding frame. Tracing, RR and display processing stay in order on one GPU queue. This can increase throughput and input latency. Automatic exposure reuses each viewport's metering textures and recalculates the gain from the current image every frame.
+
 RR receives surface motion and reflection motion separately. Smooth interfaces can also contribute transmission information.
 
 Enable `RaySettings::path_guiding` in the live viewport or use `TRACE_GUIDING=on` with `reference_trace live`. Guiding samples directions from the previous frame in world space. Keep the radiance cache off when guiding.

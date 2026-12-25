@@ -304,7 +304,7 @@ impl Viewport {
             // Only an explicit plugin request needs the full screen atlas.
             screen_materials: plan.motion != RayMotion::None
                 && plugins.iter().any(|p| p.needs_screen_materials()),
-            display: output::Display::new(size, display)?,
+            display: output::Display::new(ctx, size, display)?,
             size,
             settings,
             transport,

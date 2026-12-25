@@ -108,6 +108,10 @@ The two pools accept 0–65536 MiB each. Allocations grow on demand. Zero disabl
 
 Tileink bakes supported posed cutouts on both ordinary and clustered ray geometry. Binary UV corners need no fixed triangle order. A mask only skips proven transparent coverage. Mixed opaque placements, arbitrary UVs and unsupported filters retain shader alpha testing. See the [measurements and Rust example](../../docs/native/mega-geometry-settings.md).
 
+Use `scene_player --queue-ahead` to submit one frame before waiting for the previous one. The player composites on the primary queue. This can raise throughput and increase input latency. The default waits for the current render.
+
+The worker accepts `queue_ahead: true` for the same scheduling in static `timing_only` runs. It defaults to false. When `timing.frames_behind` is 1, GPU stages describe the preceding frame and `render_ms` includes waiting for it. Ignore the pipeline fill response with `timing.completed` false. Time a continuous sequence for throughput. Image readbacks drain pending work and always return the requested frame.
+
 The worker accepts optional `lod_mode` (`Original` or `Continuous`), `lod_error_pixels` and `lod_cache_mib`. A missing mode always means Original. Continuous requires a finite nonnegative error and uses 1 px when omitted. Results include `lod_instances`, `lod_pages`, `lod_upload_bytes`, `lod_resident_bytes` (page buffers) and `lod_acceleration_bytes` (their static acceleration structures). See the [shared LOD measurements](../../docs/native/rtx-mega-geometry-streaming.md). With `TILEINK_BLENDER_PROFILE`, a benchmark can set `timing_only` to skip the output readback and file write. Do not use that option for image comparisons. Setting `cluster_diagnostics` reads back the compacted update count after timing and reports `template_builds`, `cluster_updates` and `bottom_bytes`.
 
 **Cluster source** offers three choices.

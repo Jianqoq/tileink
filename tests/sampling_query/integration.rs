@@ -47,17 +47,24 @@ fn ray_display_meters_linear_output_without_changing_it() -> Result<()> {
     let size = [43, 13];
     let target = ctx.create_texture(size[0], size[1])?;
     let mut original = None;
+    let mut tracker = None;
+    let mut meter_ids = None;
     for (tone_map, auto_exposure) in [
         (RayToneMap::Aces, None),
         (RayToneMap::Hable, Some([-4., 6.])),
         (RayToneMap::Hable, Some([-1., 1.])),
         (RayToneMap::Aces, Some([0., 0.])),
         (RayToneMap::Hable, None),
+        (RayToneMap::Hable, Some([-4., 6.])),
     ] {
         renderer.set_ray_display(RayDisplay {
             tone_map,
             auto_exposure,
         })?;
+        // Start after the fixed-exposure frame has allocated the rest of the view.
+        if auto_exposure.is_some() {
+            tracker.get_or_insert_with(|| ctx.track_allocations());
+        }
         let settings = pbr::RaySettings {
             exposure: 0.6,
             bounces: 0,
@@ -68,6 +75,16 @@ fn ray_display_meters_linear_output_without_changing_it() -> Result<()> {
         scene
             .render_rays(&mut renderer, &target, size, View::default(), settings, &[])?
             .wait()?;
+        if let Some(tracker) = &tracker {
+            let live = tracker.snapshot().live;
+            let ids = [[2, 1, 1], [1, 1, 1]].map(|extent| {
+                live.iter()
+                    .find(|a| a.kind == tileink::AllocationKind::Texture && a.extent == extent)
+                    .expect("missing persistent exposure texture")
+                    .id
+            });
+            assert_eq!(*meter_ids.get_or_insert(ids), ids);
+        }
         let hdr = d.read_f32(renderer.ray_output().unwrap())?;
         assert!(hdr.iter().any(|c| c[0] > 0.04) && hdr.iter().any(|c| c[0] < 0.003));
         assert_eq!(original.get_or_insert_with(|| hdr.clone()), &hdr);

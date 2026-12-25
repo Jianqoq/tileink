@@ -114,7 +114,7 @@ uint ti_at_draw(float2 u,out float weight,bool local=false,bool spatial=false){
     }
     return ti_at_resolve(u.x,proxy,total,local,spatial,weight);
 }
-#if TI_HIT_QUEUE && !TI_HIT_DRIVEN && defined(__spirv__)
+#if TI_HIT_QUEUE && !TI_HIT_DRIVEN
 #define TI_AT_PREFETCH 1
 // The last two slots always come from the global table. The first three
 // share a source because the tile budget is either zero or three. A

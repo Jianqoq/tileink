@@ -270,6 +270,8 @@ pub(crate) struct RenderRequest {
     pub trace_percent: Option<u32>,
     roulette_threshold: Option<f32>,
     pub filter: Filter,
+    #[serde(default)]
+    pub queue_ahead: bool,
     mode: Mode,
     ray_geometry: Option<String>,
     tlas_mode: Option<String>,
@@ -432,7 +434,6 @@ fn read_pose(path: &Path, count: usize, dst: &mut Vec<Vertex>) -> Result<()> {
 struct RayLayout {
     settings: pbr::RaySettings,
     size: [u32; 2],
-    filter: Filter,
     mega: MegaGeometrySettings,
     lod_error: f32,
     lod_cache_mib: Option<u32>,
@@ -463,7 +464,7 @@ pub(crate) struct Session {
     sky: Option<(Image, GpuEnvironment)>,
     pub target: Option<NativeTexture>,
     material_rows: Vec<(u64, usize)>,
-    filter: Filter,
+    pending: Option<Vec<tileink::NativeSubmission>>,
 }
 impl RenderRequest {
     pub(crate) fn can_subsample(&self) -> bool {
@@ -491,7 +492,7 @@ impl Session {
             sky: None,
             target: None,
             material_rows: Vec::new(),
-            filter: Filter::Off,
+            pending: None,
         }
     }
     fn assets(&mut self, ctx: &NativeContext, dir: &Path, f: &RenderRequest) -> Result<usize> {
@@ -752,6 +753,13 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn finish(&mut self) -> Result<()> {
+        for job in self.pending.take().into_iter().flatten() {
+            job.wait()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn draw(
         &mut self,
         ctx: &NativeContext,
@@ -884,20 +892,6 @@ impl Session {
         if self.target.as_ref().is_none_or(|t| t.size() != (w, h)) {
             self.target = Some(ctx.create_texture(w, h)?);
         }
-        if self.filter != f.filter {
-            let method = match f.filter {
-                Filter::Off => None,
-                Filter::Rtxpt => Some(RayFilter::Rtxpt(RayModel::Default)),
-                Filter::RtxptF => Some(RayFilter::Rtxpt(RayModel::F)),
-            };
-            self.renderer.set_ray_plugins(
-                method
-                    .into_iter()
-                    .map(|m| Box::new(m) as Box<dyn pbr::plugins::RayPlugin>)
-                    .collect(),
-            )?;
-            self.filter = f.filter;
-        }
         // Keep the atlas and geometry resident between step changes. Start
         // playback after loading the first frame, not during shader compilation.
         let time = f.animation_seconds.unwrap_or_else(|| {
@@ -997,6 +991,11 @@ impl Session {
             pbr::RayDisplay::default()
         })?;
         let settings = pbr::RaySettings {
+            filter: match f.filter {
+                Filter::Off => None,
+                Filter::Rtxpt => Some(RayFilter::Rtxpt(RayModel::Default)),
+                Filter::RtxptF => Some(RayFilter::Rtxpt(RayModel::F)),
+            },
             exposure: if viewport { f.display_exposure } else { 0. },
             geometry,
             tlas,
@@ -1024,7 +1023,6 @@ impl Session {
         let layout = RayLayout {
             settings,
             size: f.size,
-            filter: f.filter,
             mega: f.mega,
             lod_error,
             lod_cache_mib: f.lod_cache_mib,
@@ -1070,10 +1068,20 @@ impl Session {
             };
             scene.render_rays(&mut self.renderer, target, f.size, camera, settings, &lamps)?
         };
+        // The player composite runs on the same queue and consumes the current
+        // display image in submission order. CPU readbacks always drain both.
+        let queued =
+            (viewport || f.profiling.timing_only) && f.queue_ahead && f.gpu_poses.is_empty();
+        let completed = if queued {
+            self.pending.replace(result.submissions)
+        } else {
+            self.finish()?;
+            Some(result.submissions)
+        };
         if viewport {
-            // The native compositor samples the display texture on this same GPU.
-            // Skip the linear readback, exchange file and worker diagnostics.
-            result.wait()?;
+            for job in completed.into_iter().flatten() {
+                job.wait()?;
+            }
             self.animation_start
                 .get_or_insert_with(std::time::Instant::now);
             self.resident = Some(layout);
@@ -1085,7 +1093,8 @@ impl Session {
         let timing = if let Some(start) = start {
             let mut gpu_ms = 0.;
             let mut stages = std::collections::BTreeMap::<_, f64>::new();
-            for job in result.submissions {
+            let ready = completed.is_some();
+            for job in completed.into_iter().flatten() {
                 let name = job.pass_info().map_or("Other", |pass| pass.0);
                 let elapsed = elapsed(job)?;
                 gpu_ms += elapsed;
@@ -1099,6 +1108,8 @@ impl Session {
                 .transpose()?
                 .unwrap_or_default();
             Some(serde_json::json!({
+                "completed": ready,
+                "frames_behind": u32::from(queued),
                 "producer_ms": producer,
                 "render_ms": start.elapsed().as_secs_f64() * 1000.,
                 "gpu_ms": gpu_ms,
@@ -1106,7 +1117,7 @@ impl Session {
                 "used_bytes": ctx.memory_usage().map(|m| m.used_bytes)
             }))
         } else {
-            for job in result.submissions {
+            for job in completed.into_iter().flatten() {
                 job.wait()?;
             }
             None
@@ -1175,7 +1186,7 @@ impl Session {
         reply["mega_geometry"] = serde_json::to_value(f.mega)?;
         reply["mega_geometry_usage"] = serde_json::to_value(ctx.mega_geometry_usage())?;
         reply["omm_triangles"] = snapshot.opacity_mapped_triangles().into();
-        reply["rr_preset_hint"] = match self.filter {
+        reply["rr_preset_hint"] = match f.filter {
             Filter::Rtxpt => "Default".into(),
             Filter::RtxptF => "F".into(),
             Filter::Off => serde_json::Value::Null,
