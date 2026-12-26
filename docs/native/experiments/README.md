@@ -19,6 +19,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 远窗慢移反射模糊、薄玻璃粗糙度与灯具亮边 | [粗糙薄片与低速视差](rough-glass.md)。远近展示柜、Bistro 远窗、原生双端短测和未通过项。 |
 | 横移已清楚，前后移动要停下来才看清倒影 | [远窗前进与后退](bistro-dolly.md)。比较亚像素视差、运动终点与停稳后的误差。 |
 | 远窗快速前进或后退时倒影细节丢失 | [高速视差下的反射采样](bistro-fast-window.md)。五个到达帧、两种运动方向、窗帘与倒影分区检查。 |
+| 保留建筑倒影，同时减少窗帘区域的明暗误差 | [薄片的环境反射和透射](bistro-curtain.md)。区分直达天空和有限命中，核对双端运动、折帘与栅格。 |
 | Bistro 立镜移动时倒影抖动、字迹拖影 | [镜面运动与倒影运动](bistro-mirror-motion.md)。主运动矢量、反射运动矢量和 RR 前颜色的独立对照。 |
 | Bistro 每 0.4 秒重复重建、网格灯熄灭 | [发光动画和历史连续性](bistro-emission-history.md)。两后端 11 次切换，保留 RR 和重映射选灯分别对照。 |
 | SHaRC 单开、更新路径预算和 RR 前后误差 | [Bistro 双后端与 RTXPT 对照](bistro-rtxpt.md#sharc-bistro-results)。包含稀疏更新、选灯、异常亮度与回传的分项记录。对照时区分缓存写入、续段节省和整帧耗时，单独检查路面。 |

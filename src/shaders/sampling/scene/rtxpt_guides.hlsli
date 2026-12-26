@@ -1,5 +1,6 @@
 // Independent RTXPT-style RR guide producer. Only the first camera sample
-// owns guides. Prefix walks find stable receivers, never add lighting to HDR.
+// owns guides. A first-segment environment miss can also supply the exact
+// reflected term of a smooth sheet to the lighting pass.
 // Reference: NVIDIA-RTX/RTXPT 303b408, DenoisingGuidesBaker and
 // PathTracerDenoisingLayersHandleHit. Material evaluation stays in Tileink.
 #if TI_RTXPT
@@ -25,7 +26,7 @@ struct TiRtxptPlane {
     float3 stable, motion;
     float travel, weight;
     uint branch;
-    bool blocked,sky;
+    bool blocked,sky,directSky;
 };
 struct TiRtxptLobes {
     float3 diffuse, specular, reflection, transmission;
@@ -92,6 +93,7 @@ float3x3 ti_rtxpt_basis(float3 n,float3 outgoing,float3 incoming,bool through){
 // Eleven interfaces and the sentinel fit exactly in a float on queue cuts.
 static const uint ti_rr_surface=1u, ti_rr_mirror=2u, ti_rr_through=3u;
 static const uint ti_rr_tracking=1u<<23;
+static const float ti_rr_sky_sheet=3.f;
 uint ti_rr_dominant(uint flags,TiLobes l){
     uint mode=(flags>>5u)&3u;
     if(mode!=0u)return mode;
@@ -189,6 +191,7 @@ TiRtxptPlane ti_rtxpt_follow(TiHit start,TiLobes first,float3 incoming,
                 result.stable+=throughput*ti_environment(dir);
                 result.weight=saturate(ti_rtxpt_mean(throughput));
                 result.sky=true;
+                result.directSky=step==0u;
             }
             break;
         }
@@ -379,14 +382,32 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     }
     if(block)rough*=0.2375f;
     if(rough>=0.25f)branch=0u;
+    float tag=1;
+#if TI_STRATIFY_GLASS && !TI_SPARSE_LIGHTING
+    // A delta reflection directly into the environment has no remaining
+    // random choices. The guide ray already evaluated F * Le. Exclude
+    // media, analytic panels and mixed lobes the guide does not integrate.
+    // Only reuse the position slot when specular tracking is inactive.
+    if(takeT && fixedPlane && reflected.directSky && !transmitted.sky &&
+       !transmitted.blocked && rough>=0.25f && m[1].y==0 && l.alpha.y==0 &&
+       l.glass==1 && l.thin!=0u && l.tail.x==0 && media.depth==0u &&
+       boundary.op==0u && settings.features.z==1u && TI_RAW(0).x!=0u && TI_RAW(3).z==0u){
+        tag=ti_rr_sky_sheet;
+        previous=reflected.stable;
+        // Keep illumination out of the transmitted material's albedo.
+        // The full scene-linear signal still goes through a single RR.
+        diffuse=transmitted.diffuse;
+        specular=transmitted.specular;
+        stable=max(0,stable-reflected.stable);
+    }
+#endif
     float3 reference=sqrt(stable/(1+max(stable.r,max(stable.g,stable.b))));
     float mean=ti_rtxpt_mean(reference);
     diffuse=lerp(diffuse,lerp(reference,0.5f,0.2f),mean/(ti_rtxpt_mean(diffuse)+sqrt(mean)+1e-7f));
     normal=dot(normal,normal)>1e-10f?normalize(normal):float3(0,0,1);
     // Pack three half values alongside the half roughness. The receiver
     // sign bit distinguishes PSR (including black ink gaps) from sky (0)
-    // and ordinary surfaces (1) or dual motion (2). Read packed words as bits.
-    float tag=1;
+    // and positive surface tags. Read packed words as bits.
     if(dual){
         // Tag 2 replaces the stochastic distance tracker with a complete
         // reflected motion vector. Its spare component carries the

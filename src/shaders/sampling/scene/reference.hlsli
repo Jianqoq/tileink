@@ -873,6 +873,15 @@ float3 ti_reference(
                     [branch]if(bounce==0u && m[1].y==0 && settings.features.z==1u){
                         float4 dualGuide=secondary_out[p+uint2(0,2*settings.region.y)];
                         if(dualGuide.w==2.f)reflectionProposal+=0.25f*dualGuide.z;
+                        if(dualGuide.w==ti_rr_sky_sheet){
+                            // The reflected delta is complete. Spend the
+                            // path on transmission and restore its physical
+                            // mass, which ti_atom includes in the PDF.
+                            radiance+=beta*dualGuide.xyz;
+                            beta*=1.f-ti_interface_f(l,ti_view_cosine(view,l.n));
+                            choices.y=1.f;
+                            reflectionProposal=0;
+                        }
                     }
 #endif
                 }

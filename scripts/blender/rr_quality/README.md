@@ -49,6 +49,13 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 
 ### Window motion
 
+For smooth thin sheets, compare the fabric and reflected geometry separately.
+In the [environment reflection check](../../../docs/native/experiments/bistro-curtain.md),
+the upper pane reflects the sky directly while the lower pane reflects a building.
+Compare the curtain RGB and gradient errors with reflection contrast at the same
+pose. A low error averaged across the window can hide loss of detail in either layer.
+Keep the 4 SPP replay as a control for the single-sample path.
+
 Run `--case window_pan window_drift glass_gallery glass_distance glazing automotive --backend dx12 vulkan --check` for changes to reflection and transmission motion. In `window_pan` the camera moves 9 mm per frame until frame 24, then holds. In `window_drift` it moves 2.25 mm per frame. Both finish at the same pose. The grille and luminous panel are behind the camera. The pleats are visible through the pane. Check both sides of the transition, including the frame edge after the camera stops.
 
 The gallery uses perceptual roughness 0.025, 0.055 and 0.105 from left to right. Both cameras pan by 1/320 of their distance to the panes per frame. Measure the grille on its own and with the bright fixtures. Also check the silhouettes behind the glass. Bake the two local 4096 SPP references per case. Frame 30 reuses pose 24 to separate motion error from recovery. See [moving glass](../../../docs/native/experiments/rough-glass.md) for the comparisons.
