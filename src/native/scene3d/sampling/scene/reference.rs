@@ -747,7 +747,12 @@ impl GpuReferenceTracer {
         }
         let mut cache_stamp = None;
         if let Some(seeds) = input.frame_seeds {
-            let grid = frame_cache::Grid::prepare(&mut self.frame_grid, &scene.map.adapter, seeds)?;
+            let grid = frame_cache::Grid::prepare(
+                &mut self.frame_grid,
+                &scene.map.adapter,
+                seeds,
+                features.orca_reconstruction(),
+            )?;
             // NEE-AT owns row 18.xy. Adaptive sampling and cache seeds
             // are mutually exclusive, so share row 22.xy instead.
             debug_assert!(!adaptive);

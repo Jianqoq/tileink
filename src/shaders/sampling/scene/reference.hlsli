@@ -614,6 +614,21 @@ float3 ti_reference(
 #if TI_SURFACE_ONLY
             m[8].w=0;
 #endif
+#if TI_ORCA_RECONSTRUCT && TI_REUSE_GUIDES && !TI_FRAME_SEED && !TI_LOCAL_RESUME
+            // Use the evaluated receiver, including its filtered specular/gloss
+            // maps. A successful lookup bypasses the interface, lobes and NEE.
+            float rough_alpha=ti_alpha(saturate(m[1].y));
+            if(bounce==1u && !specular_primary && !atom && media.depth==0u &&
+               ti_frame_diffuse(m,rough_alpha*rough_alpha) && all(beta>1e-5f)){
+                float3 cached;
+                uint row=objects.Load(88u+80u*hit.obj);
+                if(ti_frame_lookup(hit.position,ti_shading_normal(m[12].xyz,hit.normal,view),row,cached)){
+                    if(signals.rr_branch>=ti_rr_tracking)ti_rr_receiver(p,hit.t,true,signals);
+                    radiance+=beta*cached;
+                    break;
+                }
+            }
+#endif
             TiInterface boundary=ti_surface_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0,m[1].w);
 #if TI_SHARC && TI_FRAME_SEED
             // A reusable estimate has no outgoing view direction. Broaden
@@ -625,11 +640,13 @@ float3 ti_reference(
             if(signals.rr_branch>=ti_rr_tracking)
                 ti_rr_receiver(p,hit.t,m[1].y>=0.04f || l.diffuse+l.back+l.sheen>1e-5f,signals);
 #endif
-#if TI_ORCA && !TI_LOCAL_RESUME
+#if TI_ORCA && !TI_LOCAL_RESUME && (!TI_ORCA_RECONSTRUCT || TI_FRAME_SEED)
             float alpha2=l.alpha.x*l.alpha.y;
+#if !TI_ORCA_RECONSTRUCT
             if(bounce==0u)specular_primary=m[1].x>0.5f || alpha2<0.0016f || m[8].z>0 || m[8].w>0;
+#endif
             if(bounce==1u && !specular_primary && !atom && media.depth==0u &&
-               ti_frame_diffuse(m,l) && all(beta>1e-5f)){
+               ti_frame_diffuse(m,alpha2) && all(beta>1e-5f)){
                 uint material=objects.Load(88+80*hit.obj);
 #if TI_FRAME_SEED
                 seed.position=hit.position;
@@ -708,6 +725,12 @@ float3 ti_reference(
 #else
                 ti_primary_guides(p,index,hit,view,m,l,media,boundary,dn,signals);
 #if TI_PREPARE_GUIDES
+#if TI_ORCA_RECONSTRUCT
+                // Prefer receivers that can generate a reusable suffix.
+                // No radiance or next-hit information participates.
+                float chance=media.depth==0u && m[8].z==0 && m[8].w<=0 ? saturate(l.diffuse+l.back) : 0;
+                nee_output.Store(ti_at_pixel(p)+20u,asuint(chance));
+#endif
 #if TI_SPARSE_LIGHTING
                 if(!ti_has_lighting(p))return radiance;
 #endif
@@ -972,6 +995,11 @@ float3 ti_reference(
             }
 #if TI_RTXPT
             ti_rr_scatter(x,m[1].y,signals);
+#endif
+#if TI_ORCA_RECONSTRUCT && !TI_LOCAL_RESUME && !TI_PREPARE_GUIDES
+            // Follow the sampled event. Preserve narrow reflections even on
+            // mixed surfaces. Only a full diffuse spread permits reuse.
+            if(bounce==0u)specular_primary=x.delta!=0u || x.spread<1.0f || m[8].z>0 || m[8].w>0;
 #endif
             beta*=f/x.pdf;
 #if TI_STRATIFY_GLASS && !TI_ROUGH_BASE

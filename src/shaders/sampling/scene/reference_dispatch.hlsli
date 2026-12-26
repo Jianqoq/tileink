@@ -26,6 +26,10 @@ else if(any(p>=settings.region.xy))return;
 #else
 if(any(p>=settings.region.xy))return;
 #endif
+#if TI_ORCA_RECONSTRUCT && TI_PREPARE_GUIDES
+// This lane of the NEE scratch record is unused until queue handover.
+nee_output.Store(ti_at_pixel(p)+20u,0u);
+#endif
 // Only the owner of the completed pixel writes its result.
 #if (TI_SHARC && TI_FRAME_SEED) || (TI_LOCAL_SINGLE && !TI_LOCAL_LOOP) || TI_STANDALONE
 bool valid,pending;

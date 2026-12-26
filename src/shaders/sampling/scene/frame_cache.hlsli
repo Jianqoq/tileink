@@ -7,13 +7,16 @@ struct TiFrameVertex {
 };
 #endif
 
-bool ti_frame_diffuse(float4 m[16],TiLobes l){
-    return m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && l.alpha.x*l.alpha.y>=0.01500625f;
+bool ti_frame_diffuse(float4 m[16],float alpha2){
+    return m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && alpha2>=0.01500625f;
 }
 
 bool ti_frame_pixel(inout uint2 p){
     uint2 size=settings.region.xy;
     if(any(p>=size))return false;
+#if TI_ORCA_RECONSTRUCT && !TI_FRAME_SEED
+    return nee_output.Load(ti_at_pixel(p)+20u)!=~0u;
+#else
     const bool seed=TI_FRAME_SEED!=0;
 #ifdef TI_FRAME_CELL
     const uint2 extent=TI_FRAME_CELL;
@@ -40,12 +43,29 @@ bool ti_frame_pixel(inout uint2 p){
     uint time=settings.region.w;
     uint2 random=uint2(h,h>>16u)+time*uint2(49403u,37349u);
     uint2 selected=lo+(((random&65535u)*extent)>>16u);
+#if TI_ORCA_RECONSTRUCT && TI_FRAME_SEED
+    // Both candidates belong to this unique stratum, including the
+    // ragged edge. Ties keep the rotating candidate. The marker outlives
+    // the seed dispatch and is consumed before the Local queue reuses it.
+    uint2 second=lo+extent-1u-(selected-lo);
+    uint a=nee_output.Load(ti_at_pixel(selected)+20u);
+    uint b=nee_output.Load(ti_at_pixel(second)+20u);
+    if(b>a)selected=second;
+    nee_output.Store(ti_at_pixel(selected)+20u,~0u);
+#endif
     if(seed)p=selected;
     return seed || any(p!=selected);
+#endif
 }
 
 #if TI_ORCA
+#if TI_ORCA_RECONSTRUCT
+// Bound reuse to the finest cell and its immediate parent. Both
+// have the fine normal bins. Probe directly instead of using a coarse mask.
+static const uint TI_FRAME_LEVELS=2u;
+#else
 static const uint TI_FRAME_LEVELS=5u;
+#endif
 
 // Every matching cell has the same coarsest parent and material. A set
 // bit only permits the normal lookup. The finer normal bins can straddle a
@@ -91,8 +111,10 @@ uint ti_frame_slot(float3 position,float3 n,uint material,uint level){
 #if !TI_FRAME_SEED
 bool ti_frame_lookup(float3 position,float3 normal,uint material,out float3 result){
     result=0;
+#if !TI_ORCA_RECONSTRUCT
     uint2 cover=ti_frame_mask(position,material);
     if((frame_grid.Load(cover.x)&cover.y)==0u)return false;
+#endif
     [loop]for(uint k=0;k<TI_FRAME_LEVELS;k++){
         uint a=ti_frame_slot(position,normal,material,k);
         if(a==~0u)continue;
@@ -112,8 +134,10 @@ void ti_frame_insert(TiFrameVertex v,float3 radiance){
     float3 rgb=(radiance-v.prefix)/v.throughput;
     bool overflow=!all(isfinite(rgb)) || any(rgb<0) || any(rgb>=65536.0f);
     uint3 add=overflow?uint3(0,0,0):uint3(round(65536.0f*rgb));
+#if !TI_ORCA_RECONSTRUCT
     uint2 cover=ti_frame_mask(v.position,v.material);
     frame_grid.InterlockedOr(cover.x,cover.y);
+#endif
     [loop]for(uint k=0;k<TI_FRAME_LEVELS;k++){
         uint a=ti_frame_slot(v.position,v.normal,v.material,k);
         if(a==~0u)continue;

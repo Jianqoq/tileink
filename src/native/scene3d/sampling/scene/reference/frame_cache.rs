@@ -20,7 +20,7 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(kind: CacheKind, seeds: u32, limit: u32) -> Result<Self> {
+    fn new(kind: CacheKind, seeds: u32, limit: u32, reconstruct: bool) -> Result<Self> {
         // Cap the two regions together. A full bucket always falls back to tracing.
         let mut layout = Self { kind, slots: 1 };
         let max_slots = (limit.min(128 << 20) / layout.bytes()).min(1 << 22);
@@ -29,9 +29,18 @@ impl Layout {
         }
         let ceiling = 1u32 << max_slots.ilog2();
         // A temporal grid keeps occupied slots across multiple updates.
-        let factor = if kind.sharc() { 24 } else { 8 };
+        // The two-level reconstruction inserts at most two slots per
+        // writer. Reserve twice that before rounding or device limits.
+        let factor = if kind.sharc() {
+            24
+        } else if reconstruct {
+            4
+        } else {
+            8
+        };
         layout.slots = seeds
             .saturating_mul(factor)
+            .max(8)
             .min(ceiling)
             .next_power_of_two();
         Ok(layout)
@@ -136,11 +145,13 @@ impl Grid {
         current: &'a mut Option<Self>,
         adapter: &Adapter,
         seeds: FrameSeeds,
+        reconstruct: bool,
     ) -> Result<&'a Self> {
         let layout = Layout::new(
             seeds.kind,
             seeds.count,
             adapter.limits().storage_buffer_bytes,
+            reconstruct,
         )?;
         if current.as_ref().is_none_or(|g| g.layout != layout) {
             *current = Some(Self {
@@ -224,8 +235,75 @@ impl Grid {
 }
 
 #[test]
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn orca_seed_ownership_partitions_ragged_rows_once() -> Result<()> {
+    // Five cells over two rows. Fix the rotating choice at the first pixel,
+    // so the stronger candidate is always the last. A tie keeps the first.
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    let mut batch = NativeShaderBatch::new(&ctx);
+    let mut records = [0u32; 21 * 6];
+    for i in [6, 15, 17, 20] {
+        records[6 * i + 5] = 1f32.to_bits();
+    }
+    let buffer = batch.buffer(bytemuck::cast_slice(&records).to_vec())?;
+    for seed in [1, 0] {
+        let source = format!(
+            r#"
+#define TI_ORCA_RECONSTRUCT 1
+#define TI_FRAME_SEED {seed}
+#define TI_RAW(i) uint4(5,2,0,0)
+RWByteAddressBuffer nee_output:register(u0);
+struct Params {{ uint4 region; }};
+static const Params settings={{uint4(7,3,0,0)}};
+uint ti_pcg(uint x){{return 0u;}}
+uint ti_at_pixel(uint2 p){{return 24u*(p.y*7u+p.x);}}
+{}
+[numthreads(8,8,1)]
+void test_seed(uint2 p:SV_DispatchThreadID){{
+    if(ti_frame_pixel(p))nee_output.InterlockedAdd(ti_at_pixel(p),1u+TI_FRAME_SEED);
+}}
+"#,
+            include_str!("../../../../../shaders/sampling/scene/frame_cache.hlsli")
+        );
+        let pass = super::super::super::gpu::program(
+            ShaderSources {
+                hlsl: Some(source),
+                metal: None,
+            },
+            "test_seed",
+            [7, 3],
+            &[R::Buffer],
+            vec![(0, "nee_output", B::ReadWriteBuffer)],
+        )
+        .map_err(|e| invalid(&e.to_string()))?;
+        batch.record(&pass, &[buffer])?;
+    }
+    batch
+        .batch
+        .readback(buffer.0)
+        .map_err(NativeError::Recording)?;
+    let data = ctx.submit_compute(&batch.batch)?.readback()?;
+    let result: &[u32] = bytemuck::cast_slice(&data[0]);
+    for (i, pixel) in result.chunks_exact(6).enumerate() {
+        let selected = [0, 6, 15, 17, 20].contains(&i);
+        assert_eq!(pixel[0], if selected { 2 } else { 1 }, "pixel {i}");
+        assert_eq!(pixel[5] == u32::MAX, selected);
+    }
+    Ok(())
+}
+
+#[test]
 fn frame_cache_capacity_handles_padding_and_device_limits() {
-    let capacity = |seeds, limit| Layout::new(CacheKind::Orca, seeds, limit).map(|l| l.slots);
+    let capacity =
+        |seeds, limit| Layout::new(CacheKind::Orca, seeds, limit, false).map(|l| l.slots);
+    let compact = |n| {
+        Layout::new(CacheKind::Orca, n, u32::MAX, true)
+            .unwrap()
+            .slots
+    };
+    assert_eq!(compact(1), 8);
+    assert_eq!(compact(129600), 1 << 19);
+    assert_eq!(compact(u32::MAX), 1 << 22);
     assert_eq!(capacity(1, u32::MAX).unwrap(), 8);
     assert_eq!(capacity(6, u32::MAX).unwrap(), 64);
     assert_eq!(capacity(129600, u32::MAX).unwrap(), 1 << 20);
@@ -238,7 +316,7 @@ fn frame_cache_capacity_handles_padding_and_device_limits() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        Layout::new(updates.kind, updates.count, u32::MAX)
+        Layout::new(updates.kind, updates.count, u32::MAX, false)
             .unwrap()
             .bytes(),
         40 << 20
@@ -249,14 +327,14 @@ fn frame_cache_capacity_handles_padding_and_device_limits() {
         (CacheKind::Both, 64),
     ] {
         for n in [1, 256, 82944, 129600, u32::MAX] {
-            let layout = Layout::new(kind, n, u32::MAX).unwrap();
+            let layout = Layout::new(kind, n, u32::MAX, false).unwrap();
             assert!(layout.slots.is_power_of_two());
             assert_eq!(layout.bytes(), layout.slots * stride);
             assert_eq!(layout.bytes() % 16, 0);
             assert!(layout.bytes() <= 128 << 20);
             assert_eq!(layout.orca_bytes() == 0, kind == CacheKind::Sharc);
         }
-        assert!(Layout::new(kind, 1, 7 * stride).is_err());
+        assert!(Layout::new(kind, 1, 7 * stride, false).is_err());
     }
 }
 
@@ -265,7 +343,7 @@ fn frame_cache_capacity_handles_padding_and_device_limits() {
 fn frame_cache_sharc_resolve_preserves_orca_and_evicts_stale_or_overflowing_slots() -> Result<()> {
     let ctx = crate::scene3d::lifetime_tests::context()?;
     for kind in [CacheKind::Sharc, CacheKind::Both] {
-        let layout = Layout::new(kind, 1, u32::MAX)?;
+        let layout = Layout::new(kind, 1, u32::MAX, false)?;
         let base = layout.orca_bytes() as usize / 4;
         let n = layout.slots as usize;
         let mut words = vec![0u32; layout.bytes() as usize / 4];

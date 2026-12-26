@@ -241,6 +241,18 @@ impl Features {
                 || (self.nee_feedback && self.volume && self.rtxpt && self.local_single))
     }
 
+    // The guide pass owns one NEE scratch record per pixel. Only the
+    // single-sample Local path has the required producer and lifetime.
+    pub(super) fn orca_reconstruction(self) -> bool {
+        self.prepare_guides
+            && self.can_prepare_guides(0)
+            && !self.sparse_lighting
+            && self.simple_lobes
+            && self
+                .frame_cache
+                .is_some_and(|grid| grid.kind == super::radiance::CacheKind::Orca)
+    }
+
     // The independent camera pass reuses the lighting target for eight
     // losslessly encoded object indices until the integrator consumes it.
     // A stratum of a multi-sample frame must not borrow these guides.
@@ -630,6 +642,10 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    let reconstruct = features.orca_reconstruction();
+    if reconstruct {
+        specialization.push_str("#define TI_ORCA_RECONSTRUCT 1\n");
+    }
     if hit {
         specialization.push_str("#define TI_HIT_QUEUE 1\n");
         use std::fmt::Write as _;
@@ -870,9 +886,9 @@ pub(super) fn kernel(
             u32::from(local_single),
             u32::from(pass == Pass::LocalResume),
             LOCAL_SIDE,
-            // One seed can supply many receivers. Keep its complete suffix.
-            // A cache hit exits before roulette, and misses continue as usual.
-            u32::from(roulette && pass != Pass::FrameSeed),
+            // Reconstructed seeds follow the same compensated roulette as
+            // regular pixels. SHaRC and general updates retain full suffixes.
+            u32::from(roulette && (pass != Pass::FrameSeed || reconstruct)),
             u32::from(single_solid),
             u32::from(area_only),
             u32::from(matches!(
@@ -1241,6 +1257,66 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn orca_reconstruction_requires_owned_full_rate_guide_records() {
+        use super::super::radiance::RadianceCache;
+        let size = [17, 9];
+        let grid = |cache: RadianceCache| cache.frame_seeds(size).unwrap().unwrap().grid(size);
+        let orca = RadianceCache::Native.with_orca(true);
+        let f = Features {
+            frame_cache: Some(grid(orca)),
+            prepare_guides: true,
+            local_single: true,
+            local_rows: 1,
+            core_maps: true,
+            simple_lobes: true,
+            no_scattering: true,
+            nee_feedback: true,
+            signals: Signals::Color,
+            adaptive: false,
+            photons: false,
+            guided: false,
+            ..full_features()
+        };
+        assert!(f.orca_reconstruction());
+        for other in [
+            Features {
+                frame_cache: None,
+                ..f
+            },
+            Features {
+                frame_cache: Some(grid(orca.with_sharc(true))),
+                ..f
+            },
+            Features {
+                frame_cache: Some(grid(RadianceCache::Sharc)),
+                ..f
+            },
+            Features {
+                prepare_guides: false,
+                ..f
+            },
+            Features {
+                sparse_lighting: true,
+                ..f
+            },
+            Features {
+                simple_lobes: false,
+                ..f
+            },
+            Features {
+                local_single: false,
+                ..f
+            },
+            Features {
+                nee_feedback: false,
+                ..f
+            },
+        ] {
+            assert!(!other.orca_reconstruction());
+        }
+    }
+
     #[test]
     fn camera_guide_preparation_requires_a_single_draw_and_lossless_stack() {
         let f = Features {

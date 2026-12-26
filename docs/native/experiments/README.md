@@ -22,6 +22,8 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 保留建筑倒影，同时减少窗帘区域的明暗误差 | [薄片的环境反射和透射](bistro-curtain.md)。区分直达天空和有限命中，核对双端运动、折帘与栅格。 |
 | Bistro 立镜移动时倒影抖动、字迹拖影 | [镜面运动与倒影运动](bistro-mirror-motion.md)。主运动矢量、反射运动矢量和 RR 前颜色的独立对照。 |
 | Bistro 每 0.4 秒重复重建、网格灯熄灭 | [发光动画和历史连续性](bistro-emission-history.md)。两后端 11 次切换，保留 RR 和重映射选灯分别对照。 |
+| Bistro 开 ORCA 后为何变慢 | [当帧种子、查询命中和剩余路径](bistro-orca-20261226.md)。区分 Demo 整帧、独立派发计时和路径计数。 |
+| Bistro ORCA 重建与种子轮盘 | [独立选种、近邻查询及提前终止](bistro-orca-reconstruction.md)。新版对比旧版和关闭缓存的双端帧时、显存、Cycles 误差及路径计数。 |
 | SHaRC 单开、更新路径预算和 RR 前后误差 | [Bistro 双后端与 RTXPT 对照](bistro-rtxpt.md#sharc-bistro-results)。包含稀疏更新、选灯、异常亮度与回传的分项记录。对照时区分缓存写入、续段节省和整帧耗时，单独检查路面。 |
 | Bistro 外景全分辨率路径成本、薄玻璃反射 | [原始材质的路径分解与实测](bistro-transport.md)、[共享 UV 表之后的 RTXPT 对照](bistro-rtxpt.md)。区分官方子采样、等采样对照、无回读帧时间和离线校验。另附[线程与像素任务分位数](bistro-workload.csv)及[各执行点的 warp 活跃线程数](bistro-warp.csv)。 |
 | 小面光源下的亮斑被 RR 滤掉 | [Bistro 同帧输入和稳定颜色对照](rr-small-lights.md)。区分灯具、受光面、低采样方差和重建响应。|
