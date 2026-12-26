@@ -857,13 +857,25 @@ float3 ti_reference(
 #elif TI_STRATIFY_GLASS && !TI_ROUGH_BASE
             // Use separate bits of a randomized 2x2 net for the first two
             // Fresnel choices. Each complete quad and each group of four
-            // samples covers all bit pairs. No branch depends on a guide.
+            // samples covers all bit pairs.
 #if TI_GUIDE_SUFFIX
             const float reflectionProposal=0;
 #else
             float reflectionProposal=0;
             if(l.glass==1 && l.eta!=1){
-                if(bounce<2u && m[1].y<0.04f)reflectionProposal=0.5f;
+                if(bounce<2u && m[1].y<0.04f){
+                    reflectionProposal=0.5f;
+#if !TI_SPARSE_LIGHTING
+                    // Only dual motion on a smooth first interface can
+                    // request the extra reflection stratum. Keep at least
+                    // one for transmission. ti_sample_lobe applies F / p
+                    // or (1-F) / (1-p) without changing the physical PDF.
+                    [branch]if(bounce==0u && m[1].y==0 && settings.features.z==1u){
+                        float4 dualGuide=secondary_out[p+uint2(0,2*settings.region.y)];
+                        if(dualGuide.w==2.f)reflectionProposal+=0.25f*dualGuide.z;
+                    }
+#endif
+                }
                 // A rough thin sheet transmits straight through. Give this
                 // delta event three strata, and its glossy reflection one.
                 else if(bounce==0u && l.thin!=0u && m[1].y<0.125f)reflectionProposal=0.25f;
@@ -890,7 +902,7 @@ float3 ti_reference(
                 bool spans_quad=area*area>=4*diameter*diameter*hit.longest_edge_sq;
                 if(!spans_quad || l.alpha.y>0 || (index|3u)<settings.features.z)dir=(a^b)|(b<<1u);
                 uint rank=dir^key^index;
-                if(reflectionProposal==0.25f){
+                if(reflectionProposal!=0.5f){
                     // Reserve key bit 1 for the next interface. Otherwise
                     // observing a reflection also predicts its next event.
                     uint phase=((dir>>1u)^(key>>6u)^(index>>1u))&1u;

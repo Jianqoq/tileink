@@ -22,6 +22,10 @@ MOTIONS = {
     "bistro_drift": (12, .01125),
     "bistro_approach": (14, -.012),
     "bistro_retreat": (14, .012),
+    # At 8 m/s and 100 frames per second the two layers move more than
+    # one pixel apart per step. Cover both sides of a disocclusion.
+    "bistro_fast_approach": (14, -.080),
+    "bistro_fast_retreat": (14, .080),
 }
 # Crop with a border for inspecting the frame as well as the two layers.
 WINDOW = np.s_[80:255, 1400:1580, :3]

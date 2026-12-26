@@ -124,9 +124,11 @@ bool ti_rr_can_replace(TiLobes l,bool blocked){
 // primary. For a narrow glossy lobe use its centre for specular motion
 // only. The transmitted image still owns the main depth and motion.
 bool ti_rr_parallax(uint2 p,float3 pos,float3 view,TiRtxptPlane reflected,
-                    TiRtxptPlane transmitted,bool glossy,out float2 reflection,out bool preferReflection){
+                    TiRtxptPlane transmitted,bool glossy,out float2 reflection,out bool preferReflection,
+                    out float separation){
     reflection=0;
     preferReflection=false;
+    separation=0;
     float4 r=float4(pos-view*reflected.travel+reflected.motion,1);
     float4 t=float4(pos-view*transmitted.travel+transmitted.motion,1);
     float4 clipW=asfloat(TI_RAW(16));
@@ -146,7 +148,15 @@ bool ti_rr_parallax(uint2 p,float3 pos,float3 view,TiRtxptPlane reflected,
     // even for widely separated receivers. Keep both guides and the same
     // depth choice through subpixel motion and stops. Only displacements
     // wider than a pixel increase the reflected contour's importance.
-    preferReflection=a*max(1.f,sqrt(slip))>0.5f*b;
+    float distancePx=sqrt(slip);
+    preferReflection=a*max(1.f,distancePx)>0.5f*b;
+#if TI_STRATIFY_GLASS && !TI_SPARSE_LIGHTING
+    // As the two receivers separate by a pixel, their contours can no
+    // longer share the same reconstruction footprint. At 1 spp favour
+    // the receiver whose depth and motion drive reconstruction.
+    if(preferReflection && settings.features.z==1u)
+        separation=saturate(2*distancePx-1);
+#endif
     return true;
 }
 
@@ -309,12 +319,13 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     bool takeR=replace || (mirror && (choice==ti_rr_mirror || (choice==ti_rr_through && !behind)));
     bool dual=false;
     float2 reflectionFlow=0;
+    float separation=0;
     // A moving interface also changes the virtual camera. The receiver
     // motion alone is sufficient only for a stationary planar interface.
     [branch]if(takeT && mirror && (rough==0 || glossy) && fixedPlane && TI_RAW(12).x!=0u &&
         !reflected.sky && !transmitted.sky && !reflected.blocked && !transmitted.blocked){
         bool preferReflection;
-        dual=ti_rr_parallax(p,pos,view,reflected,transmitted,glossy,reflectionFlow,preferReflection);
+        dual=ti_rr_parallax(p,pos,view,reflected,transmitted,glossy,reflectionFlow,preferReflection,separation);
         if(preferReflection){
             takeT=false;
             takeR=true;
@@ -358,6 +369,7 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
             float r=reflected.weight*ti_rtxpt_mean(reflected.diffuse+reflected.specular)+ti_rtxpt_mean(reflected.stable);
             float t=transmitted.weight*ti_rtxpt_mean(transmitted.diffuse+transmitted.specular)+ti_rtxpt_mean(transmitted.stable);
             geometry=float3(w.x,r,t)/(w.x+r+t);
+            geometry=lerp(geometry,float3(0,1,0),separation);
         }
 #endif
         normal=geometry.x*normal+geometry.y*reflected.normal+geometry.z*transmitted.normal;
@@ -377,9 +389,10 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     float tag=1;
     if(dual){
         // Tag 2 replaces the stochastic distance tracker with a complete
-        // reflected motion vector. The original receiver slot is free.
+        // reflected motion vector. Its spare component carries the
+        // current sample's separation to the first lighting vertex.
         tag=2;
-        previous=float3(reflectionFlow,0);
+        previous=float3(reflectionFlow,separation);
         branch=0u;
     }
     if(replace){
