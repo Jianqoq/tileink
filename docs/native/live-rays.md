@@ -4,6 +4,22 @@
 
 [风动森林的 Local 路径队列、遮罩和自相交判断](hybrid-local-rough.md)记录了原生 1080p、1 SPP、6 次反弹下的内存、帧耗时和线性图像复核结果。
 
+## 分层与诊断
+
+用 `Renderer3D::set_ray_view(pbr::RayView::Direct)` 在下一次提交前选择视图。提交完成后，`ray_view_output()` 返回当前视图和显示转换前的纹理。`ray_output()` 始终表示最终画面。若要从同一帧取多个视图，先启用任一光照分量，再在队列完成后、下一次提交或切换之前调用 `capture_ray_view(view)`。它同步返回预览纹理和 RGBA32F 像素，不追加路径、阴影查询或 RR 调用。读回和文件写入放在计时区间之外。
+
+| 分组 | 视图 | 数据 |
+|---|---|---|
+| 帧输出 | Beauty、Raw | 最终合成、重建前路径结果 |
+| 光路长度 | Direct、Indirect、Emission | 第一处散射的直接光与下一段命中的光源、后续散射、相机直接看见的发光和背景 |
+| 首次散射 | Diffuse、Reflection、Transmission | 漫反射、镜面反射和穿过表面的分量，包括各自的后续反弹 |
+| RR 颜色 | RrInput、RrFiltered | 实际输入和最终合成前的重建输出 |
+| RR 引导 | DiffuseAlbedo、SpecularAlbedo、Normal、Roughness、Depth、Motion、ReflectionMotion | 反射率、带符号法线、粗糙度、反向设备深度和归一化 UV 位移 |
+
+在线性 RGB 中，Direct + Indirect + Emission 和 Diffuse + Reflection + Transmission + Emission 分别还原 Raw。两组不能累加。独立光照分量保留单帧噪声，要求分层采样的 Path、完整光照像素、关闭辐射缓存和额外分支。只检查 RR 缓冲时无需开启光照分层。Beauty 是默认值，没有诊断纹理绑定、提取通道或主动读回。切回 Beauty 释放诊断纹理，切换视图不重置 RR 历史。
+
+Demo 在 F12 的 Rendering → Diagnostics 中选择视图。点击当前下拉框旁的下载图标，在工作目录的 `captures/` 写入单视图 EXR。隐藏面板会保留所选视图。详见 [Bistro 双后端验证](experiments/bistro-layers.md)。
+
 ## 接入
 
 在支持硬件射线查询的 DX12 或 Vulkan 设备上，把场景、同设备的 RGBA8 输出、视口尺寸、相机、`pbr::RaySettings` 和解析光源传给 `pbr::Scene::render_rays`。每个视口持有一个 `Renderer3D`。返回的 `SceneFrame` 记录 GPU 提交。提交完成后，可以通过 `Renderer3D::ray_output()` 读取显示映射之前的线性 HDR。零尺寸、失败和切换渲染路径会使旧输出失效。

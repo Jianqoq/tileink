@@ -41,6 +41,8 @@ pub struct GpuReferenceTracer {
     pub(super) queued_entry: super::PathEntry,
     reset: Option<ShaderPipeline>,
     frame_grid: Option<frame_cache::Grid>,
+    pub(super) layers_requested: bool,
+    pub(super) layers: Option<NativeTexture>,
     pub(super) nrc_requested: bool,
     nrc: nrc::State,
     pub(super) nee_feedback: bool,
@@ -185,6 +187,8 @@ impl GpuReferenceTracer {
             queued_entry: super::PathEntry::RayGeneration,
             reset: None,
             frame_grid: None,
+            layers_requested: false,
+            layers: None,
             nrc_requested: false,
             nrc: nrc::State::default(),
             nee_feedback: false,
@@ -250,6 +254,7 @@ impl GpuReferenceTracer {
             .iter()
             .chain(self.guides.iter().flatten())
             .chain(self.rtxpt_atlas.iter())
+            .chain(self.layers.iter())
             .map(|image| u64::from(image.size().0) * u64::from(image.size().1) * 16)
             .sum::<u64>()
             + self.frame_grid.as_ref().map_or(0, frame_cache::Grid::bytes)
@@ -479,7 +484,32 @@ impl GpuReferenceTracer {
             size,
             scene,
         );
+        if self.layers_requested {
+            if input.settings.mode != super::TransportMode::Path
+                || self.caustics != 1
+                || self.guiding
+                || photons
+                || input.frame_seeds.is_some()
+                || use_nrc
+                || self.lighting_quarters != 4
+                || sampling != super::PathSampling::Stratified
+            {
+                return Err(invalid(
+                    "light layers require full-rate stratified Path without caches or branching",
+                ));
+            }
+            let cols = if options.samples == 1 { 2 } else { 3 };
+            let extent = [size[0] * cols, size[1] * 3];
+            if self
+                .layers
+                .as_ref()
+                .is_none_or(|t| t.size() != (extent[0], extent[1]))
+            {
+                self.layers = Some(resident::texture(device, extent)?);
+            }
+        }
         let mut features = Features {
+            layers: self.layers_requested,
             nrc: use_nrc,
             surface_hits: primary.layout == super::PrimaryLayout::Surface,
             inline_path,
@@ -982,6 +1012,17 @@ impl GpuReferenceTracer {
         let mut slot = 0;
         loop {
             let mut b = NativeShaderBatch::new(context);
+            let layers = self
+                .layers
+                .as_ref()
+                .map(|image| {
+                    if first == 0 {
+                        b.overwrite_texture(image)
+                    } else {
+                        b.import_texture(image)
+                    }
+                })
+                .transpose()?;
             let nrc_records = self
                 .nrc
                 .current()
@@ -1232,6 +1273,10 @@ impl GpuReferenceTracer {
                 // never writes these slots, even when paired with ORCA.
                 if let Some(prepass) = &self.prepass {
                     b.record(prepass, &args)?;
+                }
+                if let Some(texture) = layers {
+                    args.insert(queue_at, texture);
+                    queue_at += 1;
                 }
                 if let Some(records) = nrc_records {
                     args.insert(queue_at, records);

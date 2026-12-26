@@ -159,6 +159,9 @@ impl FilterPass {
     }
 }
 impl RayPass for FilterPass {
+    fn diagnostic_input(&self, view: crate::scene3d::pbr::RayView) -> Option<&NativeTexture> {
+        self.planes.get(view.rr_plane()?)
+    }
     fn scratch_bytes_per_pixel(&self) -> u32 {
         sdk::RTXPT_FORMATS
             .iter()

@@ -541,6 +541,9 @@ float3 ti_reference(
             reserved=0;prior_connectable=false;
 #endif
             if(bounce>settings.features.y)break;
+#if TI_LAYERS
+            ti_layer_vertex(p,bounce,radiance);
+#endif
             beta*=v.albedo;
             hit.position=origin-view*free_path;
             hit.normal=view;
@@ -602,6 +605,9 @@ float3 ti_reference(
                 if(TI_FIRST_HIT(bounce))signals.emission+=beta*m[0].rgb;
                 break;
             }
+#endif
+#if TI_LAYERS
+            ti_layer_vertex(p,bounce,radiance);
 #endif
 #if !TI_TERMINAL_VISIBILITY
             if(bounce>settings.features.y){
@@ -773,6 +779,10 @@ float3 ti_reference(
             ti_at_vertex(bounce,false);
             TiAtGuide lightGuide=ti_at_guide(hit.position,l);
 #endif
+#if TI_LAYERS && TI_DEFER_VISIBILITY
+            float3 layerDiffuse=0;
+            float3 layerSky=0;
+#endif
             float local_weight=1.0f;
             TiConnection c=(TiConnection)0;
 #if TI_INLINE_PATH
@@ -847,6 +857,9 @@ float3 ti_reference(
 #else
                 float3 contribution=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
 #if TI_DEFER_VISIBILITY
+#if TI_LAYERS
+                layerDiffuse=saturate(beta*li*matte/max(contribution,1e-30f));
+#endif
                 nee=contribution;
 #else
 #if TI_INLINE_PATH
@@ -863,6 +876,9 @@ float3 ti_reference(
 #endif
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
                 ti_at_offer(p,2u*bounce,c.key,contribution);
+#endif
+#if TI_LAYERS
+                if(bounce==0u)ti_layer_light(p,contribution,beta*li*matte,dot(d,hit.normal)<0);
 #endif
                 radiance+=contribution;
 #endif
@@ -903,6 +919,13 @@ float3 ti_reference(
                             // The reflected delta is complete. Spend the
                             // path on transmission and restore its physical
                             // mass, which ti_atom includes in the PDF.
+#if TI_LAYERS
+#if TI_DEFER_VISIBILITY
+                            layerSky=beta*dualGuide.xyz;
+#else
+                            ti_layer_light(p,beta*dualGuide.xyz,0,false);
+#endif
+#endif
                             radiance+=beta*dualGuide.xyz;
                             beta*=1.f-ti_interface_f(l,ti_view_cosine(view,l.n));
                             choices.y=1.f;
@@ -970,6 +993,9 @@ float3 ti_reference(
                                             !direct && x.delta!=0u,matte);
                 if(direct){
                     if(TI_FIRST_HIT(bounce))signals.diffuse+=nee*matte;
+#if TI_LAYERS
+                    layerDiffuse=saturate(matte/max(response,1e-30f));
+#endif
                     nee*=response;
                 }else f=response;
             }
@@ -986,6 +1012,9 @@ float3 ti_reference(
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
             ti_at_offer(p,2u*bounce,c.key,nee);
 #endif
+#if TI_LAYERS
+            if(bounce==0u)ti_layer_light(p,nee+layerSky,nee*layerDiffuse,any(nee>0) && dot(c.ray.direction,hit.normal)<0);
+#endif
             radiance+=nee;
             if(x.pdf<=0)break;
 #else
@@ -995,6 +1024,9 @@ float3 ti_reference(
             if(TI_FIRST_HIT(bounce)){
                 fraction=saturate(matte/max(1e-30f,f));
                 primary=radiance;
+#if TI_LAYERS
+                ti_layer_scatter(p,radiance,fraction,x.through!=0u);
+#endif
             }
 #if TI_RTXPT
             ti_rr_scatter(x,m[1].y,signals);

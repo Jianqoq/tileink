@@ -271,6 +271,15 @@ impl GpuTransport {
     pub const fn nrc_active(&self) -> bool {
         self.core.nrc_active()
     }
+    pub(in crate::native::scene3d) fn set_layers(&mut self, enabled: bool) {
+        self.core.layers_requested = enabled;
+        if !enabled {
+            self.core.layers = None;
+        }
+    }
+    pub(in crate::native::scene3d) const fn layers(&self) -> Option<&NativeTexture> {
+        self.core.layers.as_ref()
+    }
     pub(in crate::native::scene3d) const fn set_subpixel(&mut self, enabled: bool) {
         self.core.subpixel = enabled;
     }

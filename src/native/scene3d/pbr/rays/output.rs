@@ -103,7 +103,7 @@ pub(super) fn submit(
     Ok(())
 }
 
-fn pass(
+pub(super) fn pass(
     source: String,
     group: [u32; 3],
     grid: [u32; 3],

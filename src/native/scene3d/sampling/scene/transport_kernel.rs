@@ -66,6 +66,7 @@ pub(super) struct Features {
     pub inline_path: bool,
     pub frame_cache: Option<super::radiance::SeedGrid>,
     pub nrc: bool,
+    pub layers: bool,
     pub nee_feedback: bool,
     pub sky_patches: bool,
     pub nee_segment_footprint: bool,
@@ -511,6 +512,7 @@ pub(super) fn kernel(
         inline_path,
         frame_cache,
         nrc,
+        layers,
         nee_feedback,
         sky_patches,
         nee_segment_footprint,
@@ -639,6 +641,10 @@ pub(super) fn kernel(
     if nee_feedback {
         inputs.extend(["nee_prior", "nee_output"]);
     }
+    let layers = layers && pass != Pass::CameraGuides;
+    if layers {
+        inputs.push("path_layers");
+    }
     let nrc = nrc && pass != Pass::CameraGuides;
     if nrc {
         inputs.push("nrc_records");
@@ -648,6 +654,9 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    if layers {
+        specialization.push_str("#define TI_LAYERS 1\n");
+    }
     if nrc {
         specialization.push_str("#define TI_NRC 1\n");
     }
@@ -953,6 +962,9 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/nrc_record.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/nrc.hlsli"),
                 "\n#endif\n",
+                "\n#if TI_LAYERS\n",
+                include_str!("../../../../shaders/sampling/scene/path_layers.hlsli"),
+                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/outgoing.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/hit_dispatch.hlsli"),
@@ -1037,6 +1049,7 @@ mod tests {
             inline_path: false,
             frame_cache: None,
             nrc: false,
+            layers: false,
             nee_feedback: false,
             sky_patches: false,
             nee_segment_footprint: false,
@@ -1092,6 +1105,33 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn path_layers_are_absent_until_requested() {
+        let size = [83, 47];
+        let (layout, _) = cutout_fixture(NativeBackend::Dx12, Signals::Color, size);
+        for layers in [false, true] {
+            let f = Features {
+                layers,
+                local_single: true,
+                local_rows: 1,
+                prepare_guides: true,
+                signals: Signals::Color,
+                adaptive: false,
+                photons: false,
+                guided: false,
+                ..full_features()
+            };
+            for pass in [Pass::CameraGuides, Pass::Integrate, Pass::LocalResume] {
+                let program = kernel(size, layout, f, pass).unwrap();
+                let bindings = &program.passes[0].kernel.bindings;
+                assert_eq!(
+                    bindings.iter().any(|b| b.name == "path_layers"),
+                    layers && pass != Pass::CameraGuides
+                );
+            }
+        }
+    }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[test]
     fn nrc_records_only_bind_to_path_writers() {

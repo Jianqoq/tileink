@@ -9,8 +9,10 @@ use super::{Renderer3D, Scene, SceneFrame, SceneStats, View, invalid};
 use crate::{NativeContext, NativeError, NativeSubmission, NativeTexture, ShaderTextureFormat};
 use std::time::Instant;
 
+mod layers;
 mod output;
 use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
+pub use layers::RayView;
 pub use output::{RayDisplay, RayToneMap};
 type Result<T> = std::result::Result<T, NativeError>;
 
@@ -255,6 +257,8 @@ pub(in crate::native::scene3d) struct Viewport {
     plan: RayPlan,
     screen_materials: bool,
     display: output::Display,
+    view: RayView,
+    probe: Option<layers::Probe>,
     index: u32,
     generation: u64,
     ready: bool,
@@ -270,6 +274,7 @@ impl Viewport {
         environment: Option<GpuEnvironment>,
         plugins: &[Box<dyn RayPlugin>],
         display: RayDisplay,
+        view: RayView,
     ) -> Result<Self> {
         let device = SamplingDevice::new(ctx);
         let mut queries = QueryCache::new(&device);
@@ -304,6 +309,7 @@ impl Viewport {
         transport.rtxpt_guides = plan.motion == RayMotion::Secondary;
         transport.set_cache(plan.cache);
         transport.set_nrc(settings.nrc);
+        transport.set_layers(view.needs_light_layers());
         let mut lights = GpuLights::new(&device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
         Ok(Self {
@@ -316,6 +322,8 @@ impl Viewport {
             screen_materials: plan.motion != RayMotion::None
                 && plugins.iter().any(|p| p.needs_screen_materials()),
             display: output::Display::new(ctx, size, display)?,
+            view,
+            probe: None,
             size,
             settings,
             transport,
@@ -476,6 +484,33 @@ impl Viewport {
             let color = self
                 .plugins
                 .submit(&self.hits, &self.transport, camera, jobs)?;
+            let view = self.view;
+            let color = match view {
+                RayView::Beauty => color,
+                RayView::Raw => self
+                    .transport
+                    .output()
+                    .ok_or_else(|| invalid("missing path color"))?,
+                _ => {
+                    let raw = self
+                        .transport
+                        .output()
+                        .ok_or_else(|| invalid("missing path color"))?;
+                    let input = layers::source(view, &self.transport, &self.plugins)?;
+                    if self.probe.as_ref().is_none_or(|p| p.view != view) {
+                        self.probe = Some(layers::Probe::new(&target.context, self.size, view)?);
+                    }
+                    let probe = self
+                        .probe
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing diagnostic target"))?;
+                    probe.submit(&target.context, raw, input, target, jobs)?;
+                    if view.data() {
+                        return Ok(());
+                    }
+                    &probe.image
+                }
+            };
             output::submit(
                 &self.display,
                 &target.context,
@@ -492,6 +527,7 @@ impl Viewport {
             triangles: query.triangle_count(),
             ray_clusters: query.ray_clusters(),
             surface_bytes: self.transport.accumulation_bytes()
+                + u64::from(self.probe.is_some()) * pixels * 16
                 + pixels * (16 * screen_planes + self.plugins.bytes_per_pixel() + receiver_bytes),
             ..Default::default()
         };
@@ -881,6 +917,7 @@ impl Scene<'_> {
                 renderer.ray_environment.clone(),
                 &renderer.ray_plugins,
                 renderer.ray_display,
+                renderer.ray_view,
             )?));
         }
         let viewport = renderer

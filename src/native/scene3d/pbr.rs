@@ -64,7 +64,7 @@ mod material;
 pub mod plugins;
 pub(super) mod rays;
 pub use super::sampling::scene::{PathEntry, RayGeometry, TlasMode, TlasPolicy};
-pub use rays::{RayDisplay, RayLightingRate, RaySettings, RayToneMap};
+pub use rays::{RayDisplay, RayLightingRate, RaySettings, RayToneMap, RayView};
 mod transparency;
 pub use atlas::{Atlas, AtlasImage, reduce_rgba8};
 pub const MAX_BLOCK_PAGES: usize = graphics::BLOCK_SLOTS;

@@ -73,6 +73,10 @@ pub struct RayFrame<'a> {
 }
 
 pub trait RayPass {
+    /// Borrow a packed guide texture for optional inspection after submission.
+    fn diagnostic_input(&self, _view: super::RayView) -> Option<&NativeTexture> {
+        None
+    }
     /// Write every pixel of frame.output. The host owns submission and waits.
     /// # Errors
     /// A recording failure aborts the frame and resets all sessions.
@@ -264,6 +268,9 @@ impl Chain {
         Ok(Self(active))
     }
 
+    pub(super) fn diagnostic_input(&self, view: super::RayView) -> Option<&NativeTexture> {
+        self.0.iter().find_map(|a| a.pass.diagnostic_input(view))
+    }
     pub(super) fn history_index(&self) -> Option<u32> {
         self.0.iter().find_map(|a| a.pass.history_index())
     }

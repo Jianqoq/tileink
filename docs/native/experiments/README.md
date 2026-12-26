@@ -14,6 +14,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
+| Bistro 渲染分层、RR 诊断与线性 EXR | [关闭开销、分层合成和双后端回读](bistro-layers.md)。区分同帧采集、显示转换和导出。 |
 | 独立 Demo 的 DX12 约 80 FPS，历史记录约 108 FPS | [编译器查找、提前提交与窗口计时](bistro-demo-launch.md)。同一程序分开测光照与窗口吞吐。 |
 | Bistro 横移时窗户倒影糊掉，同时还要保住窗帘 | [平板玻璃的反射与透射运动](bistro-window-motion.md)。双向移动、停止、车窗对照和单次 RR 的局限。 |
 | 远窗慢移反射模糊、薄玻璃粗糙度与灯具亮边 | [粗糙薄片与低速视差](rough-glass.md)。远近展示柜、Bistro 远窗、原生双端短测和未通过项。 |

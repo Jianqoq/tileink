@@ -35,6 +35,9 @@ nee_output.Store(ti_at_pixel(p)+20u,0u);
 #endif
 // Only the owner of the completed pixel writes its result.
 #if (TI_SHARC && TI_FRAME_SEED) || (TI_LOCAL_SINGLE && !TI_LOCAL_LOOP) || TI_STANDALONE
+#if TI_LAYERS && !TI_LOCAL_RESUME
+ti_layer_begin(p);
+#endif
 bool valid,pending;
 TiSignals g;
 float3 sample_rgb=ti_reference(p,0u,valid,g,pending
@@ -57,6 +60,9 @@ else if(!ti_has_lighting(p))TI_STORE(p,all(isfinite(sample_rgb))?float4(sample_r
 #else
 if(pending)return;
 float4 result=valid&&all(isfinite(sample_rgb))?float4(sample_rgb,1):0;
+#if TI_LAYERS
+ti_layer_end(p,0u,result);
+#endif
 TI_STORE(p,result);
 #endif
 #else
@@ -118,6 +124,9 @@ uint branch=0;
 #endif
     bool valid,pending;
     TiSignals g;
+#if TI_LAYERS && !TI_LOCAL_RESUME
+    ti_layer_begin(p);
+#endif
     float3 sample_rgb=ti_reference(p,(first+i)|(branch<<30u),valid,g,pending
 #if TI_LOCAL_RESUME
         ,local_address
@@ -163,6 +172,9 @@ uint branch=0;
         feedback_out[p+5u*step_y]=float4(g.emission,g.motion.y);
     }
 #endif
+#endif
+#if TI_LAYERS
+    ti_layer_end(p,first+i,valid && all(isfinite(sample_rgb))?float4(sample_rgb,1):0);
 #endif
     if(valid && all(isfinite(sample_rgb)))sum+=weight*float4(sample_rgb,1);
 #if !TI_FILM_SINGLE

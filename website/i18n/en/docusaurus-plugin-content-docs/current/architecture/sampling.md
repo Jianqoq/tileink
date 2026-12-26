@@ -166,6 +166,12 @@ Selected pixels rotate over time. Their lighting receives inverse probability we
 
 Below 100%, use RR with Path, one stratified sample and joint MIS. Disable radiance caching, path guiding and caustic branches. External plugins opt in through `supports_sparse_lighting`. Use **Lighting pixels** in Blender or open **F12 → Rendering → Lighting pixels** in the scene player. ORCA has a separate seed percentage that controls how many paths populate the indirect lighting cache.
 
+## Render layers and linear EXR
+
+In the Demo press F12 and open **Rendering → Diagnostics**. **Render layer** selects Beauty, Raw, Direct, Indirect, Emission + sky, Diffuse, Reflection or Transmission. **RR inspection** selects the actual RR input and output, diffuse and specular albedo, normal, roughness, depth, motion or reflection motion. Click the download icon beside the active dropdown to export that view as a single RGBA32F EXR before display processing. Depth keeps reverse device Z. Motion keeps normalized UV displacement.
+
+Lighting components share the same frame's path samples and retain pre-RR noise. Use 100% lighting and disable radiance caches. RR guides require RR. F12 controls panel visibility. Return to **Beauty** to disable inspection and release the extra textures. Rust callers can use `Renderer3D::set_ray_view` and `capture_ray_view` to inspect the same frame without extra rays or RR evaluations.
+
 ## Optional NVIDIA NRC indirect lighting cache
 
 Enable **NVIDIA NRC** in the Demo F12 cache panel or Blender, or set `RaySettings.nrc = true`. It defaults off. Use full lighting, Path, stratified 1 SPP and at least two bounces. Turn off ORCA and SHaRC. NRC learns online from the view's paths and replaces eligible indirect path tails. Lighting can drift while the network learns a new scene. Training consumes GPU time and memory.

@@ -166,6 +166,12 @@ PBR 的自发光贴图在所有模式下都进入直接光采样。三角形内�
 
 低于 100% 时需启用 RR，选择 1 SPP、分层采样、联合 MIS 和 Path。关闭辐射缓存、路径引导和焦散分支。第三方插件需要通过 `supports_sparse_lighting` 声明支持。Blender 中用 **Lighting pixels**，场景播放器中按 **F12**，在 **Rendering → Lighting pixels** 中设置。ORCA 的种子占比单独控制用于间接光共享的样本数。
 
+## 渲染分层和线性 EXR
+
+Demo 中按 F12 打开 **Rendering → Diagnostics**。用 **Render layer** 查看最终图、原始路径结果、直接光、间接光、自发光与天空、漫反射、镜面反射或透射。用 **RR inspection** 查看实际的 RR 输入和输出、漫反射率、镜面反射率、法线、粗糙度、深度和两种运动矢量。点击当前下拉框右侧的下载图标，导出显示变换之前的单视图 RGBA32F EXR。深度保留反向设备 Z，运动保留归一化 UV 位移。
+
+光照分量来自同一帧的采样，保留 RR 之前的噪声。选择 100% 光照像素并关闭间接光缓存。引导视图需要 RR。F12 只控制面板显隐，切回 **Beauty** 才关闭诊断并释放额外纹理。Rust 调用方可使用 `Renderer3D::set_ray_view` 和 `capture_ray_view` 检查同一帧，不增加光线或 RR 调用。
+
 ## NVIDIA NRC 可选间接光缓存
 
 在 Demo 的 F12 缓存面板或 Blender 勾选 **NVIDIA NRC**，也可设置 `RaySettings.nrc = true`。默认关闭。需要完整光照像素、Path、分层采样、1 SPP、至少两次反弹。单独使用，关闭 ORCA 和 SHaRC。网络从当前视口的路径在线学习，允许部分间接路径提早结束。新场景的间接光可能暂时偏亮或偏暗，训练也会占用显存和 GPU 时间。
