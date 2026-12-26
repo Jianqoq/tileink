@@ -39,9 +39,16 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 | fixture_side | Oblique view of a dark housing and metal support next to a bright panel, with a side light behind both surfaces | 8, 24, 30 | 24 |
 | fixture_normal | Same oblique fixture with fine tangent-space ridges on the glossy housing and metal support | 8, 24, 30 | 24 |
 | glazing | Clear single and double panes, reflected sky and rails, and interior trim | 8, 24, 30 | 24 |
+| window_pan | Moving view of a flat pane, transmitted pleats, a reflected grille, the layer boundary and a frame edge | 23, 24, 30 | 23, 24 |
 | mirror_pan | Lateral motion past a polished mirror, reflected bars at two distances, fixed marks and frame edge | 23, 24, 30 | 23, 24 |
 | mirror_ink | The same move with an emissive texture on the mirror itself, including black gaps and single-channel color | 23, 24, 30 | 23, 24 |
 | automotive | Front and rear glass, reflected wall joints, neighboring flat glass, side window and mirror housing | 24, 30 | 24 |
+
+### Window motion
+
+Run `--case window_pan glazing automotive --backend dx12 vulkan --check` for changes to reflection and transmission motion. In `window_pan` the camera moves 9 mm per frame until frame 24, then holds. Bake the two local 4096 SPP references. Frame 30 uses pose 24. The grille and luminous panel are behind the camera. The pleats are visible through the pane. Check both sides of the transition, including the frame edge after the camera stops.
+
+The 220 window limits retain the lower error for each entry from the original and revised guides. Neither run passes all entries. See [the motion experiment](../../../docs/native/experiments/bistro-window-motion.md) for the per-region tradeoffs and the separate car check.
 
 ### Mirror motion
 

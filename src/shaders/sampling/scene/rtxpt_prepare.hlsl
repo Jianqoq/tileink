@@ -56,7 +56,11 @@ void prepare(uint2 p : SV_DispatchThreadID){
     float2 reflection=surface;
     // Positive distance is committed only at the end of a sampled glossy
     // chain. A path terminated in flight must fall back to surface motion.
-    if(flow.z==0 && flow.w>0.001f && normal.w<0.25f){
+    if(receiver.w==2.f){
+        // Both virtual receivers came from the same primary sample. The
+        // blended guide roughness includes the surface behind the pane.
+        reflection=(receiver.xy+jitter_delta)/size;
+    }else if(flow.z==0 && flow.w>0.001f && normal.w<0.25f){
         float2 screen=(float2(p)+0.5f+sample_offset)/size;
         float2 ndc=(screen-0.5f)*float2(2,-2);
         float4 a=mul(clip_to_world,float4(ndc,1,1));

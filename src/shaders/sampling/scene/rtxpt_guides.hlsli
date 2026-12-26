@@ -118,6 +118,35 @@ bool ti_rr_can_replace(TiLobes l,bool blocked){
     return !blocked && l.glass==0 && l.base>0 &&
         l.diffuse+l.back+l.sheen+l.coat<=1e-5f;
 }
+
+// Compare the two virtual receivers at the same jittered camera sample.
+// Only a planar delta interface has a unique reflected image at this depth.
+// A curved or rough surface needs its original motion and hit-distance model.
+bool ti_rr_parallax(uint2 p,float3 pos,float3 view,TiRtxptPlane reflected,
+                    TiRtxptPlane transmitted,out float2 reflection,out bool preferReflection){
+    reflection=0;
+    preferReflection=false;
+    float4 r=float4(pos-view*reflected.travel+reflected.motion,1);
+    float4 t=float4(pos-view*transmitted.travel+transmitted.motion,1);
+    float4 clipW=asfloat(TI_RAW(16));
+    if(!(dot(r,clipW)>0 && dot(t,clipW)>0))return false;
+    reflection=ti_rtxpt_project(p,r,0);
+    float2 delta=reflection-ti_rtxpt_project(p,t,0);
+    float slip=dot(delta,delta);
+    // Subpixel agreement needs no new guide. Ignore common camera jitter.
+    if(!isfinite(slip) || slip<=0.25f*0.25f)return false;
+    // The main guides already contain the deterministic radiance along
+    // this prefix. Do not switch layers on the strength of an emitter.
+    float a=reflected.weight*ti_rtxpt_mean(reflected.diffuse+reflected.specular);
+    if(ti_rtxpt_mean(reflected.stable)>a)return false;
+    float b=transmitted.weight*ti_rtxpt_mean(transmitted.diffuse+transmitted.specular)
+        +ti_rtxpt_mean(transmitted.stable);
+    // Give the reflected contour the primary guide when its estimated
+    // displacement costs more than half a pixel of transmitted detail.
+    preferReflection=a*sqrt(slip)>0.5f*b;
+    return true;
+}
+
 TiRtxptPlane ti_rtxpt_follow(TiHit start,TiLobes first,float3 incoming,
                             TiMedia media,TiInterface boundary,bool through,float3 throughput,
                             uint2 pixel,bool primary){
@@ -251,6 +280,21 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     stable=(replace?0:stable)+(reflected.stable+transmitted.stable);
     bool takeT=behind && choice==ti_rr_through;
     bool takeR=replace || (mirror && (choice==ti_rr_mirror || (choice==ti_rr_through && !behind)));
+    bool dual=false;
+    float2 reflectionFlow=0;
+    // A moving interface also changes the virtual camera. The receiver
+    // motion alone is sufficient only for a stationary planar interface.
+    [branch]if(takeT && mirror && rough==0 && !block && TI_RAW(12).x!=0u &&
+        !any(displacement!=0) &&
+        !reflected.sky && !transmitted.sky && !reflected.blocked && !transmitted.blocked &&
+        max(dot(dn[0],dn[0]),dot(dn[1],dn[1]))<=1e-12f){
+        bool preferReflection;
+        dual=ti_rr_parallax(p,pos,view,reflected,transmitted,reflectionFlow,preferReflection);
+        if(preferReflection){
+            takeT=false;
+            takeR=true;
+        }
+    }
     branch=ti_rr_surface;
     if(takeT || takeR){
         TiRtxptPlane layer=reflected;
@@ -262,7 +306,7 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
                 flow=ti_rtxpt_project(p,float4(-view,0),0);
                 depth=0;
             }else{
-                flow=ti_rtxpt_project(p,float4(pos+layer.motion,1),flow);
+                flow=dual && takeR?reflectionFlow:ti_rtxpt_project(p,float4(pos+layer.motion,1),flow);
                 depth=ti_rtxpt_depth(pos);
             }
         }
@@ -304,8 +348,15 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     normal=dot(normal,normal)>1e-10f?normalize(normal):float3(0,0,1);
     // Pack three half values alongside the half roughness. The receiver
     // sign bit distinguishes PSR (including black ink gaps) from sky (0)
-    // and ordinary surfaces (1). Never test these packed words as floats.
+    // and ordinary surfaces (1) or dual motion (2). Read packed words as bits.
     float tag=1;
+    if(dual){
+        // Tag 2 replaces the stochastic distance tracker with a complete
+        // reflected motion vector. The original receiver slot is free.
+        tag=2;
+        previous=float3(reflectionFlow,0);
+        branch=0u;
+    }
     if(replace){
         float3 e=emission/float(max(settings.features.z,1u));
         rough=ti_rr_pack(float2(rough,e.x));

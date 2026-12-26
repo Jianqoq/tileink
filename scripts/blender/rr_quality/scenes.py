@@ -396,6 +396,33 @@ def glazing():
     light("SUN", 1.5, (1., -.7, 4.), (-.15, .5, -1.))
 
 
+def window_pan():
+    """A moving view of near fabric and a distant grille in the same pane."""
+    camera((0., -5., 1.5), (0., 0., 1.5))
+    glass = material("Clear sheet", (1., 1., 1.), rough=0., glass=1.)
+    glass.node_tree.nodes["Principled BSDF"].inputs["Thin Wall"].default_value = True
+    mesh("Pane", [(-2.14, 0., .35), (2.14, 0., .35), (2.14, 0., 2.65),
+                  (-2.14, 0., 2.65)], [(0, 1, 2, 3)], glass)
+    frame = material("Matte frame", (.04, .025, .015))
+    for x in (-2.14, 2.14):
+        box(frame, (x, 0., 1.5), (.06, .08, 2.4))
+    shade = material("Folded shade", (.24, .19, .12))
+    rib = material("Pleat", (.12, .085, .05))
+    box(shade, (0., .42, 1.5), (6., .02, 4.))
+    for i in range(-33, 34):
+        box(rib, (i*.072, .39, 1.5), (.013, .035, 4.))
+    # Only the lower half sees the luminous panel and its silhouettes.
+    # Neither the panel nor the slats can be seen directly by the camera.
+    panel = material("Softbox", (.65, .68, .74))
+    inputs = panel.node_tree.nodes["Principled BSDF"].inputs
+    inputs["Emission Color"].default_value = (.85, .92, 1., 1.)
+    inputs["Emission Strength"].default_value = 4.
+    box(panel, (0., -9., -.5), (16., .08, 4.))
+    for i in range(-12, 13):
+        box(frame, (i*.47, -8., -.5), (.055, .07, 4.))
+    light("SUN", 1.5, (1., 1., 4.), (.25, .6, -.7))
+
+
 def mirror_pan(*, luminous=False):
     """A planar mirror, fixed marks and two reflected depths during a lateral move."""
     camera((0., -5., 1.5), (0., 0., 1.5))
@@ -454,6 +481,7 @@ def covered():
 
 
 BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket,
+             window_pan=window_pan,
              sign=sign, glazing=glazing, covered=covered, housing=housing, fixture_side=fixture_side,
              fixture_normal=fixture_normal, relight=relight, mirror_pan=mirror_pan,
              mirror_ink=lambda: mirror_pan(luminous=True))
@@ -504,6 +532,8 @@ def pose(name, frame):
         bpy.context.scene.camera.location.x = offset*.018
     if name in ("mirror_pan", "mirror_ink"):
         bpy.context.scene.camera.location.x = offset*.035
+    if name == "window_pan":
+        bpy.context.scene.camera.location.x = offset*.009
     if name == "grove":
         bpy.data.objects["Crown 4"].location.x = offset*.066
     bpy.context.view_layer.update()
