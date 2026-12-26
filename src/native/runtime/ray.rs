@@ -90,6 +90,7 @@ impl Lod {
 /// are object-space position. CLAS gathers indexed positions on the GPU.
 #[derive(Clone)]
 pub(in crate::native) struct MeshInput {
+    pub local_bounds: [glam::Vec3; 2],
     /// Micromaps belong to the BLAS, including rigid geometry without a pose.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub cutout: Option<opacity::Cutout>,

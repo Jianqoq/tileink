@@ -150,7 +150,7 @@ pub(super) fn configured_kernel<'a>(
             "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" | "cache_read" => {
                 (R::Buffer, B::ReadBuffer)
             }
-            "film_signals" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
+            "film_signals" | "nrc_records" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
             }
@@ -163,7 +163,7 @@ pub(super) fn configured_kernel<'a>(
                 "path_maps" => 16 + descriptors.masks,
                 "path_table" => 15,
                 "mesh_buffers" => 30,
-                "path_state" | "local_counts" if local => array_uavs
+                "path_state" | "local_counts" | "nrc_records" if local => array_uavs
                     .next()
                     .or_else(|| free.next())
                     .ok_or_else(exhausted)?,

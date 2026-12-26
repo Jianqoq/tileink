@@ -53,10 +53,13 @@ try:
         for rate in ("100", "75", "50", "25"):
             s.trace_percent = rate
             assert request(cache)["trace_percent"] == int(rate)
-        for key, value in [("samples", 4), ("filter", "Off"), ("cache", "Orca")]:
+        assert not s.nrc and not request(cache).get("nrc", False)
+        for key, value in [("samples", 4), ("filter", "Off"), ("cache", "Orca"), ("nrc", True)]:
             old = getattr(s, key)
             setattr(s, key, value)
-            assert request(cache)["trace_percent"] == 100
+            exported = request(cache)
+            assert exported["trace_percent"] == 100
+            assert exported.get("nrc", False) == (key == "nrc")
             setattr(s, key, old)
             assert request(cache)["trace_percent"] == 25
         s.filter = "RR_RTXPT"

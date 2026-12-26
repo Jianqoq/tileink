@@ -166,6 +166,12 @@ PBR 的自发光贴图在所有模式下都进入直接光采样。三角形内�
 
 低于 100% 时需启用 RR，选择 1 SPP、分层采样、联合 MIS 和 Path。关闭辐射缓存、路径引导和焦散分支。第三方插件需要通过 `supports_sparse_lighting` 声明支持。Blender 中用 **Lighting pixels**，场景播放器中按 **F12**，在 **Rendering → Lighting pixels** 中设置。ORCA 的种子占比单独控制用于间接光共享的样本数。
 
+## NVIDIA NRC 可选间接光缓存
+
+在 Demo 的 F12 缓存面板或 Blender 勾选 **NVIDIA NRC**，也可设置 `RaySettings.nrc = true`。默认关闭。需要完整光照像素、Path、分层采样、1 SPP、至少两次反弹。单独使用，关闭 ORCA 和 SHaRC。网络从当前视口的路径在线学习，允许部分间接路径提早结束。新场景的间接光可能暂时偏亮或偏暗，训练也会占用显存和 GPU 时间。
+
+Windows 上用 `scripts/ps1/build_nrc.ps1` 构建本地适配器，`TILEINK_NRC` 指向其绝对路径。缺少运行库或硬件不支持时使用原路径。检查 `Renderer3D::nrc_active()` 或跑分报告的 `nrc_active` 确认是否生效。SDK 不随项目分发。
+
 ## ORCA 与 SHaRC 间接光缓存
 
 `RadianceCache::Native` 为默认值，对应界面里的 Off。试用 `RadianceCache::Orca { seed_percent: 6.25, voxel_size: 0.0625 }` 时，设置 `GpuTransport::set_cache` 或 `pbr::RaySettings::cache`。按比例手动指定种子像素数，`voxel_size` 为世界空间最小单元的边长。所有像素独立追踪相机射线，符合条件的漫反射次级命中可以复用本帧种子的间接光。未命中时继续追踪。共享可能改变局部间接光，参考图请使用 Off。

@@ -640,6 +640,9 @@ float3 ti_reference(
             if(signals.rr_branch>=ti_rr_tracking)
                 ti_rr_receiver(p,hit.t,m[1].y>=0.04f || l.diffuse+l.back+l.sheen>1e-5f,signals);
 #endif
+#if TI_NRC && !TI_PREPARE_GUIDES
+            if(!atom && media.depth==0u && ti_nrc_stop(p,bounce,hit,l,view,m,beta,radiance))break;
+#endif
 #if TI_ORCA && !TI_LOCAL_RESUME && (!TI_ORCA_RECONSTRUCT || TI_FRAME_SEED)
             float alpha2=l.alpha.x*l.alpha.y;
 #if !TI_ORCA_RECONSTRUCT

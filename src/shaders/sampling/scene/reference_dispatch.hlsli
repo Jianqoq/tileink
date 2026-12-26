@@ -26,6 +26,9 @@ else if(any(p>=settings.region.xy))return;
 #else
 if(any(p>=settings.region.xy))return;
 #endif
+#if TI_NRC && !TI_LOCAL_RESUME && !TI_PREPARE_GUIDES
+nrc_records[p]=0;
+#endif
 #if TI_ORCA_RECONSTRUCT && TI_PREPARE_GUIDES
 // This lane of the NEE scratch record is unused until queue handover.
 nee_output.Store(ti_at_pixel(p)+20u,0u);

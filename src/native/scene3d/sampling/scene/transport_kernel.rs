@@ -65,6 +65,7 @@ pub(super) struct Features {
     pub surface_hits: bool,
     pub inline_path: bool,
     pub frame_cache: Option<super::radiance::SeedGrid>,
+    pub nrc: bool,
     pub nee_feedback: bool,
     pub sky_patches: bool,
     pub nee_segment_footprint: bool,
@@ -509,6 +510,7 @@ pub(super) fn kernel(
         surface_hits,
         inline_path,
         frame_cache,
+        nrc,
         nee_feedback,
         sky_patches,
         nee_segment_footprint,
@@ -637,11 +639,18 @@ pub(super) fn kernel(
     if nee_feedback {
         inputs.extend(["nee_prior", "nee_output"]);
     }
+    let nrc = nrc && pass != Pass::CameraGuides;
+    if nrc {
+        inputs.push("nrc_records");
+    }
     if queued {
         inputs.extend(["path_state", "local_counts"]);
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    if nrc {
+        specialization.push_str("#define TI_NRC 1\n");
+    }
     let reconstruct = features.orca_reconstruction();
     if reconstruct {
         specialization.push_str("#define TI_ORCA_RECONSTRUCT 1\n");
@@ -940,6 +949,10 @@ pub(super) fn kernel(
                 include_str!("../../../../shaders/sampling/scene/sharc.hlsli"),
                 "\n#endif\n",
                 "\n#endif\n",
+                "\n#if TI_NRC\n",
+                include_str!("../../../../shaders/sampling/scene/nrc_record.hlsli"),
+                include_str!("../../../../shaders/sampling/scene/nrc.hlsli"),
+                "\n#endif\n",
                 include_str!("../../../../shaders/sampling/scene/outgoing.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/reference.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/hit_dispatch.hlsli"),
@@ -1023,6 +1036,7 @@ mod tests {
             surface_hits: false,
             inline_path: false,
             frame_cache: None,
+            nrc: false,
             nee_feedback: false,
             sky_patches: false,
             nee_segment_footprint: false,
@@ -1075,6 +1089,48 @@ mod tests {
             local_single: false,
             photons: true,
             vcm: false,
+        }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn nrc_records_only_bind_to_path_writers() {
+        let size = [83, 47];
+        let (layout, _) = cutout_fixture(NativeBackend::Dx12, Signals::Color, size);
+        let f = Features {
+            area_only: true,
+            sky_patches: true,
+            local_single: true,
+            local_rows: 1,
+            core_maps: true,
+            no_scattering: true,
+            nee_feedback: true,
+            signals: Signals::Color,
+            adaptive: false,
+            photons: false,
+            guided: false,
+            prepare_guides: true,
+            entry: PathEntry::RayGeneration,
+            hit_resume: true,
+            nrc: true,
+            ..full_features()
+        };
+        for pass in [Pass::CameraGuides, Pass::Integrate, Pass::LocalResume] {
+            let program = kernel(size, layout, f, pass).unwrap();
+            let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+            crate::native::runtime::program_shader::pipeline::prewarm(&mut batch, &program, false);
+            let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                &program.passes[0].kernel.code
+            else {
+                unreachable!()
+            };
+            let src = native.get().unwrap();
+            assert_eq!(
+                src.interface_bindings
+                    .iter()
+                    .any(|b| b.name == "nrc_records"),
+                pass != Pass::CameraGuides
+            );
         }
     }
 

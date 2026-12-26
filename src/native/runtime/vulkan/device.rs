@@ -57,6 +57,7 @@ pub(in crate::native) struct Enabled {
     pub partition_limit: u32,
     pub clusters: Option<crate::native::runtime::ray::cluster::Limits>,
     pub ngx: bool,
+    pub nrc: bool,
     pub multi_draw: bool,
     pub fsr: bool,
 }
@@ -323,6 +324,37 @@ pub(in crate::native) unsafe fn create(
             }
             table_extensions.push(name.as_ptr());
         }
+        // RTXGI also needs scalar and standard buffer layouts and 16-bit
+        // storage. Imported devices make no promises about those features.
+        let mut scalar = vk::PhysicalDeviceScalarBlockLayoutFeatures::default();
+        let mut uniform = vk::PhysicalDeviceUniformBufferStandardLayoutFeatures::default();
+        let mut storage = vk::PhysicalDevice16BitStorageFeatures::default();
+        let nrc_names = [
+            ash::ext::memory_budget::NAME,
+            ash::khr::buffer_device_address::NAME,
+        ];
+        let nrc = ngx
+            && fsr
+            && ray_queries
+            && float16.shader_float16 != 0
+            && core.shader_int64 != 0
+            && instance.get_physical_device_properties(physical).vendor_id == 0x10de
+            && nrc_names.iter().all(|name| has(name))
+            && {
+                instance.get_physical_device_features2(
+                    physical,
+                    &mut vk::PhysicalDeviceFeatures2::default()
+                        .push_next(&mut scalar)
+                        .push_next(&mut uniform)
+                        .push_next(&mut storage),
+                );
+                scalar.scalar_block_layout != 0
+                    && uniform.uniform_buffer_standard_layout != 0
+                    && storage.storage_buffer16_bit_access != 0
+            };
+        if nrc {
+            table_extensions.extend(nrc_names.map(std::ffi::CStr::as_ptr));
+        }
         // Some Windows NVIDIA compute pipelines change register allocations
         // mid-stream. Only opt in on owned, ray-capable devices. Imported
         // devices must never infer enabled extensions from physical support.
@@ -432,6 +464,16 @@ pub(in crate::native) unsafe fn create(
                 .push_next(&mut rendering)
                 .push_next(&mut objects);
         }
+        if nrc {
+            storage =
+                vk::PhysicalDevice16BitStorageFeatures::default().storage_buffer16_bit_access(true);
+            scalar.p_next = std::ptr::null_mut();
+            uniform.p_next = std::ptr::null_mut();
+            device_info = device_info
+                .push_next(&mut scalar)
+                .push_next(&mut uniform)
+                .push_next(&mut storage);
+        }
         if fsr {
             device_info = device_info.push_next(&mut float16);
         }
@@ -480,6 +522,7 @@ pub(in crate::native) unsafe fn create(
                 partition_limit,
                 clusters,
                 ngx,
+                nrc,
                 fsr,
                 multi_draw: core.multi_draw_indirect != 0,
             },

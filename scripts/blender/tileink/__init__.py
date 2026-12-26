@@ -147,6 +147,10 @@ class Settings(bpy.types.PropertyGroup):
         name="SHaRC", default=False, update=update_settings,
         description="Reuse world-space indirect light across frames. Can run alongside ORCA",
     )
+    nrc: BoolProperty(
+        name="NVIDIA NRC", default=False, update=update_settings,
+        description="Use optional RTXGI online training. Trace normally if the device or library is unavailable",
+    )
     orca_seed_percent: FloatProperty(
         name="ORCA seed pixels", subtype="PERCENTAGE",
         description="Percentage of pixels used to seed this frame. Misses trace full paths. 100% bypasses reuse",
@@ -238,8 +242,12 @@ class RenderPanel(bpy.types.Panel):
         for key in ("samples", "bounces", "filter"):
             self.layout.prop(settings, key)
         caches = self.layout.row(align=True)
+        caches.enabled = not settings.nrc
         caches.prop(settings, "orca")
         caches.prop(settings, "sharc")
+        neural = self.layout.row()
+        neural.enabled = settings.nrc or not (settings.orca or settings.sharc)
+        neural.prop(settings, "nrc")
         row = self.layout.row()
         row.enabled = sparse_lighting_available(settings)
         row.prop(settings, "trace_percent")
@@ -256,7 +264,7 @@ class RenderPanel(bpy.types.Panel):
                 self.layout.prop(settings, "orca_voxel_size")
             else:
                 self.layout.label(text="100% bypasses ORCA")
-        if settings.sharc or (settings.orca and settings.orca_seed_percent < 100.0):
+        if settings.nrc or settings.sharc or (settings.orca and settings.orca_seed_percent < 100.0):
             if settings.samples != 1 or settings.bounces < 2:
                 self.layout.label(text="Requires Path, 1 SPP, 2+ bounces", icon="ERROR")
 

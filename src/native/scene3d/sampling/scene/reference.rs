@@ -2,6 +2,7 @@
 //! without temporal lighting caches or a denoiser in reference mode.
 mod frame_cache;
 mod nee_at;
+mod nrc;
 
 use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::{GpuLights, GpuVisibility, Layout, QueryView, Result, SamplingDevice, invalid};
@@ -40,6 +41,8 @@ pub struct GpuReferenceTracer {
     pub(super) queued_entry: super::PathEntry,
     reset: Option<ShaderPipeline>,
     frame_grid: Option<frame_cache::Grid>,
+    pub(super) nrc_requested: bool,
+    nrc: nrc::State,
     pub(super) nee_feedback: bool,
     feedback: Option<nee_at::History>,
     prepass: Option<ShaderPipeline>,
@@ -182,6 +185,8 @@ impl GpuReferenceTracer {
             queued_entry: super::PathEntry::RayGeneration,
             reset: None,
             frame_grid: None,
+            nrc_requested: false,
+            nrc: nrc::State::default(),
             nee_feedback: false,
             feedback: None,
             prepass: None,
@@ -216,7 +221,16 @@ impl GpuReferenceTracer {
     /// frame with alpha below one when constructing numerical references.
     #[must_use]
     pub fn output(&self) -> Option<&NativeTexture> {
-        self.published.map(|i| &self.images[i])
+        let i = self.published?;
+        Some(
+            self.nrc
+                .current()
+                .map_or(&self.images[i], |network| &network.output),
+        )
+    }
+
+    pub(super) const fn nrc_active(&self) -> bool {
+        self.published.is_some() && self.nrc.current().is_some()
     }
 
     /// Entry of the last published integration, regardless of pending preferences.
@@ -239,6 +253,7 @@ impl GpuReferenceTracer {
             .map(|image| u64::from(image.size().0) * u64::from(image.size().1) * 16)
             .sum::<u64>()
             + self.frame_grid.as_ref().map_or(0, frame_cache::Grid::bytes)
+            + self.nrc.current().map_or(0, nrc::Network::bytes)
             + self.feedback.as_ref().map_or(0, nee_at::History::bytes)
     }
 
@@ -451,7 +466,21 @@ impl GpuReferenceTracer {
             .environment
             .as_ref()
             .is_some_and(|sky| sky.cosine_mix == 0.);
+        let use_nrc = self.nrc.prepare(
+            self.nrc_requested
+                && local_path
+                && options.samples == 1
+                && self.caustics == 1
+                && !self.split
+                && self.lighting_quarters == 4
+                && sampling == super::PathSampling::Stratified
+                && input.frame_seeds.is_none(),
+            device,
+            size,
+            scene,
+        );
         let mut features = Features {
+            nrc: use_nrc,
             surface_hits: primary.layout == super::PrimaryLayout::Surface,
             inline_path,
             frame_cache: input.frame_seeds.map(|s| s.grid(size)),
@@ -953,6 +982,11 @@ impl GpuReferenceTracer {
         let mut slot = 0;
         loop {
             let mut b = NativeShaderBatch::new(context);
+            let nrc_records = self
+                .nrc
+                .current()
+                .map(|n| b.overwrite_texture(&n.records))
+                .transpose()?;
             let emitters = b.import_texture(&set.data)?;
             let sky = if let Some(env) = &lights.extra.environment {
                 b.import_texture(env.distribution(false)?)?
@@ -1190,7 +1224,7 @@ impl GpuReferenceTracer {
                 if let Some((_, banks, _)) = feedback {
                     args.extend(banks);
                 }
-                let queue_at = args.len();
+                let mut queue_at = args.len();
                 args.extend_from_slice(&geometry);
                 args.push(images[slot]);
                 // The sparse update can read the same primary hit, medium
@@ -1198,6 +1232,10 @@ impl GpuReferenceTracer {
                 // never writes these slots, even when paired with ORCA.
                 if let Some(prepass) = &self.prepass {
                     b.record(prepass, &args)?;
+                }
+                if let Some(records) = nrc_records {
+                    args.insert(queue_at, records);
+                    queue_at += 1;
                 }
                 if let Some(seed) = &self.seed_pass {
                     // Only a prepared primary is an image input to SHaRC.
@@ -1275,7 +1313,13 @@ impl GpuReferenceTracer {
                     break;
                 }
             }
+            if let (Some(network), Some(records)) = (self.nrc.current(), nrc_records) {
+                network.record(&mut b, records, images[1 - slot], frame)?;
+            }
             let last = b.submit()?;
+            if let Some(network) = self.nrc.current() {
+                network.end()?;
+            }
             if first == limit {
                 if let Some(grid) = &mut self.frame_grid {
                     grid.publish(cache_stamp);

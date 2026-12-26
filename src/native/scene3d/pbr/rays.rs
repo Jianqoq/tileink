@@ -83,6 +83,9 @@ pub struct RaySettings {
     /// Predicted standard error in log2(1 + luminance). Zero disables early stopping.
     pub adaptive_target_error: f32,
     pub cache: RadianceCache,
+    /// Request optional RTXGI NRC for full-coverage stratified 1 SPP Path.
+    /// An explicit ORCA or `SHaRC` selection takes precedence.
+    pub nrc: bool,
     pub filter: Option<RayFilter>,
     pub caustics: bool,
     pub caustic_branches: u32,
@@ -108,6 +111,7 @@ impl Default for RaySettings {
             sampling: PathSampling::Stratified,
             adaptive_target_error: GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
             cache: RadianceCache::Native,
+            nrc: false,
             filter: None,
             caustics: false,
             caustic_branches: 2,
@@ -299,6 +303,7 @@ impl Viewport {
         let chain = Chain::new(ctx, size, settings.filter, plugins)?;
         transport.rtxpt_guides = plan.motion == RayMotion::Secondary;
         transport.set_cache(plan.cache);
+        transport.set_nrc(settings.nrc);
         let mut lights = GpuLights::new(&device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
         Ok(Self {
@@ -754,6 +759,13 @@ impl Renderer3D {
     pub fn ray_plan(&self) -> Option<RayPlan> {
         let v = self.rays.as_ref().filter(|v| v.ready)?;
         Some(v.plan)
+    }
+    /// Whether the last submitted frame actually used the optional NRC SDK.
+    #[must_use]
+    pub fn nrc_active(&self) -> bool {
+        self.rays
+            .as_ref()
+            .is_some_and(|v| v.ready && v.transport.nrc_active())
     }
 }
 impl Scene<'_> {

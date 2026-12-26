@@ -166,6 +166,12 @@ Selected pixels rotate over time. Their lighting receives inverse probability we
 
 Below 100%, use RR with Path, one stratified sample and joint MIS. Disable radiance caching, path guiding and caustic branches. External plugins opt in through `supports_sparse_lighting`. Use **Lighting pixels** in Blender or open **F12 → Rendering → Lighting pixels** in the scene player. ORCA has a separate seed percentage that controls how many paths populate the indirect lighting cache.
 
+## Optional NVIDIA NRC indirect lighting cache
+
+Enable **NVIDIA NRC** in the Demo F12 cache panel or Blender, or set `RaySettings.nrc = true`. It defaults off. Use full lighting, Path, stratified 1 SPP and at least two bounces. Turn off ORCA and SHaRC. NRC learns online from the view's paths and replaces eligible indirect path tails. Lighting can drift while the network learns a new scene. Training consumes GPU time and memory.
+
+On Windows build the local adapter with `scripts/ps1/build_nrc.ps1` and set `TILEINK_NRC` to its absolute path. Missing libraries and unsupported devices keep the ordinary path. Check `Renderer3D::nrc_active()` or the benchmark field `nrc_active` for actual use. The SDK ships separately.
+
 ## ORCA and SHaRC indirect lighting caches
 
 `RadianceCache::Native` is the default and appears as Off in the UI. Pass `RadianceCache::Orca { seed_percent: 6.25, voxel_size: 0.0625 }` to `GpuTransport::set_cache` or set `pbr::RaySettings::cache`. The percentage controls the seed pixel count. The cell size gives the finest grid spacing in scene units. Every pixel traces a camera ray. Eligible diffuse secondary hits can share indirect light from this frame’s seeds. Misses continue tracing. Sharing can alter indirect detail. Use Off for reference frames.

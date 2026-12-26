@@ -40,11 +40,7 @@ impl ComputeBatch {
                 .map_or(crate::ShaderTextureFormat::Rgba16Float, |formats| {
                     formats[i]
                 });
-            let extent = if i + 1 == pass.images.len() {
-                pass.session.output
-            } else {
-                pass.session.size
-            };
+            let extent = pass.session.image_extent(i);
             if texture.size != extent || texture.layers != 1 || texture.format != format {
                 return Err("invalid reconstruction guide format or extent".into());
             }

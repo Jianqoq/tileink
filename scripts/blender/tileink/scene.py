@@ -21,7 +21,8 @@ def principled_reflection(ior, level, transmissive):
 
 def sparse_lighting_available(settings):
     return (settings.filter.startswith("RR_RTXPT") and settings.samples == 1
-            and settings.cache == "Off" and not getattr(settings, "sharc", False))
+            and settings.cache == "Off" and not getattr(settings, "sharc", False)
+            and not getattr(settings, "nrc", False))
 
 
 def roulette_available(settings):
@@ -828,5 +829,7 @@ class SceneCache:
             result["orca_voxel_size"] = settings.orca_voxel_size
         if getattr(settings, "sharc", False):
             result["sharc"] = True
+        if getattr(settings, "nrc", False):
+            result["nrc"] = True
         self.reset = False
         return result

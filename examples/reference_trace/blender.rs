@@ -293,6 +293,8 @@ pub(crate) struct RenderRequest {
     pub cache: Cache,
     #[serde(default)]
     pub sharc: bool,
+    #[serde(default)]
+    pub nrc: bool,
     pub orca_seed_percent: Option<f32>,
     pub orca_voxel_size: Option<f32>,
     #[serde(default)]
@@ -1056,6 +1058,7 @@ impl Session {
                 Mode::Path => TransportMode::Path,
             },
             cache,
+            nrc: f.nrc,
             ..Default::default()
         };
         let camera = View {
@@ -1226,6 +1229,7 @@ impl Session {
             "roulette_threshold":settings.uses_path_roulette().then_some(settings.roulette_threshold),
             "orca_active":plan.cache.orca_settings().is_some(),
             "sharc_active":plan.cache.uses_sharc(),
+            "nrc_active":self.renderer.nrc_active(),
             "sharc_seed_pixels":if plan.cache.uses_sharc() {
                 Some(RadianceCache::orca_seed_count(plan.cache.orca_settings().map_or(RadianceCache::SHARC_SEED_PERCENT,|v|v.0),f.size)?)
             }else{None},

@@ -3,6 +3,8 @@
 //! are linked into an ordinary Tileink executable.
 #[path = "fsr.rs"]
 mod fsr;
+#[path = "nrc_sdk.rs"]
+mod nrc_sdk;
 #[path = "ray_sdk.rs"]
 pub(crate) mod ray_sdk;
 use super::{Result, compute::ResourceId};
@@ -183,6 +185,7 @@ pub(crate) struct Session {
     pub output: [u32; 2],
 }
 enum Engine {
+    Nrc(nrc_sdk::Cache),
     Fsr(fsr::Upscaler),
     Native(Native),
     Filter(ray_sdk::Filter),
@@ -193,6 +196,32 @@ struct Native {
     _runtime: Rc<Runtime>,
 }
 impl Session {
+    pub(crate) fn nrc(
+        ctx: &crate::NativeContext,
+        size: [u32; 2],
+        bounds: [f32; 7],
+    ) -> Option<Rc<Self>> {
+        Some(Rc::new(Self {
+            engine: Engine::Nrc(nrc_sdk::Cache::new(ctx, size, bounds)?),
+            size,
+            output: size,
+        }))
+    }
+    pub(crate) fn end_nrc(&self) -> Result<()> {
+        match &self.engine {
+            Engine::Nrc(cache) => cache.end(),
+            _ => Err("not an NRC session".into()),
+        }
+    }
+    pub(crate) const fn image_extent(&self, index: usize) -> [u32; 2] {
+        if index + 1 == self.image_count() {
+            self.output
+        } else if index == 0 && matches!(self.engine, Engine::Nrc(_)) {
+            nrc_extent(self.size)
+        } else {
+            self.size
+        }
+    }
     pub(crate) fn filter(
         ctx: &crate::NativeContext,
         size: [u32; 2],
@@ -207,12 +236,14 @@ impl Session {
     pub(crate) const fn rr_formats(&self) -> Option<&'static [crate::ShaderTextureFormat]> {
         match &self.engine {
             Engine::Filter(_) => Some(&RTXPT_FORMATS),
+            Engine::Nrc(_) => Some(&[crate::ShaderTextureFormat::Rgba32Float; 3]),
             _ => None,
         }
     }
     pub(crate) const fn image_count(&self) -> usize {
         match self.engine {
             Engine::Filter(_) => RTXPT_FORMATS.len(),
+            Engine::Nrc(_) => 3,
             _ => 4,
         }
     }
@@ -270,6 +301,7 @@ pub(crate) const RTXPT_FORMATS: [crate::ShaderTextureFormat; 8] = {
 
 /// Only carry the camera state consumed by this particular SDK.
 pub(crate) enum Parameters {
+    Nrc(u32),
     Upscale(Frame),
     Filter(Box<ray_sdk::Frame>),
 }
@@ -291,6 +323,9 @@ impl Pass {
             return Err("reconstruction frame budget or guide count exceeded".into());
         }
         let (s, frame) = match (&s.engine, &self.params) {
+            (Engine::Nrc(cache), Parameters::Nrc(index)) => {
+                return cache.record(command, images, *index);
+            }
             (Engine::Fsr(f), Parameters::Upscale(frame)) => {
                 return f.record(command, images, frame);
             }
@@ -317,4 +352,9 @@ impl Pass {
             Err("native reconstruction recording failed".into())
         }
     }
+}
+
+// Three receiver planes plus one sparse prefix per training tile.
+pub(crate) const fn nrc_extent([w, h]: [u32; 2]) -> [u32; 2] {
+    [w, 3 * h + h.div_ceil(8)]
 }

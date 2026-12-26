@@ -262,6 +262,15 @@ impl GpuTransport {
     pub const fn set_cache(&mut self, cache: super::RadianceCache) {
         self.cache = cache;
     }
+    /// Request optional RTXGI neural caching. Unsupported configurations trace normally.
+    pub const fn set_nrc(&mut self, enabled: bool) {
+        self.core.nrc_requested = enabled;
+    }
+    /// True only after a successful SDK submission.
+    #[must_use]
+    pub const fn nrc_active(&self) -> bool {
+        self.core.nrc_active()
+    }
     pub(in crate::native::scene3d) const fn set_subpixel(&mut self, enabled: bool) {
         self.core.subpixel = enabled;
     }
