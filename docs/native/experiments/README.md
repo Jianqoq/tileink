@@ -16,6 +16,8 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 |---|---|
 | 独立 Demo 的 DX12 约 80 FPS，历史记录约 108 FPS | [编译器查找、提前提交与窗口计时](bistro-demo-launch.md)。同一程序分开测光照与窗口吞吐。 |
 | Bistro 横移时窗户倒影糊掉，同时还要保住窗帘 | [平板玻璃的反射与透射运动](bistro-window-motion.md)。双向移动、停止、车窗对照和单次 RR 的局限。 |
+| 远窗慢移反射模糊、薄玻璃粗糙度与灯具亮边 | [粗糙薄片与低速视差](rough-glass.md)。远近展示柜、Bistro 远窗、原生双端短测和未通过项。 |
+| 横移已清楚，前后移动要停下来才看清倒影 | [远窗前进与后退](bistro-dolly.md)。比较亚像素视差、运动终点与停稳后的误差。 |
 | Bistro 立镜移动时倒影抖动、字迹拖影 | [镜面运动与倒影运动](bistro-mirror-motion.md)。主运动矢量、反射运动矢量和 RR 前颜色的独立对照。 |
 | Bistro 每 0.4 秒重复重建、网格灯熄灭 | [发光动画和历史连续性](bistro-emission-history.md)。两后端 11 次切换，保留 RR 和重映射选灯分别对照。 |
 | SHaRC 单开、更新路径预算和 RR 前后误差 | [Bistro 双后端与 RTXPT 对照](bistro-rtxpt.md#sharc-bistro-results)。包含稀疏更新、选灯、异常亮度与回传的分项记录。对照时区分缓存写入、续段节省和整帧耗时，单独检查路面。 |

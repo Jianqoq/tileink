@@ -43,6 +43,12 @@
     "mirror_ink-23.exr": "b40fb5d6c206ce4f4795ebaa50a5024ff8e39e3116221ec1155b84525ad86d04",
     "mirror_ink-24.exr": "8d3338d930ab77306ef8baf144409856a99785ba9fd4bf21b9f683c8213d633c",
     "window_pan-23.exr": "703de97fea5787650ea9f1e621e4d77e6c05cc2e9f86704006d090c07e2aa72d",
-    "window_pan-24.exr": "dfe779ab4587c829e35cd513d577ffe5976fd7bf0ca02981dc9e10f3bfb44a28"
+    "window_pan-24.exr": "dfe779ab4587c829e35cd513d577ffe5976fd7bf0ca02981dc9e10f3bfb44a28",
+    "glass_gallery-23.exr": "7b22d889d68b44059215a8cafafd8e814cb4b68e22f08e3a149ab8e093a0c006",
+    "glass_gallery-24.exr": "bdf88de84fb6f7074b031e01d0db7c8fb122c994e1d3f2b0aa3af96dbfc4665f",
+    "glass_distance-23.exr": "4b22b10e7053d8c8ab3fc8f9517be5241144ffbca65e254b980043b4651b0d0a",
+    "glass_distance-24.exr": "882bfbb0cf489821b4f39b1269e74707a11bd0806cf325377168fc6b78a048b9",
+    "window_drift-23.exr": "8bd3c879c6612318a2d9ef84e9e5c2587b57a17d81409c54f62fcb2a02141d79",
+    "window_drift-24.exr": "fe9ed3c74ca8ad8ec0ae21bda2c0cdeebba74cc6c670050674a0cbe3baa14d8e"
   }
 }

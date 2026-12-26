@@ -14,6 +14,9 @@ __pycache__/
 /scripts/blender/rr_quality/reference/covered-*.exr
 /scripts/blender/rr_quality/reference/glazing-*.exr
 /scripts/blender/rr_quality/reference/window_pan-*.exr
+/scripts/blender/rr_quality/reference/window_drift-*.exr
+/scripts/blender/rr_quality/reference/glass_gallery-*.exr
+/scripts/blender/rr_quality/reference/glass_distance-*.exr
 /scripts/blender/rr_quality/reference/mirror_pan-*.exr
 /scripts/blender/rr_quality/reference/mirror_ink-*.exr
 /scripts/blender/rr_quality/reference/housing-*.exr

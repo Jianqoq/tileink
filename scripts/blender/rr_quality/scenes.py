@@ -423,6 +423,12 @@ def window_pan():
     light("SUN", 1.5, (1., 1., 4.), (.25, .6, -.7))
 
 
+def glass_gallery(far=False):
+    from glass_gallery import build
+    camera((0., -38.8 if far else -7.4, 1.6), (0., 0., 1.6))
+    build()
+
+
 def mirror_pan(*, luminous=False):
     """A planar mirror, fixed marks and two reflected depths during a lateral move."""
     camera((0., -5., 1.5), (0., 0., 1.5))
@@ -481,7 +487,8 @@ def covered():
 
 
 BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thicket=thicket,
-             window_pan=window_pan,
+             window_pan=window_pan, window_drift=window_pan,
+             glass_gallery=glass_gallery, glass_distance=lambda: glass_gallery(True),
              sign=sign, glazing=glazing, covered=covered, housing=housing, fixture_side=fixture_side,
              fixture_normal=fixture_normal, relight=relight, mirror_pan=mirror_pan,
              mirror_ink=lambda: mirror_pan(luminous=True))
@@ -532,8 +539,11 @@ def pose(name, frame):
         bpy.context.scene.camera.location.x = offset*.018
     if name in ("mirror_pan", "mirror_ink"):
         bpy.context.scene.camera.location.x = offset*.035
-    if name == "window_pan":
-        bpy.context.scene.camera.location.x = offset*.009
+    if name in ("window_pan", "window_drift"):
+        bpy.context.scene.camera.location.x = offset*(.009 if name == "window_pan" else .00225)
+    if name in ("glass_gallery", "glass_distance"):
+        # Match the image speed of the frames while changing angular size.
+        bpy.context.scene.camera.location.x = offset*(38.8 if name == "glass_distance" else 7.4)/320
     if name == "grove":
         bpy.data.objects["Crown 4"].location.x = offset*.066
     bpy.context.view_layer.update()

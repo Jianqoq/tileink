@@ -15,7 +15,8 @@ def pose_id(name, frame):
         return 11 if 11 <= frame < 23 else 24
     if name == "grove":
         return min(26, max(24, frame))
-    if name in ("courtyard", "mirror_pan", "mirror_ink", "window_pan"):
+    if name in ("courtyard", "mirror_pan", "mirror_ink", "window_pan", "window_drift",
+                "glass_gallery", "glass_distance"):
         return min(24, frame)
     return 24
 
@@ -30,6 +31,9 @@ FRAMES = {
     "covered": (8, 24, RUN_FRAMES),
     "glazing": (8, 24, RUN_FRAMES),
     "window_pan": (23, 24, RUN_FRAMES),
+    "window_drift": (23, 24, RUN_FRAMES),
+    "glass_gallery": (23, 24, RUN_FRAMES),
+    "glass_distance": (23, 24, RUN_FRAMES),
     "mirror_pan": (23, 24, RUN_FRAMES),
     "mirror_ink": (23, 24, RUN_FRAMES),
     "housing": (8, 24, RUN_FRAMES),
@@ -64,6 +68,16 @@ REGIONS = {
                        reflected_grille=(228, 622, 1680, 916),
                        layer_boundary=(224, 494, 1680, 581),
                        frame_edge=(96, 140, 176, 940)),
+    "glass_gallery": dict(left=(164, 227, 622, 448), middle=(734, 227, 1186, 448),
+                          grille_left=(164, 270, 622, 448), grille_middle=(734, 270, 1186, 448),
+                          grille_right=(1298, 270, 1756, 448),
+                          right=(1298, 227, 1756, 448), ceramics=(161, 482, 1758, 804),
+                          jamb=(636, 223, 715, 834)),
+    "glass_distance": dict(left=(803, 479, 900, 524), middle=(912, 479, 1008, 524),
+                           grille_left=(803, 490, 900, 524), grille_middle=(912, 490, 1008, 524),
+                           grille_right=(1020, 490, 1117, 524),
+                           right=(1020, 479, 1117, 524), ceramics=(804, 528, 1116, 596),
+                           jamb=(897, 480, 913, 600)),
     "mirror_pan": dict(reflected_bars=(370, 400, 1540, 685),
                        deep_reflection=(380, 690, 1540, 850),
                        surface_marks=(682, 192, 1250, 347),
@@ -87,7 +101,9 @@ REGIONS["relight"] = dict(REGIONS["sign"], distant_rails=(1152, 175, 1432, 322))
 REGIONS["fixture_normal"] = dict(REGIONS["fixture_side"])
 LIGHT_CASES = ("sign", "covered", "housing", "fixture_side", "fixture_normal", "relight")
 
-LOCAL_CASES = (*LIGHT_CASES, "glazing", "window_pan", "mirror_pan", "mirror_ink")
+REGIONS["window_drift"] = REGIONS["window_pan"].copy()
+LOCAL_CASES = (*LIGHT_CASES, "glazing", "window_pan", "window_drift", "glass_gallery", "glass_distance",
+               "mirror_pan", "mirror_ink")
 
 
 def ref_name(name, frame):

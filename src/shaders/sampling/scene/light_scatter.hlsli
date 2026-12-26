@@ -15,7 +15,7 @@ float ti_atom(TiLobes l,float3 view,bool coat,bool through){
 // It excludes only tail, coat, glass, sheen and mirror events. The back
 // diffuse lobe keeps the same interval and the same hemisphere tests.
 TiScatter ti_sample_lobe(TiLobes l,float3 g,float3 view,float2 u,float2 choices,bool rough_only,
-                         bool balanced,out float weight){
+                         float reflectionProposal,out float weight){
     weight=1;
     TiScatter x=(TiScatter)0;
     float3 v=ti_local_view(l,view);
@@ -78,9 +78,11 @@ TiScatter ti_sample_lobe(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
                 // Reweight only the chosen microfacet event. Keep x.pdf at
                 // the physical BSDF density used by both sides of light MIS.
                 // Total reflection and a matched interface stay deterministic.
-                if(balanced && f>0 && f<1){
-                    weight=2.f*(choices.y<0.5f?f:1-f);
-                    f=0.5f;
+                // A grazing sheet can be mostly reflective. In that case
+                // stratify the true Fresnel CDF instead of starving it.
+                if(reflectionProposal>0 && f>0 && f<1 && !(reflectionProposal==0.25f && f>0.5f)){
+                    weight=choices.y<reflectionProposal?f/reflectionProposal:(1-f)/(1-reflectionProposal);
+                    f=reflectionProposal;
                 }
 #endif
                 if(choices.y>=f){
@@ -107,7 +109,7 @@ TiScatter ti_sample_lobe(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
 }
 TiScatter ti_sample_bsdf(TiLobes l,float3 g,float3 view,float2 u,float2 choices,bool rough_only=false){
     float unused;
-    return ti_sample_lobe(l,g,view,u,choices,rough_only,false,unused);
+    return ti_sample_lobe(l,g,view,u,choices,rough_only,0,unused);
 }
 #if TI_PREFIX==4
 TiFootprint ti_scattered_frame(TiFootprint f,float3 view,TiLobes l,float3 dn[2],TiScatter x,TiHit hit){

@@ -98,7 +98,7 @@ float ti_at_pdf(TiAtGuide g,float3 d,float pdf){
     return lerp(pdf,q,g.mix);
 }
 TiScatter ti_at_sample(TiAtGuide guide,TiLobes l,float3 normal,float3 view,float2 u,float2 choices,
-                       bool balanced,out float correction){
+                       float reflectionProposal,out float correction){
     correction=1;
     TiScatter x=(TiScatter)0;
     if(choices.x<guide.mix){
@@ -111,7 +111,7 @@ TiScatter ti_at_sample(TiAtGuide guide,TiLobes l,float3 normal,float3 view,float
         x.pdf=ti_bsdf_pdf(l,view,x.dir,normal);
     }else{
         choices.x=(choices.x-guide.mix)/(1-guide.mix);
-        x=ti_sample_lobe(l,normal,view,u,choices,false,balanced,correction);
+        x=ti_sample_lobe(l,normal,view,u,choices,false,reflectionProposal,correction);
         if(x.pdf<=0)return x;
     }
     x.pdf=x.delta!=0u?x.pdf*(1-guide.mix):ti_at_pdf(guide,x.dir,x.pdf);

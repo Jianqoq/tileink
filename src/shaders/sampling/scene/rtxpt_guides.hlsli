@@ -120,10 +120,11 @@ bool ti_rr_can_replace(TiLobes l,bool blocked){
 }
 
 // Compare the two virtual receivers at the same jittered camera sample.
-// Only a planar delta interface has a unique reflected image at this depth.
-// A curved or rough surface needs its original motion and hit-distance model.
+// Only a planar delta interface can promote the reflected receiver to
+// primary. For a narrow glossy lobe use its centre for specular motion
+// only. The transmitted image still owns the main depth and motion.
 bool ti_rr_parallax(uint2 p,float3 pos,float3 view,TiRtxptPlane reflected,
-                    TiRtxptPlane transmitted,out float2 reflection,out bool preferReflection){
+                    TiRtxptPlane transmitted,bool glossy,out float2 reflection,out bool preferReflection){
     reflection=0;
     preferReflection=false;
     float4 r=float4(pos-view*reflected.travel+reflected.motion,1);
@@ -133,17 +134,19 @@ bool ti_rr_parallax(uint2 p,float3 pos,float3 view,TiRtxptPlane reflected,
     reflection=ti_rtxpt_project(p,r,0);
     float2 delta=reflection-ti_rtxpt_project(p,t,0);
     float slip=dot(delta,delta);
-    // Subpixel agreement needs no new guide. Ignore common camera jitter.
-    if(!isfinite(slip) || slip<=0.25f*0.25f)return false;
+    if(!isfinite(slip))return false;
+    if(glossy)return true;
     // The main guides already contain the deterministic radiance along
     // this prefix. Do not switch layers on the strength of an emitter.
     float a=reflected.weight*ti_rtxpt_mean(reflected.diffuse+reflected.specular);
     if(ti_rtxpt_mean(reflected.stable)>a)return false;
     float b=transmitted.weight*ti_rtxpt_mean(transmitted.diffuse+transmitted.specular)
         +ti_rtxpt_mean(transmitted.stable);
-    // Give the reflected contour the primary guide when its estimated
-    // displacement costs more than half a pixel of transmitted detail.
-    preferReflection=a*sqrt(slip)>0.5f*b;
+    // During a dolly the two flows converge near the focus of expansion,
+    // even for widely separated receivers. Keep both guides and the same
+    // depth choice through subpixel motion and stops. Only displacements
+    // wider than a pixel increase the reflected contour's importance.
+    preferReflection=a*max(1.f,sqrt(slip))>0.5f*b;
     return true;
 }
 
@@ -251,9 +254,16 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     float3 stable=max(0,m[2].rgb*m[2].w);
     bool block=ti_rr_block(flags,dn,p,1u);
     bool primary=ti_rr_can_replace(l,block);
+    bool planar=max(dot(dn[0],dn[0]),dot(dn[1],dn[1]))<=1e-12f;
+    float3 displacement=ti_rtxpt_delta(hit);
+    bool fixedPlane=planar && !block && !any(displacement!=0);
+    // Only widen the first interface. A rough closed dielectric does not
+    // have the straight transmission of a sheet. Preserve artist vetoes.
+    bool glossy=rough>=0.04f && rough<0.125f && fixedPlane && l.glass==1 &&
+        l.thin!=0u && l.eta!=1 && (flags&512u)==0u && ti_rr_dominant(flags,l)==ti_rr_through;
     TiRtxptPlane reflected=(TiRtxptPlane)0;
     TiRtxptPlane transmitted=(TiRtxptPlane)0;
-    [branch]if(ti_rr_split(flags,rough)){
+    [branch]if(ti_rr_split(flags,rough) || glossy){
         [loop]for(uint i=0;i<2u;i++){
             bool through=i==1u;
             float3 energy=through?bsdf.transmission:bsdf.reflection;
@@ -263,7 +273,24 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
             else reflected=layer;
         }
     }
-    float3 displacement=ti_rtxpt_delta(hit);
+    [branch]if(glossy){
+        // Project the angular GGX half-width at the reflected receiver.
+        // Beyond a local footprint a centre ray no longer describes the
+        // lobe. Never promote a missing receiver or a sky hit to a plane.
+        float2 cone=ti_camera_cone(hit.position);
+        float t=reflected.travel;
+        float width=2*max(l.alpha.x,l.alpha.y)*t/max(cone.x+cone.y*t,1e-7f);
+        if(!(width<=16 && reflected.weight>0 && transmitted.weight>0) ||
+            reflected.sky || transmitted.sky || reflected.blocked || transmitted.blocked){
+            reflected=(TiRtxptPlane)0;
+            transmitted=(TiRtxptPlane)0;
+            glossy=false;
+        }else{
+            // Suppress only the emitter proxy in the albedo guide. The
+            // sampled HDR radiance and the transmitted layer are untouched.
+            reflected.stable*=rsqrt(1+width*width);
+        }
+    }
     float3 pos=hit.position;
     float3 previous=pos+displacement;
     float2 flow=ti_rtxpt_project(p,float4(previous,1),0);
@@ -284,12 +311,10 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
     float2 reflectionFlow=0;
     // A moving interface also changes the virtual camera. The receiver
     // motion alone is sufficient only for a stationary planar interface.
-    [branch]if(takeT && mirror && rough==0 && !block && TI_RAW(12).x!=0u &&
-        !any(displacement!=0) &&
-        !reflected.sky && !transmitted.sky && !reflected.blocked && !transmitted.blocked &&
-        max(dot(dn[0],dn[0]),dot(dn[1],dn[1]))<=1e-12f){
+    [branch]if(takeT && mirror && (rough==0 || glossy) && fixedPlane && TI_RAW(12).x!=0u &&
+        !reflected.sky && !transmitted.sky && !reflected.blocked && !transmitted.blocked){
         bool preferReflection;
-        dual=ti_rr_parallax(p,pos,view,reflected,transmitted,reflectionFlow,preferReflection);
+        dual=ti_rr_parallax(p,pos,view,reflected,transmitted,glossy,reflectionFlow,preferReflection);
         if(preferReflection){
             takeT=false;
             takeR=true;

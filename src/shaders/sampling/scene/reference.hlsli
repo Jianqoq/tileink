@@ -859,11 +859,17 @@ float3 ti_reference(
             // Fresnel choices. Each complete quad and each group of four
             // samples covers all bit pairs. No branch depends on a guide.
 #if TI_GUIDE_SUFFIX
-            const bool balanced=false;
+            const float reflectionProposal=0;
 #else
-            bool balanced=bounce<2u && l.glass==1 && l.eta!=1 && m[1].y<0.04f;
+            float reflectionProposal=0;
+            if(l.glass==1 && l.eta!=1){
+                if(bounce<2u && m[1].y<0.04f)reflectionProposal=0.5f;
+                // A rough thin sheet transmits straight through. Give this
+                // delta event three strata, and its glossy reflection one.
+                else if(bounce==0u && l.thin!=0u && m[1].y<0.125f)reflectionProposal=0.25f;
+            }
 #endif
-            if(balanced){
+            if(reflectionProposal>0){
                 uint key=ti_pcg(settings.options.x^ti_pcg(settings.region.w)^ti_pcg(index>>2u));
                 key=ti_pcg(ti_pcg(key^(p.x>>1u))^(p.y>>1u));
                 // Two distinct rows from {x, y, x xor y} give a bijection.
@@ -884,17 +890,22 @@ float3 ti_reference(
                 bool spans_quad=area*area>=4*diameter*diameter*hit.longest_edge_sq;
                 if(!spans_quad || l.alpha.y>0 || (index|3u)<settings.features.z)dir=(a^b)|(b<<1u);
                 uint rank=dir^key^index;
-                choices.y=0.5f*(float((rank>>bounce)&1u)+choices.y);
+                if(reflectionProposal==0.25f){
+                    // Reserve key bit 1 for the next interface. Otherwise
+                    // observing a reflection also predicts its next event.
+                    uint phase=((dir>>1u)^(key>>6u)^(index>>1u))&1u;
+                    choices.y=0.25f*(float((rank&1u)*2u+phase)+choices.y);
+                }else choices.y=0.5f*(float((rank>>bounce)&1u)+choices.y);
             }
             float correction;
 #if TI_NEE_FEEDBACK
-            x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,balanced,correction);
+            x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,reflectionProposal,correction);
 #else
-            x=ti_sample_lobe(l,hit.normal,view,pair_u,choices,false,balanced,correction);
+            x=ti_sample_lobe(l,hit.normal,view,pair_u,choices,false,reflectionProposal,correction);
 #endif
 #elif TI_NEE_FEEDBACK
             float unused;
-            x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,false,unused);
+            x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,0,unused);
 #else
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices);
 #endif
