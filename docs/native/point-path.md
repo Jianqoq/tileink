@@ -18,7 +18,8 @@ program.set_table(&[])?;
 ```
 
 * Use one full-page, clamped level-zero color atlas with untransformed point-sampled UV0 shared by all material rows. A textured emitter uses the same map and coordinates. Keep other maps in the optional lookup. Closed thickness media are rejected. Open interfaces can change the program's region.
-* Pass an optional single-layer non-array `Rgba8Unorm` lookup on the same device. An emission source requires a lookup. Changing shader code, page identity or emission distribution requires preparing the scene again. Treat compiled source and lookup contents as immutable during rendering. The handle shares the lifetime of the attached program.
+* For emission derived from the base atlas alone, call `atlas.set_point_path_base_program(shader)`. Both shader hooks can read `path_maps[0]`, including its alpha channel. No second texture is bound. With `set_point_path_program`, an emission source still requires a separate single-layer non-array `Rgba8Unorm` lookup on the same device. It is bound to `path_maps[1]`.
+* Changing shader code, page identity or emission distribution requires preparing the scene again. Treat compiled source and lookup contents as immutable during rendering. The handle shares the lifetime of the attached program.
 * Each launch snapshots eight finite `float4` rows and an optional table of `uint4`s of at most 4 MiB. Update before recording the frame. Do not change data halfway through one progressive accumulation. Empty tables are supported. The host owns validation of the table format, indices and image extents. No table or extra page is required on the ordinary rendering path.
 * This extension targets sampled ray transport. It does not change raster shading, mesh opacity, alpha cutouts, visibility masks or acceleration structure contents. Do not enable lobes absent from the material layout by mutating packed fields.
 

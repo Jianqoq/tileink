@@ -18,6 +18,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | Lumenfold、LabPBR、体积光、昼夜、天气与水面 | [点采样扩展的正确性与成本](lumenfold-optics.md)。分开记录同帧 GPU 回放和真实客户端。 |
 | Lumenfold、测光、光束强度和 RR 缩放 | [画面设置与直方图开销](lumenfold-settings.md)。区分显示阶段计时、同帧回放和客户端帧间隔。 |
 | Lumenfold、实体、第一人称可见性、刚体流式加载 | [动画、镜面抖动和客户帧时间](lumenfold-actors.md)。比较 600 帧移动路线与独立镜面回归。 |
+| Lumenfold、方块实体、染色玻璃、粒子、附魔与生存模式 | [方块实体与三维度、Paper 联机验收](lumenfold-survival.md)。分开记录稳态开销、首次转场与本机正版联机。 |
 | Jade 与 Riverbend 的画质检查为何超限 | [归档前用同一输入复查两版渲染器](rr-archive-check.md)。分开统计历史最低误差和同输入对照，列出水面退步项。 |
 | Bistro Reference 分批提交、热力图和 Pixel Inspector | [逐像素精度、关闭开销与已撤销的自适应试验](bistro-reference-tools.md)。 |
 | Bistro 局部 Reference、滑动对比与误差热力图 | [纹理过滤、逐像素裁切与关闭开销](bistro-interactive-reference.md)。 |

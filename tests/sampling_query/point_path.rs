@@ -215,6 +215,37 @@ fn point_path_emitter_uses_the_lookup_on_direct_light_samples() -> Result<()> {
         green[1] > 1. && green[0] == 0. && green[2] == 0.,
         "{green:?}"
     );
+    // A mask sharing the color texture needs no auxiliary page. Switching
+    // back to one page must rebuild both the light distribution and shading.
+    let rgba = ctx.create_texture(1, 1)?;
+    rgba.upload_rgba8(vec![255, 255, 255, 128])?.wait()?;
+    let mut single = pbr::Atlas::from_gpu_layers(&rgba, 1)?;
+    let invalid = pbr::PointPathShader {
+        emission: Some("  "),
+        ..PROGRAM
+    };
+    assert!(single.set_point_path_base_program(invalid).is_err());
+    let coverage = single.set_point_path_base_program(pbr::PointPathShader {
+        emission: Some(
+            "
+            float3 ti_program_emission(uint row,uint2 texel,uint width,float2 pixel,float3 base) {
+                float alpha=path_maps[0].Load(int3(texel,0)).a;
+                return base*float3(alpha,1-alpha,0);
+            }
+            ",
+        ),
+        ..PROGRAM
+    })?;
+    assert!(coverage.lookup().is_none());
+    coverage.set_parameters(params)?;
+    let mixed = render(&single)?;
+    assert!(
+        mixed[0] > 1.
+            && mixed[1] > 1.
+            && mixed[2] == 0.
+            && (mixed[0] / mixed[1] - 128. / 127.).abs() < 1e-4,
+        "{mixed:?}"
+    );
     ctx.check_validation()?;
     Ok(())
 }

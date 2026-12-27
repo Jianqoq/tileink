@@ -245,10 +245,32 @@ impl Atlas {
         source: PointPathShader,
         lookup: Option<NativeTexture>,
     ) -> Result<std::rc::Rc<PointPathProgram>, NativeError> {
+        if source.emission.is_some() && lookup.is_none() {
+            return Err(invalid("emission lookup missing from point path program"));
+        }
+        self.attach_point_path_program(source, lookup)
+    }
+
+    /// Attach a point program whose emission and hit hooks both use only
+    /// the base atlas. No extra lookup page is bound. Use this when an
+    /// emitter mask (for example, alpha) lives in the color texture itself.
+    ///
+    /// # Errors
+    /// Rejects empty path or emission sources.
+    pub fn set_point_path_base_program(
+        &mut self,
+        source: PointPathShader,
+    ) -> Result<std::rc::Rc<PointPathProgram>, NativeError> {
+        self.attach_point_path_program(source, None)
+    }
+
+    fn attach_point_path_program(
+        &mut self,
+        source: PointPathShader,
+        lookup: Option<NativeTexture>,
+    ) -> Result<std::rc::Rc<PointPathProgram>, NativeError> {
         if source.path.trim().is_empty()
-            || source
-                .emission
-                .is_some_and(|s| s.trim().is_empty() || lookup.is_none())
+            || source.emission.is_some_and(|s| s.trim().is_empty())
             || lookup.as_ref().is_some_and(|image| {
                 image.array
                     || image.layers != 1
