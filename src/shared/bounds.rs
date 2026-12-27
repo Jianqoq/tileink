@@ -128,6 +128,28 @@ impl PixelBounds {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileBbox {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+}
+
+impl TileBbox {
+    pub const fn tile_stride(&self) -> u32 {
+        self.x1.saturating_sub(self.x0)
+    }
+
+    pub const fn tile_height(&self) -> u32 {
+        self.y1.saturating_sub(self.y0)
+    }
+
+    pub const fn tile_count(&self) -> u32 {
+        self.tile_stride() * self.tile_height()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Bounds, PixelBounds};
@@ -216,27 +238,5 @@ mod tests {
                 y1: 8,
             }
         );
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TileBbox {
-    pub x0: u32,
-    pub y0: u32,
-    pub x1: u32,
-    pub y1: u32,
-}
-
-impl TileBbox {
-    pub const fn tile_stride(&self) -> u32 {
-        self.x1.saturating_sub(self.x0)
-    }
-
-    pub const fn tile_height(&self) -> u32 {
-        self.y1.saturating_sub(self.y0)
-    }
-
-    pub const fn tile_count(&self) -> u32 {
-        self.tile_stride() * self.tile_height()
     }
 }

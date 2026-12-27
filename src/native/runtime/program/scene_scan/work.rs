@@ -78,8 +78,14 @@ impl ScanWork {
         // A changed line requires all lines of its owner: tile counts, segment
         // prefixes and backdrop rows are shared by every edge in that path.
         for range in &changes.paths {
-            for path in range.start.min(lengths.path_count)..range.end.min(lengths.path_count) {
-                if canvas.path_records[path].is_live_at(path) {
+            for (path, record) in canvas
+                .path_records
+                .iter()
+                .enumerate()
+                .take(range.end.min(lengths.path_count))
+                .skip(range.start)
+            {
+                if record.is_live_at(path) {
                     selected.insert(path);
                 }
             }

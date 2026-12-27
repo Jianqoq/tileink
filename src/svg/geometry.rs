@@ -106,7 +106,7 @@ pub(super) const fn fill_rule(rule: usvg::FillRule) -> FillRule {
 
 pub(super) const fn blend_mode_to_mix(mode: usvg::BlendMode) -> Mix {
     match mode {
-        usvg::BlendMode::Normal => Mix::Normal,
+        usvg::BlendMode::Normal | usvg::BlendMode::PlusLighter => Mix::Normal,
         usvg::BlendMode::Multiply => Mix::Multiply,
         usvg::BlendMode::Screen => Mix::Screen,
         usvg::BlendMode::Overlay => Mix::Overlay,

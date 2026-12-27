@@ -12,18 +12,22 @@ pub fn load_svg_scene(
 ) -> Result<(Canvas, u32, u32), Box<dyn std::error::Error>> {
     let input = input.as_ref();
     let data = fs::read(input)?;
-    let mut options = svg_options();
-    options.resources_dir = input.parent().map(Path::to_path_buf);
-    let tree = usvg::Tree::from_data(&data, &options)?;
+    let tree = parse_svg(&data, input.parent())?;
     svg_tree_to_scene(&tree, target_width)
 }
 
-pub fn svg_options() -> usvg::Options<'static> {
-    let mut options = usvg::Options::default();
-    load_svg_fonts(&mut options);
-    // SVGs without a usable font-family still need a face from the bundled font database.
-    "Noto Serif".clone_into(&mut options.font_family);
-    options
+pub fn parse_svg(data: &[u8], resources: Option<&Path>) -> Result<usvg::Tree, usvg::Error> {
+    let options = usvg::Options {
+        resources_dir: resources.map(Path::to_path_buf),
+        font_family: "Noto Serif".into(),
+        ..usvg::Options::default()
+    };
+    let fonts = usvg::FontdbResolver::new(load_svg_fonts);
+    let resolvers = usvg::Resolvers {
+        font: &fonts,
+        ..usvg::Resolvers::default()
+    };
+    usvg::Tree::from_data(data, &options, &resolvers)
 }
 
 pub fn svg_tree_to_scene(
@@ -50,12 +54,12 @@ pub fn svg_tree_to_scene(
     Ok((scene, width, height))
 }
 
-fn load_svg_fonts(options: &mut usvg::Options<'_>) {
+fn load_svg_fonts() -> usvg::fontdb::Database {
     let fonts_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src")
         .join("svg")
         .join("fonts");
-    let fontdb = options.fontdb_mut();
+    let mut fontdb = usvg::fontdb::Database::new();
     fontdb.load_fonts_dir(fonts_dir);
     // Resolve generic SVG families to bundled faces; platform defaults may not be installed.
     fontdb.set_serif_family("Noto Serif");
@@ -63,4 +67,5 @@ fn load_svg_fonts(options: &mut usvg::Options<'_>) {
     fontdb.set_monospace_family("Noto Mono");
     fontdb.set_cursive_family("Yellowtail");
     fontdb.set_fantasy_family("Sedgwick Ave Display");
+    fontdb
 }

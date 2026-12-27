@@ -65,7 +65,7 @@ fn symbol_default_overflow_clips_to_use_viewport() -> Result<(), Box<dyn std::er
         </symbol>
         <use href="#symbol" width="100" height="100"/>
     </svg>"##;
-    let tree = usvg::Tree::from_data(svg, &common::svg_options())?;
+    let tree = common::parse_svg(svg, None)?;
     let (scene, width, height) = common::svg_tree_to_scene(&tree, 200)?;
     let context = NativeContext::new(backend(), &NativeContextOptions::default())?;
     let mut renderer = NativeRenderer::with_context(&context, width, height)?;

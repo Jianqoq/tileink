@@ -281,7 +281,7 @@ impl Vulkan {
         let ticket = self.submit(case)?;
         self.readback(&ticket)
     }
-    pub fn pending_count(&self) -> usize {
+    pub const fn pending_count(&self) -> usize {
         self.pending.len()
     }
 

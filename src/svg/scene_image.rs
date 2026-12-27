@@ -120,7 +120,7 @@ impl SvgBuilder {
     pub(super) fn filter_image_to_brush(
         &self,
         canvas: &mut Canvas,
-        image: &usvg::filter::Image,
+        image: &usvg::Group,
         filter_bounds: Bounds,
         primitive_rect: Rect,
         region_transform: Affine,
@@ -136,7 +136,7 @@ impl SvgBuilder {
         if !filter_bounds.is_empty() {
             let buffer_origin =
                 Affine::translate((-f64::from(filter_bounds.x0), -f64::from(filter_bounds.y0)));
-            let local_transform = if fe_image_root_is_primitive_local_image(image.root()) {
+            let local_transform = if fe_image_root_is_primitive_local_image(image) {
                 // External raster/SVG feImage content is already laid out by usvg
                 // in primitive-subregion-local coordinates. The renderer filter
                 // buffer is axis-aligned in canvas pixels, so we place that local
@@ -167,7 +167,7 @@ impl SvgBuilder {
                 pattern_depth: self.pattern_depth,
                 image_depth: self.image_depth + 1,
             }
-            .push_group(&mut filter_canvas, image.root())?;
+            .push_group(&mut filter_canvas, image)?;
         }
 
         let Some(image_key) = canvas.register_scene_image(filter_canvas) else {
