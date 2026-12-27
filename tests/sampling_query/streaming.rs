@@ -31,6 +31,94 @@ fn page(indices: &'static [u32], calls: Arc<AtomicUsize>) -> Result<MeshPage> {
 }
 
 #[test]
+fn streaming_mesh_batches_reuse_static_blases_without_publishing_a_view() -> Result<()> {
+    let Some((ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let meshes = [
+        Mesh::new(&ctx, &vertices(), &[0, 1, 2])?,
+        Mesh::new(&ctx, &vertices(), &[2, 3, 0])?,
+        Mesh::new(&ctx, &vertices(), QUAD)?,
+    ];
+    let mut prepared = Renderer3D::new(&ctx);
+    prepared.set_ray_streaming(true);
+    assert!(prepared.prepare_ray_meshes(&[]).is_err());
+    let a = prepared.prepare_ray_meshes(&[&meshes[0], &meshes[1]])?;
+    let b = prepared.prepare_ray_meshes(&[&meshes[2]])?;
+    assert!(prepared.ray_scene().is_none());
+    assert!(prepared.ray_output().is_none());
+
+    let target = ctx.create_texture(64, 48)?;
+    let chains = meshes.each_ref().map(LodChain::new);
+    let objects = [0, 1, 2].map(|i| pbr::Instance {
+        geometry: &chains[i],
+        material: 0,
+        motion_id: i as u64 + 1,
+        model: Mat4::from_translation(Vec3::X * (i as f32 - 1.))
+            * Mat4::from_scale(Vec3::splat(0.15)),
+    });
+    let draw = |renderer: &mut Renderer3D, target: &NativeTexture, size| {
+        pbr::Scene {
+            atlas: &atlas,
+            materials: &[pbr::Material::default()],
+            instances: &objects,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        }
+        .render_rays(
+            renderer,
+            target,
+            size,
+            View::default(),
+            pbr::RaySettings {
+                mode: TransportMode::Path,
+                single_frame: true,
+                bounces: 1,
+                environment: [0.85; 3],
+                ..Default::default()
+            },
+            &[],
+        )
+    };
+    // Submission order suffices even if the host has not yet retired either job.
+    let frame = draw(&mut prepared, &target, [64, 48])?;
+    a.wait()?;
+    b.wait()?;
+    frame.wait()?;
+    let view = prepared.ray_scene().ok_or("missing prepared view")?;
+    assert_eq!(view.stats().mesh_builds, 0);
+    assert_eq!(view.mesh_count(), 3);
+    let actual = target.readback()?.readback()?.pixels;
+    let mut direct = Renderer3D::new(&ctx);
+    draw(&mut direct, &target, [64, 48])?.wait()?;
+    assert_eq!(
+        direct
+            .ray_scene()
+            .ok_or("missing direct view")?
+            .stats()
+            .mesh_builds,
+        3
+    );
+    let reference = target.readback()?.readback()?.pixels;
+    assert!(actual == reference, "preparing geometry changed the image");
+
+    let resized = ctx.create_texture(80, 48)?;
+    draw(&mut prepared, &resized, [80, 48])?.wait()?;
+    assert_eq!(
+        prepared
+            .ray_scene()
+            .ok_or("missing resized view")?
+            .stats()
+            .mesh_builds,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn streamed_slots_match_full_frames_and_do_not_revisit_other_instances() -> Result<()> {
     let Some((mut ctx, _)) = device()? else {
         return Ok(());

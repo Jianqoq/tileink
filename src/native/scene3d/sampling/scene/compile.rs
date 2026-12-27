@@ -446,6 +446,7 @@ pub(super) fn compile<'a>(
             super::VertexFetch::Rigid32
         },
         extended,
+        stream_slots: cache.stream_slots,
         irregular_masks,
         material_count: usize::MAX,
         motion: None,

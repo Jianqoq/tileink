@@ -338,12 +338,9 @@ impl QueryView {
         let rows = if moves { &[][..] } else { changed };
         let mut instances = Vec::new();
         if resize {
-            let header = [
-                n as f32,
-                self.endpoints as f32,
-                f32::from_bits((5 * self.capacity()) as u32),
-                0.,
-            ];
+            let header = self
+                .opacity
+                .object_header(n, self.endpoints, self.capacity());
             append(&mut patches, 0, &[header]);
         }
         let mut meshes = self.next_inputs();

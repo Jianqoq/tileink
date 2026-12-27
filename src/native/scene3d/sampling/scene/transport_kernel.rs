@@ -27,6 +27,7 @@ pub(super) enum MaskSampling {
     General,
     PointCutouts,
     IndexedPointCutouts,
+    StreamingPointCutouts,
     BlockCutouts,
     IndexedCutouts,
     Repeat,
@@ -36,7 +37,11 @@ pub(super) enum MaskSampling {
 }
 impl MaskSampling {
     pub(super) fn for_scene(scene: &super::QueryView, local: bool, linear_repeat: bool) -> Self {
-        if local && scene.opacity.has_uv_table() && scene.opacity.point_cutouts() {
+        if local && scene.stream_slots != 0 && scene.opacity.point_cutouts() {
+            // The immutable chart table is optional and can change on each
+            // membership edit. Select it from the scene header at dispatch.
+            Self::StreamingPointCutouts
+        } else if local && scene.opacity.has_uv_table() && scene.opacity.point_cutouts() {
             Self::IndexedPointCutouts
         } else if local && scene.opacity.has_uv_table() {
             Self::IndexedCutouts
@@ -873,6 +878,9 @@ pub(super) fn kernel(
         }
         specialization.push_str("#define TI_INLINE_PATH 1\n");
     }
+    if masks == MaskSampling::StreamingPointCutouts {
+        specialization.push_str("#define TI_STREAMED_CHARTS 1\n");
+    }
     if masks == MaskSampling::SingleCutout {
         specialization.push_str("#define TI_SINGLE_CUTOUT 1\n");
     }
@@ -884,7 +892,9 @@ pub(super) fn kernel(
     }
     if matches!(
         masks,
-        MaskSampling::IndexedCutouts | MaskSampling::IndexedPointCutouts
+        MaskSampling::IndexedCutouts
+            | MaskSampling::IndexedPointCutouts
+            | MaskSampling::StreamingPointCutouts
     ) {
         specialization.push_str("#define TI_INDEXED_CUTOUTS 1\n");
     }
@@ -895,7 +905,9 @@ pub(super) fn kernel(
         specialization.push_str("#define TI_BLOCK_CUTOUTS 1\n");
     } else if matches!(
         masks,
-        MaskSampling::PointCutouts | MaskSampling::IndexedPointCutouts
+        MaskSampling::PointCutouts
+            | MaskSampling::IndexedPointCutouts
+            | MaskSampling::StreamingPointCutouts
     ) {
         specialization.push_str("#define TI_POINT_CUTOUTS 1\n");
     } else if masks != MaskSampling::General {

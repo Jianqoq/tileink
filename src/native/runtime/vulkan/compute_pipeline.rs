@@ -17,6 +17,7 @@ pub type Pipeline = Arc<Handles>;
 #[derive(Clone)]
 pub(super) struct Programs {
     replay_descriptors: u32,
+    partial_tables: bool,
     objects: Option<Arc<Objects>>,
     rays: Option<Arc<raygen::Support>>,
 }
@@ -29,6 +30,7 @@ impl Programs {
     ) -> Self {
         Self {
             replay_descriptors: enabled.replay_descriptors,
+            partial_tables: enabled.partial_tables,
             objects: enabled
                 .shader_objects
                 .then(|| Arc::new(Objects::new(instance, physical, device))),
@@ -49,6 +51,7 @@ pub struct Handles {
     device: ash::Device,
     pub bindings: vk::DescriptorSetLayout,
     pub replay_trace: bool,
+    pub partial_geometry: bool,
     pub layout: vk::PipelineLayout,
     program: Program,
     // Switching the acceleration descriptor changes the pipeline layout,
@@ -194,8 +197,12 @@ fn create(
                 .map(|b| u64::from(b.count))
                 .sum::<u64>()
                 <= u64::from(programs.replay_descriptors);
+        let geometry =
+            |b: &crate::native::shaders::Binding| b.kind == BindingKind::Read && b.count > 1;
+        let partial_geometry = programs.partial_tables && artifact.bindings.iter().any(geometry);
         let mut result = Handles {
             replay_trace,
+            partial_geometry,
             device: device.clone(),
             bindings: vk::DescriptorSetLayout::null(),
             layout: vk::PipelineLayout::null(),
@@ -223,12 +230,25 @@ fn create(
             .collect();
         let mut info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
         let (flags, mut late);
-        if replay_trace {
-            flags = vec![vk::DescriptorBindingFlags::UPDATE_AFTER_BIND; bindings.len()];
+        if replay_trace || partial_geometry {
+            let mut common = vk::DescriptorBindingFlags::empty();
+            if replay_trace {
+                common |= vk::DescriptorBindingFlags::UPDATE_AFTER_BIND;
+                info = info.flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL);
+            }
+            flags = artifact
+                .bindings
+                .iter()
+                .map(|b| {
+                    if partial_geometry && geometry(b) {
+                        common | vk::DescriptorBindingFlags::PARTIALLY_BOUND
+                    } else {
+                        common
+                    }
+                })
+                .collect::<Vec<_>>();
             late = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&flags);
-            info = info
-                .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
-                .push_next(&mut late);
+            info = info.push_next(&mut late);
         }
         result.bindings = device.create_descriptor_set_layout(&info, None)?;
         result.layout = device.create_pipeline_layout(

@@ -10,6 +10,12 @@
 )]
 #[allow(
     dead_code,
+    reason = "Each standalone test loads only one cache consumer."
+)]
+#[path = "../src/native/runtime/cache_directory.rs"]
+mod cache_directory;
+#[allow(
+    dead_code,
     reason = "Standalone compiler tests use only part of the shared build helpers"
 )]
 #[path = "../build/gpu_constants.rs"]

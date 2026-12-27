@@ -74,6 +74,14 @@ Rust 调用方在实时帧提交后调用 `Renderer3D::begin_ray_reference(view,
 
 对于会增删刚体的连续世界，可以在首次提交前调用 `renderer.set_ray_streaming(true)`。默认关闭。使用稳定、唯一的 `motion_id`，不要把数组下标用作身份。带有次级运动引导的 RR 在实例集合变化时，通过标识、几何、材质索引及可见性匹配仍在场的实例，按上次成功提交的行号读取变换。新对象不会读取其他对象的旧姿态。这个优化只适用于无形变流、无分组和无分页的标准刚体场景。切换世界、跳切镜头或重新分配标识时仍需调用 `reset_history()`。
 
+**流式场景的首次提交**
+
+在 DX12 和 Vulkan 上，应用可以把已经上传的静态三角网格按批交给 `renderer.prepare_ray_meshes(&[&mesh_a, &mesh_b])?`。每批返回一个 `NativeSubmission`。应用负责限制在途批数并回收提交。保留原来的网格对象，在同一渲染器上提交完整场景。同一队列按顺序执行，应用不必在每批之后阻塞等待。预构建不发布半个场景，也不生成相机历史。空批次会报错。网格被替换、从缓存淘汰或使用不同的加速结构格式时仍可能需要重建。
+
+`set_ray_streaming(true)` 与上述接口可分别使用。流式模式下，可用部分绑定且资源上限充足的 Vulkan 设备为几何描述符表预留容量。表超过预留容量后正常增长。着色器可以在执行时选择读取紧凑 UV 表或原始顶点。未开启流式模式、设备缺少所需能力时沿用按需选择的布局。应用仍然负责加载顺序和每次提交的工作量。
+
+应用可在创建设备或启动编译线程前调用 `NativeContext::set_runtime_cache_directory(&absolute_path)?`。目录由当前进程中同一份链接的渲染器共享。选择可信的本地绝对路径，`runtime-shaders` 存放编译产物，`native-pipelines` 存放设备相关的管线缓存。`TILEINK_NATIVE_SHADER_CACHE_DIR` 和 `TILEINK_NATIVE_PIPELINE_CACHE_DIR` 分别优先。未配置的应用保持原默认路径。在同一个进程内再次指定不同的根目录会返回错误。
+
 ### 按需加载刚体网格
 
 在 DX12 和 Vulkan 上，`Renderer3D::render_ray_meshes` 可以只替换几个刚体网格。先以 `max_error_pixels = 0.` 和普通 TLAS 提交完整场景。每个替换项是最近一次完整提交中的实例下标和 `&Mesh`。保留变换、材质、运动 ID 和其他实例的动画。只支持独占的普通固定网格槽位，使用标准 `Vertex`，不能有 Alpha 裁剪、变形、运动别名或成组 BLAS。场景有网格光源、虚拟分页或分区加速结构时，请重新提交完整场景。

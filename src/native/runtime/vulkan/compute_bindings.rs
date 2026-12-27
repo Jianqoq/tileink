@@ -14,6 +14,7 @@ impl Frame {
         set: vk::DescriptorSet,
         grid_offset: u64,
         retained_geometry: bool,
+        partial_geometry: bool,
     ) -> Result<()> {
         let device = &self.device;
         let gpu = &self.resources;
@@ -36,10 +37,20 @@ impl Frame {
                     let GpuResource::Acceleration(map) = &gpu[id.index()] else {
                         return Err("invalid geometry table".into());
                     };
+                    if map.meshes.is_empty() {
+                        return Err("empty geometry table".into());
+                    }
                     if retained_geometry {
                         continue;
                     }
-                    let views: Vec<_> = (0..binding.count as usize)
+                    // Only the three views of each resident mesh can be indexed.
+                    // Do not upload thousands of dummy descriptors for spare slots.
+                    let count = if partial_geometry {
+                        3 * map.meshes.len()
+                    } else {
+                        binding.count as usize
+                    };
+                    let views: Vec<_> = (0..count)
                         .map(|i| {
                             let index = (i / 3).min(map.meshes.len() - 1);
                             let mesh = &map.meshes[index];

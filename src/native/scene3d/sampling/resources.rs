@@ -9,7 +9,7 @@ pub struct SamplingDevice {
     blue: Rc<OnceCell<NativeTexture>>,
     pub(super) geometry: Rc<std::cell::RefCell<super::scene::Library>>,
     // Release all cached device objects before the final logical device owner.
-    pub(super) context: NativeContext,
+    pub(in crate::native::scene3d) context: NativeContext,
 }
 
 impl SamplingDevice {

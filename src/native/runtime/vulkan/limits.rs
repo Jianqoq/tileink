@@ -27,6 +27,45 @@ fn shader_workgroup_must_fit_both_axis_and_invocation_limits() {
     assert!(workgroup([u32::MAX; 3], [u32::MAX; 3], u32::MAX).is_err());
 }
 
+/// A streaming renderer can keep one geometry array ABI while visible meshes
+/// come and go. Bound pool reservations, leave room for non-geometry bindings
+/// and never force a larger table on devices without sparse descriptor writes.
+pub(super) fn streaming_geometry_slots(
+    partial: bool,
+    limits: &ash::vk::PhysicalDeviceLimits,
+) -> u32 {
+    const RESERVE: u32 = 1 << 15;
+    let limit = limits
+        .max_per_stage_descriptor_storage_buffers
+        .min(limits.max_descriptor_set_storage_buffers)
+        .min(limits.max_per_stage_resources);
+    if partial && limit >= 2 * RESERVE {
+        RESERVE
+    } else {
+        0
+    }
+}
+
+#[test]
+fn streaming_geometry_requires_partial_writes_and_all_three_limits() {
+    let mut limits = ash::vk::PhysicalDeviceLimits {
+        max_per_stage_descriptor_storage_buffers: 65536,
+        max_descriptor_set_storage_buffers: 65536,
+        max_per_stage_resources: 65536,
+        ..Default::default()
+    };
+    assert_eq!(streaming_geometry_slots(false, &limits), 0);
+    assert_eq!(streaming_geometry_slots(true, &limits), 32768);
+    limits.max_per_stage_resources -= 1;
+    assert_eq!(streaming_geometry_slots(true, &limits), 0);
+    limits.max_per_stage_resources += 1;
+    limits.max_descriptor_set_storage_buffers -= 1;
+    assert_eq!(streaming_geometry_slots(true, &limits), 0);
+    limits.max_descriptor_set_storage_buffers += 1;
+    limits.max_per_stage_descriptor_storage_buffers -= 1;
+    assert_eq!(streaming_geometry_slots(true, &limits), 0);
+}
+
 /// Count every array element before creating Vulkan layouts. One array binding
 /// can exceed the device limit even when the number of bindings is small.
 pub(super) fn descriptors(

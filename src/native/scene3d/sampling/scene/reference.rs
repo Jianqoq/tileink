@@ -436,7 +436,14 @@ impl GpuReferenceTracer {
         #[cfg(not(feature = "vulkan"))]
         let standalone = false;
         let specialize = local || standalone;
+        let local_path =
+            local && input.settings.mode == super::TransportMode::Path && !self.guiding && !photons;
+        // An open boundary never owns a medium stack. Counting it as a
+        // single volume would switch the entire camera and lighting route
+        // whenever the last two open surfaces become one, or vice versa.
+        let open_only = local_path && palette.has_solids && !palette.has_closed_volumes;
         let single_solid = specialize
+            && !open_only
             && palette.has_solids
             && scene
                 .keys
@@ -489,11 +496,6 @@ impl GpuReferenceTracer {
             && set.active == 2
             && lights.extra.environment.is_some();
         let linear_repeat = terminal_visibility && palette.linear_repeat;
-        // An open boundary changes direction and IOR at the hit but never
-        // owns a segment of participating media. Include secondary surfaces
-        // in both proofs, even if the current camera cannot see them.
-        let local_path =
-            local && input.settings.mode == super::TransportMode::Path && !self.guiding && !photons;
         let linear_maps = local_path && palette.linear_maps;
         let distant_maps = linear_maps && lights.distant_only(&set);
         let concentrated_sky = lights
@@ -640,7 +642,7 @@ impl GpuReferenceTracer {
                 Signals::Color
             },
             volume: palette.has_solids,
-            open_only: local_path && palette.has_solids && !palette.has_closed_volumes,
+            open_only,
             single_solid,
             standard: (specialize && palette.standard) || (linear_maps && palette.standard_linear),
             base_map_only: layout.pages > 0 && palette.base_map_only,
@@ -761,7 +763,7 @@ impl GpuReferenceTracer {
                 features.can_queue_rays(layout) && context.adapter.supports_hit_execution();
             // The camera pass and both lighting passes read the same geometry.
             // Classify every bound mesh, including off-camera reflectors.
-            if features.hit_resume {
+            if features.hit_resume && scene.stream_slots == 0 {
                 features.vertex_fetch = scene.vertex_fetch;
             }
         }

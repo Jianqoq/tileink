@@ -93,6 +93,17 @@ impl Opacity {
         }
     }
 
+    // Object row zero is shared by a fresh build and all in-place slot edits.
+    // A chart address and a packed corner code occupy the same word in row 4.
+    pub(super) fn object_header(&self, count: usize, endpoints: u32, capacity: usize) -> [f32; 4] {
+        [
+            count as f32,
+            endpoints as f32,
+            f32::from_bits((5 * capacity) as u32),
+            f32::from(self.has_uv_table()),
+        ]
+    }
+
     pub(super) const fn has_uv_table(&self) -> bool {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         {
@@ -349,6 +360,9 @@ fn cutout_map_packed_uvs_follow_slots_and_invalidate_stale_storage() {
     };
     let opacity = table(&b);
     assert!(opacity.has_uv_table());
+    let header = opacity.object_header(4, 2, 8);
+    assert_eq!(header[2].to_bits(), 40);
+    assert_eq!(header[3], 1.);
     assert!(opacity.same_storage(&table(&b)));
     // Equal row counts and cutoffs do not imply equal corner data.
     assert!(!opacity.same_storage(&table(&source(&faces[..33], 2))));
@@ -371,6 +385,7 @@ fn cutout_map_packed_uvs_follow_slots_and_invalidate_stale_storage() {
     let mut dense = Opacity::default();
     dense.bind_uvs([(0, &source(&faces[..2], 0))].into());
     assert!(!dense.has_uv_table());
+    assert_eq!(dense.object_header(4, 2, 8)[3], 0.);
 }
 
 #[test]

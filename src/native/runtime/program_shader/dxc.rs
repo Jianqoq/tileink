@@ -241,14 +241,7 @@ pub(crate) fn compile_batch(sources: &[&NativeSource], target: &str) -> Result<V
             job.ser = Some(ser);
         }
     }
-    let root = env::var_os("TILEINK_NATIVE_SHADER_CACHE_DIR").map_or_else(
-        || {
-            user_cache
-                .unwrap_or_else(env::temp_dir)
-                .join("tileink/runtime-shaders")
-        },
-        PathBuf::from,
-    );
+    let root = super::cache_directory::shader_directory(user_cache);
     let cache = cache::ShaderCache::new(root);
     super::jobs::run(&jobs, true, |job| {
         compile_one(job, target, &compiler, &cache)

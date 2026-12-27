@@ -4,6 +4,19 @@ use super::{Device, Result};
 use crate::{NativeContext, NativeError};
 
 impl NativeContext {
+    /// Choose a persistent directory for the application's runtime shaders and
+    /// driver pipelines. Call once before creating devices. The setting is shared
+    /// by all contexts and background compilation workers in this linked runtime.
+    /// The two `TILEINK_NATIVE_*_CACHE_DIR` overrides take precedence individually.
+    /// Use a trusted, user-writable local directory independent of scene assets.
+    ///
+    /// # Errors
+    /// The path is relative, a different root has been selected, or a required
+    /// subdirectory cannot be created or written.
+    pub fn set_runtime_cache_directory(root: &std::path::Path) -> std::io::Result<()> {
+        super::super::cache_directory::configure(root)
+    }
+
     /// Collect dynamic compute layouts from successful submissions on this
     /// device, including submissions through context clones. No GPU work is added.
     /// # Errors

@@ -146,10 +146,38 @@ fn cutout_map_local_shadow_keeps_uv_rounding_at_alpha_edges() -> Result<()> {
         return Ok(());
     }
     let atlas = alpha_atlas(&ctx, false)?;
-    let floor = Mesh::new(&ctx, &vertices(), QUAD)?;
+    check_shadow_charts(&ctx, &d, &atlas, false)
+}
+
+#[test]
+fn streaming_point_cutouts_preserve_shadows_when_charts_come_and_go() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let image = ctx.create_texture(2, 1)?;
+    image
+        .upload_rgba8(vec![255, 255, 255, 0, 255, 255, 255, 255])?
+        .wait()?;
+    let atlas = pbr::Atlas::from_gpu_layers(&image, 1)?;
+    check_shadow_charts(&ctx, &d, &atlas, true)
+}
+
+fn check_shadow_charts(
+    ctx: &NativeContext,
+    d: &SamplingDevice,
+    atlas: &pbr::Atlas,
+    point: bool,
+) -> Result<()> {
+    let floor = Mesh::new(ctx, &vertices(), QUAD)?;
     let ground = LodChain::new(&floor);
     let mut mask = repeated_mask();
     mask.cutoff = Some(0.5);
+    if point {
+        let map = mask.maps[0].as_mut().ok_or("missing map")?;
+        map.nearest = true;
+        map.minification = pbr::Minification::Nearest;
+        map.address = [AddressMode::Clamp; 2];
+    }
     let materials = [pbr::Material::default(), mask];
     // The sheet is outside the camera. Repeating UVs far from zero make
     // a change in multiply-add rounding observable at hard alpha edges.
@@ -158,18 +186,22 @@ fn cutout_map_local_shadow_keeps_uv_rounding_at_alpha_edges() -> Result<()> {
     for i in 0..16 {
         points.extend(vertices().map(|v| Vertex {
             position: [4. + v.position[0] * 0.5 + i as f32 * 10., v.position[1], 1.],
-            uv: [4096.13 + v.position[0] * 0.483 + v.position[1] * 0.19, 0.5],
+            uv: if point {
+                [0.5 + v.position[0] * 0.1, 0.5]
+            } else {
+                [4096.13 + v.position[0] * 0.483 + v.position[1] * 0.19, 0.5]
+            },
             ..v
         }));
         indices.extend(QUAD.iter().map(|&j| 4 * i + j));
     }
     let size = [160, 120];
     let target = ctx.create_texture(size[0], size[1])?;
-    let draw = |n: usize| -> Result<Vec<bool>> {
-        let mesh = Mesh::new(&ctx, &points[..4 * n], &indices[..6 * n])?;
+    let draw = |renderer: &mut Renderer3D, n: usize| -> Result<Vec<bool>> {
+        let mesh = Mesh::new(ctx, &points[..4 * n], &indices[..6 * n])?;
         let sheet = LodChain::new(&mesh);
         let scene = pbr::Scene {
-            atlas: &atlas,
+            atlas,
             instances: &[
                 pbr::Instance {
                     geometry: &ground,
@@ -189,10 +221,9 @@ fn cutout_map_local_shadow_keeps_uv_rounding_at_alpha_edges() -> Result<()> {
             max_error_pixels: 0.,
             max_transparent_layers: 1,
         };
-        let mut renderer = Renderer3D::new(&ctx);
         scene
             .render_rays(
-                &mut renderer,
+                renderer,
                 &target,
                 size,
                 View::default(),
@@ -208,15 +239,34 @@ fn cutout_map_local_shadow_keeps_uv_rounding_at_alpha_edges() -> Result<()> {
                 &[Light::lux([-4., 0., -1.], [10.; 3])],
             )?
             .wait()?;
-        Ok(d.read_f32(renderer.ray_output().unwrap())?
-            .iter()
-            .map(|p| p[0] > 0.01)
-            .collect())
+        Ok(
+            d.read_f32(renderer.ray_output().ok_or("missing shadow image")?)?
+                .iter()
+                .map(|p| p[0] > 0.01)
+                .collect(),
+        )
     };
     // A single quad uses the three vertex reads. Repeating it outside
     // the view makes the indexed table worthwhile without changing light.
-    let reference = draw(1)?;
-    let indexed = draw(16)?;
+    let mut control = Renderer3D::new(ctx);
+    let reference = draw(&mut control, 1)?;
+    let mut renderer = Renderer3D::new(ctx);
+    renderer.set_ray_streaming(point);
+    let indexed = draw(&mut renderer, 16)?;
+    if point {
+        // Keep the stochastic sample index equal across the two paths. Reverse
+        // the UV storage choice on each draw without changing the visible sheet.
+        for (a, b) in [(16, 1), (1, 16)] {
+            let expected = draw(&mut control, a)?;
+            let actual = draw(&mut renderer, b)?;
+            assert_eq!(actual.len(), expected.len());
+            assert_eq!(
+                actual.iter().zip(&expected).filter(|(i, j)| i != j).count(),
+                0,
+                "incorrect shadow after switching UV storage"
+            );
+        }
+    }
     let lit = reference.iter().filter(|&&v| v).count();
     assert!(
         lit > reference.len() / 4 && lit < 3 * reference.len() / 4,

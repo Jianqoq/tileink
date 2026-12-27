@@ -104,13 +104,14 @@ impl InstanceKey {
 /// Derived acceleration data and a reusable scratch array for the policy callback.
 pub struct QueryCache {
     pub(super) view: Option<QueryView>,
-    pub(super) device: SamplingDevice,
+    pub(in crate::native::scene3d) device: SamplingDevice,
     policies: Vec<QueryFlags>,
     pub(super) cursor: Option<(std::rc::Weak<()>, u64)>,
     pub(super) edits: Vec<(usize, InstanceKey)>,
     pub(super) geometry: super::RayGeometry,
     pub(in crate::native::scene3d) group_poses: bool,
     pub(in crate::native::scene3d) stream_rigid: bool,
+    pub(in crate::native::scene3d) stream_slots: u32,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(in crate::native::scene3d) monitor_poses: bool,
     pub policy: super::BuildPolicy,
@@ -189,6 +190,7 @@ impl QueryCache {
             geometry: super::RayGeometry::Tileink,
             group_poses: false,
             stream_rigid: false,
+            stream_slots: 0,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             monitor_poses: false,
             policy: super::BuildPolicy::default(),
@@ -209,10 +211,21 @@ impl QueryCache {
         device: &SamplingDevice,
         mesh: &super::super::super::Mesh,
     ) -> Result<crate::NativeSubmission> {
-        let chain = LodChain::new(mesh);
+        Self::prime_meshes(device, &[mesh])
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native::scene3d) fn prime_meshes(
+        device: &SamplingDevice,
+        meshes: &[&super::super::super::Mesh],
+    ) -> Result<crate::NativeSubmission> {
+        let chains: Vec<_> = meshes.iter().map(|mesh| LodChain::new(mesh)).collect();
         let mut cache = Self::new(device);
         let view = cache.prepare(
-            std::iter::once((0, &chain, Mat4::IDENTITY, 0)),
+            chains
+                .iter()
+                .enumerate()
+                .map(|(i, chain)| (i as u64, chain, Mat4::IDENTITY, 0)),
             Opacity::default(),
             1,
             |_| QueryFlags::default(),
@@ -516,6 +529,7 @@ impl QueryCache {
                 v.streamed_rows = Some(rows);
             }
         }
+        v.stream_slots = self.stream_slots;
         v.material_count = material_count;
         v.stats.checked_instances = self.policies.len();
         Ok(v)

@@ -116,12 +116,7 @@ pub(super) fn prepare(
     build.instances.extend(padding(keys, cap));
     let revision = reuse.map_or(1, |v| v.revision.wrapping_add(1));
     let start = 1 + 5 * cap;
-    let header = [
-        n as f32,
-        endpoints as f32,
-        f32::from_bits((start - 1) as u32),
-        0.,
-    ];
+    let header = opacity.object_header(n, endpoints, cap);
     let Some(old) = reuse.filter(|v| v.capacity() == cap && v.opacity.same_storage(opacity)) else {
         let mut data = Vec::with_capacity(start);
         data.push(header);

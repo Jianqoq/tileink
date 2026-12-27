@@ -556,7 +556,14 @@ impl Frame {
                     _ => None,
                 };
                 let (set, retained) = this.commands.descriptor_set(index, pipeline, geometry)?;
-                this.write_bindings(batch, pass, set, grids[index], retained)?;
+                this.write_bindings(
+                    batch,
+                    pass,
+                    set,
+                    grids[index],
+                    retained,
+                    pipeline.partial_geometry,
+                )?;
                 // Query instrumentation stays inline: secondary buffers do
                 // not inherit pipeline-statistics queries on these devices.
                 if pipeline.replay_trace && sample.is_none() && pass.dispatch_args.is_none() {

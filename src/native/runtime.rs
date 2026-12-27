@@ -20,6 +20,8 @@ mod dx12;
 pub(in crate::native) use dx12::ray::nvapi;
 #[cfg(feature = "metal")]
 pub(crate) use metal::graphics::Timer;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod cache_directory;
 pub(super) mod graphics;
 #[cfg(all(test, any(feature = "dx12", feature = "vulkan")))]
 #[path = "runtime/tests/isolation.rs"]

@@ -9,6 +9,12 @@
         reason = "Test setup and assertions abort on failure; production builds are checked separately"
     )
 )]
+#[allow(
+    dead_code,
+    reason = "Each standalone test loads only one cache consumer."
+)]
+#[path = "../src/native/runtime/cache_directory.rs"]
+mod cache_directory;
 #[path = "native_vulkan_pipeline_cache/driver.rs"]
 mod driver;
 #[path = "../build/hex.rs"]

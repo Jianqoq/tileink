@@ -189,6 +189,8 @@ pub struct QueryView {
     keys: Vec<cache::InstanceKey>,
     extended: bool,
     vertex_fetch: VertexFetch,
+    // Descriptor capacity only. Acceleration, revisions and storage use real counts.
+    stream_slots: u32,
     // Masked instances whose UVs require an indexed vertex fetch.
     irregular_masks: usize,
     // Upper bound validated when binding instance IDs to material rows.
@@ -204,6 +206,18 @@ pub struct QueryView {
     // Endpoint membership changes always recompile the proposal domain.
     endpoint_meshes: Vec<bool>,
     endpoints: u32,
+}
+
+fn geometry_slots(meshes: usize, reserved: u32) -> u32 {
+    (3 * meshes as u32).next_power_of_two().max(reserved)
+}
+
+#[test]
+fn streaming_geometry_reservation_is_a_floor_not_a_mesh_limit() {
+    assert_eq!(geometry_slots(2, 0), 8);
+    assert_eq!(geometry_slots(2, 1024), 1024);
+    assert_eq!(geometry_slots(341, 1024), 1024);
+    assert_eq!(geometry_slots(342, 1024), 2048);
 }
 
 impl QueryView {
@@ -270,7 +284,7 @@ impl QueryView {
     }
     pub(super) fn descriptors(&self) -> Layout {
         Layout {
-            meshes: (3 * self.map.meshes as u32).next_power_of_two(),
+            meshes: geometry_slots(self.map.meshes, self.stream_slots),
             masks: self.opacity.images.len() as u32,
             pages: 0,
             opacity: self.has_coverage(),

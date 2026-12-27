@@ -322,6 +322,13 @@ impl Vulkan {
         }
     }
 
+    pub(in crate::native::runtime) fn streaming_geometry_slots(&self) -> u32 {
+        super::limits::streaming_geometry_slots(
+            self.enabled.partial_tables,
+            &self.properties.limits,
+        )
+    }
+
     pub fn limits(&self) -> Limits {
         let limits = self.properties.limits;
         Limits {

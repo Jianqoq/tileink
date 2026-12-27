@@ -51,6 +51,7 @@ pub(in crate::native) struct Enabled {
     pub ray_generation: bool,
     pub hit_execution: bool,
     pub replay_descriptors: u32,
+    pub partial_tables: bool,
     pub statistics: bool,
     pub ray_queries: bool,
     pub opacity_micromaps: bool,
@@ -108,6 +109,7 @@ fn host_ray_contract(
         && features.shader_object
         && has(ash::ext::shader_object::NAME);
     Ok(Enabled {
+        partial_tables: features.descriptor_binding_partially_bound,
         ray_queries: true,
         ray_generation,
         hit_execution,
@@ -507,6 +509,8 @@ pub(in crate::native) unsafe fn create(
         if ngx {
             table_extensions.extend(import.map(std::ffi::CStr::as_ptr));
         }
+        let partial_tables =
+            ngx || (ray_queries && indexing.descriptor_binding_partially_bound != 0);
         let late_bindings = indexing.descriptor_binding_uniform_buffer_update_after_bind != 0
             && indexing.descriptor_binding_storage_buffer_update_after_bind != 0
             && indexing.descriptor_binding_sampled_image_update_after_bind != 0
@@ -514,7 +518,7 @@ pub(in crate::native) unsafe fn create(
         let mut indexing = vk::PhysicalDeviceDescriptorIndexingFeatures::default()
             .shader_sampled_image_array_non_uniform_indexing(texture_tables)
             .shader_storage_buffer_array_non_uniform_indexing(ray_queries)
-            .descriptor_binding_partially_bound(ngx);
+            .descriptor_binding_partially_bound(partial_tables);
         if fsr {
             for extension in [
                 ash::khr::get_memory_requirements2::NAME,
@@ -765,6 +769,7 @@ pub(in crate::native) unsafe fn create(
                 ray_generation,
                 hit_execution,
                 replay_descriptors,
+                partial_tables,
                 statistics: core.pipeline_statistics_query != 0,
                 ray_queries,
                 opacity_micromaps,

@@ -142,7 +142,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     float4 m=ti_table(objects,i);
 #if !TI_PATTERNED_UV
     float4 layout_info=ti_table(objects,row);
-#if !TI_INDEXED_CUTOUTS
+#if TI_REPEAT_BILINEAR
     uint stride=uint(abs(layout_info.w))&255u;
     uint slot=uint(layout_info.x)*3u;
     uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
@@ -172,48 +172,66 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
 #else
     opacity*=ti_repeat_alpha(uint4(ti_table(objects,i+1u)),uv);
 #endif
-#elif TI_INDEXED_CUTOUTS
-    uint addr=asuint(ti_table(objects,0u).z)+asuint(ti_table(objects,row+4u).w);
-    uint chart=(objects.Load(addr*16u+(prim>>1u)*4u)>>((prim&1u)*16u))&65535u;
-    addr+=(uint(layout_info.y)+7u)/8u+2u*chart;
-    // Match the vertex path's unrolled Load2 loop. Manually spelling out
-    // the terms changes SPIR-V contraction at the cutoff boundary.
-    float2 uv=0;
-    [unroll]for(uint k=0;k<3;k++)uv+=weights[k]*asfloat(objects.Load2(addr*16u+8u*k));
-#if TI_POINT_CUTOUTS
-    if((uint(abs(layout_info.w))&255u)>32u)opacity*=weights.x+weights.y+weights.z;
-    uint w,h;
-    opacity_maps[0].GetDimensions(w,h);
-    int2 q=clamp(int2(floor(uv*float2(w,h))),0,int2(w,h)-1);
-    opacity*=opacity_maps[0].Load(int3(q,0)).a;
 #else
-    opacity*=ti_alpha_map(uint(m.z)-1u,i,uv);
+#if TI_INDEXED_CUTOUTS
+#if TI_STREAMED_CHARTS
+    // A packed corner pattern is not an address. Branch on the scene header
+    // before loading a chart, with the ordinary vertex path as the fallback.
+    [branch] if(ti_table(objects,0u).w!=0.0f)
 #endif
-#else
-    if(stride>32u){
-        float alpha=0;
-        [unroll]for(uint k=0;k<3;k++)alpha+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load(stride*ids[k]+60u));
-        opacity*=alpha;
-    }
-#ifdef TI_MASKS
-    if(m.z>0){
-#if TI_BLOCK_CUTOUTS || TI_POINT_CUTOUTS
-        const uint set_id=0u;
-#else
-        uint set_id=uint(ti_table(objects,i+3u).z);
-#endif
+    {
+        uint addr=asuint(ti_table(objects,0u).z)+asuint(ti_table(objects,row+4u).w);
+        uint chart=(objects.Load(addr*16u+(prim>>1u)*4u)>>((prim&1u)*16u))&65535u;
+        addr+=(uint(layout_info.y)+7u)/8u+2u*chart;
+        // Match the vertex path's unrolled Load2 loop. Manually spelling out
+        // the terms changes SPIR-V contraction at the cutoff boundary.
         float2 uv=0;
-        if(set_id==0u||stride>32u){
-            uint addr=set_id==0u?24u:64u+8u*(set_id-1u);
-            [unroll]for(uint j=0;j<3;j++)uv+=weights[j]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(stride*ids[j]+addr));
-        }
+        [unroll]for(uint k=0;k<3;k++)uv+=weights[k]*asfloat(objects.Load2(addr*16u+8u*k));
 #if TI_POINT_CUTOUTS
+        if((uint(abs(layout_info.w))&255u)>32u)opacity*=weights.x+weights.y+weights.z;
         uint w,h;
         opacity_maps[0].GetDimensions(w,h);
         int2 q=clamp(int2(floor(uv*float2(w,h))),0,int2(w,h)-1);
         opacity*=opacity_maps[0].Load(int3(q,0)).a;
 #else
         opacity*=ti_alpha_map(uint(m.z)-1u,i,uv);
+#endif
+    }
+#if TI_STREAMED_CHARTS
+    else
+#endif
+#endif
+#if !TI_INDEXED_CUTOUTS || TI_STREAMED_CHARTS
+    {
+        uint stride=uint(abs(layout_info.w))&255u;
+        uint slot=uint(layout_info.x)*3u;
+        uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+        if(stride>32u){
+            float alpha=0;
+            [unroll]for(uint k=0;k<3;k++)alpha+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load(stride*ids[k]+60u));
+            opacity*=alpha;
+        }
+#ifdef TI_MASKS
+        if(m.z>0){
+#if TI_BLOCK_CUTOUTS || TI_POINT_CUTOUTS
+            const uint set_id=0u;
+#else
+            uint set_id=uint(ti_table(objects,i+3u).z);
+#endif
+            float2 uv=0;
+            if(set_id==0u||stride>32u){
+                uint addr=set_id==0u?24u:64u+8u*(set_id-1u);
+                [unroll]for(uint j=0;j<3;j++)uv+=weights[j]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(stride*ids[j]+addr));
+            }
+#if TI_POINT_CUTOUTS
+            uint w,h;
+            opacity_maps[0].GetDimensions(w,h);
+            int2 q=clamp(int2(floor(uv*float2(w,h))),0,int2(w,h)-1);
+            opacity*=opacity_maps[0].Load(int3(q,0)).a;
+#else
+            opacity*=ti_alpha_map(uint(m.z)-1u,i,uv);
+#endif
+        }
 #endif
     }
 #endif

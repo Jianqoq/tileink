@@ -296,7 +296,7 @@ pub(in crate::native::scene3d) struct Viewport {
 }
 impl Viewport {
     fn new(
-        ctx: &NativeContext,
+        device: &SamplingDevice,
         film: crate::native::scene3d::resolution::Plan,
         settings: RaySettings,
         environment: Option<GpuEnvironment>,
@@ -304,8 +304,8 @@ impl Viewport {
         display: output::Display,
         view: RayView,
     ) -> Result<Self> {
-        let device = SamplingDevice::new(ctx);
-        let mut queries = QueryCache::new(&device);
+        let ctx = &device.context;
+        let mut queries = QueryCache::new(device);
         queries.set_ray_geometry(settings.geometry)?;
         queries.policy.tlas = settings.tlas;
         queries.group_poses = settings.mode == TransportMode::Path;
@@ -319,7 +319,7 @@ impl Viewport {
         let plan = RayPlan::resolve(settings, plugins)?;
         let layout = settings.primary_layout(plan, plugins);
         let size = film.output;
-        let mut hits = GpuVisibility::for_view(&device, film.input, layout)?;
+        let mut hits = GpuVisibility::for_view(device, film.input, layout)?;
         match plan.motion {
             RayMotion::Secondary => hits.enable_secondary_motion(),
             RayMotion::Primary => hits.enable_motion(),
@@ -339,7 +339,7 @@ impl Viewport {
         transport.set_cache(plan.cache);
         transport.set_nrc(settings.nrc);
         transport.set_layers(view.needs_light_layers());
-        let mut lights = GpuLights::new(&device, &[])?;
+        let mut lights = GpuLights::new(device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
         Ok(Self {
             queries,
@@ -591,6 +591,27 @@ impl Viewport {
 }
 
 impl Renderer3D {
+    /// Prepare static triangle acceleration in batches on the render queue.
+    /// The next ray view can reuse matching resident meshes. No camera,
+    /// lighting or history is created. Keep meshes alive and retire the
+    /// returned submission. The geometry cache remains bounded.
+    ///
+    /// # Errors
+    /// Empty batches, incompatible meshes, allocation or submission failure.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub fn prepare_ray_meshes(
+        &mut self,
+        meshes: &[&super::super::Mesh],
+    ) -> Result<NativeSubmission> {
+        let device = match &self.rays {
+            Some(viewport) => &viewport.queries.device,
+            None => self
+                .ray_preparation
+                .get_or_insert_with(|| SamplingDevice::new(&self.context)),
+        };
+        QueryCache::prime_meshes(device, meshes)
+    }
+
     /// Preserve correspondence for surviving rigid instances during streaming.
     /// Enable only when motion IDs identify the same objects across submissions.
     /// New instances have no previous pose. A camera cut or a change to a
@@ -1036,6 +1057,19 @@ impl Scene<'_> {
             // eye still observes the same screen. Preserve its single reading
             // until an explicit cut or an output resize, including across
             // changes of the RR input extent.
+            // Streaming can overlap a change of sky or output size. Preserve
+            // static acceleration across that change, never the old histories.
+            let device = renderer
+                .ray_preparation
+                .take()
+                .or_else(|| {
+                    renderer
+                        .rays
+                        .as_ref()
+                        .filter(|_| renderer.ray_streaming)
+                        .map(|v| v.queries.device.clone())
+                })
+                .unwrap_or_else(|| SamplingDevice::new(&renderer.context));
             let display = match renderer.rays.take() {
                 Some(v) if v.size == size && v.display.histogram() => v.display,
                 _ => output::Display::new(
@@ -1047,7 +1081,7 @@ impl Scene<'_> {
             };
             renderer.pbr = None;
             renderer.rays = Some(Box::new(Viewport::new(
-                &renderer.context,
+                &device,
                 film,
                 settings,
                 renderer.ray_environment.clone(),
@@ -1075,6 +1109,11 @@ impl Scene<'_> {
         }
         viewport.queries.stream_rigid =
             renderer.ray_streaming && viewport.plan.motion == RayMotion::Secondary;
+        viewport.queries.stream_slots = if renderer.ray_streaming {
+            renderer.context.adapter.streaming_geometry_slots()
+        } else {
+            0
+        };
         viewport.settings = settings;
         if settings.single_frame || sampling_changed {
             viewport.reset();
