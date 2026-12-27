@@ -91,11 +91,19 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
 // Only the four dimension-zero draws at a path vertex share this table.
 // Keep the camera, termination and all other sampling routes independent.
 float2 ti_vertex_sample(uint2 p,uint domain,uint column,uint bounce,uint index,uint frame){
-#if TI_HIT_QUEUE && TI_PROGRESSIVE
+#if TI_HIT_QUEUE && TI_PROGRESSIVE && (!TI_MULTI_GUIDES || TI_GUIDE_PAIR)
     uint key=TI_RAW(26u+bounce)[column];
     uint pointKey=ti_pcg(ti_pcg(key^p.x)^p.y);
     uint v=TI_REVERSE(frame);
-    return ti_to_unit(ti_owen(uint3(v,TI_RAW(25u).x,0),pointKey)).xy;
+    uint2 xy=uint2(v,TI_RAW(25u).x);
+#if TI_GUIDE_PAIR
+    // The scrambled difference of indices 0 and 1 is one for any key.
+    // Its bit reversal and Pascal image are both 0x80000000, so the
+    // reversed-word multiplication reduces to the odd multiplier.
+    uint2 shift=ti_scrambles(ti_pcg(pointKey^frame)).xy|1u;
+    xy^=TI_REVERSE(shift)*index;
+#endif
+    return ti_to_unit(ti_owen(uint3(xy,0),pointKey)).xy;
 #else
     return ti_path_sample_at(p,domain,bounce,index,frame);
 #endif

@@ -48,6 +48,7 @@ pub struct GpuReferenceTracer {
     pub(super) nee_feedback: bool,
     feedback: Option<nee_at::History>,
     prepass: Option<ShaderPipeline>,
+    first_guided: Option<FirstGuided>,
     seed_pass: Option<ShaderPipeline>,
     local_resume: Option<LocalResume>,
     photons: Option<super::photons::Photons>,
@@ -82,8 +83,16 @@ pub(super) const ROUTES: Sequences =
     Sequences::uniform(Sequence::Pcg).with(Domain::Camera, Sequence::OwenSobol);
 
 use super::transport_kernel::{
-    Features, LOCAL_SIDE, LightSelection, MaskSampling, Pass, Signals, kernel, local_grid,
+    Features, GuideDraw, LOCAL_SIDE, LightSelection, MaskSampling, Pass, Signals, kernel,
+    local_grid,
 };
+
+// These two programs share the regular Local queue and scratch storage.
+// Only the first stratum follows the receiver selected by the RR guides.
+struct FirstGuided {
+    integrate: ShaderPipeline,
+    resume: ShaderPipeline,
+}
 
 struct LocalResume {
     pipeline: ShaderPipeline,
@@ -194,6 +203,7 @@ impl GpuReferenceTracer {
             nee_feedback: false,
             feedback: None,
             prepass: None,
+            first_guided: None,
             seed_pass: None,
             local_resume: None,
             photons: None,
@@ -560,6 +570,7 @@ impl GpuReferenceTracer {
                 && !palette.has_glass
                 && !palette.has_solids,
             local_rows: 0,
+            guide_draw: GuideDraw::Standard,
             local_single: local
                 && options.samples == 1
                 && (!guided_output
@@ -653,9 +664,9 @@ impl GpuReferenceTracer {
                 .path_entry
                 .resolve(|| context.adapter.supports_local_ray_generation(grid));
         }
-        // In these single-draw kernels every stratified domain uses
-        // index zero of the per-pixel, per-bounce scrambled Owen net.
-        features.prepare_guides = features.can_prepare_guides(scene.keys.len());
+        // Each Local dispatch owns a single sample. Separate the lighting
+        // of the guide owner from later draws, even in a multi-sample film.
+        features.plan_camera_guides(scene.keys.len(), options.samples, sampling, self.caustics);
         features.progressive |= (local_cutout || features.prepare_guides)
             && (features.local_single || features.fused)
             && sampling == super::PathSampling::Stratified;
@@ -738,6 +749,18 @@ impl GpuReferenceTracer {
                 .prepare_guides
                 .then(|| kernel(size, layout, features, Pass::CameraGuides))
                 .transpose()?;
+            let first_guided = if features.guide_draw == GuideDraw::Standard {
+                None
+            } else {
+                let first = Features {
+                    guide_draw: GuideDraw::First,
+                    ..dispatch
+                };
+                Some(FirstGuided {
+                    integrate: kernel(size, layout, first, Pass::Integrate)?,
+                    resume: kernel(size, layout, first, Pass::LocalResume)?,
+                })
+            };
             let seed_pass = features
                 .frame_cache
                 .map(|grid| kernel(grid.extent, layout, features, Pass::FrameSeed))
@@ -758,6 +781,7 @@ impl GpuReferenceTracer {
                 .transpose()?;
             self.local_resume = resume;
             self.prepass = prepass;
+            self.first_guided = first_guided;
             self.seed_pass = seed_pass;
             self.photons = emission;
             self.kernel = Some((layout, features, step));
@@ -789,8 +813,8 @@ impl GpuReferenceTracer {
             raw.resize(24, [0; 4]);
             raw.push(depth.to_array().map(f32::to_bits));
             if features.hit_resume && features.progressive {
-                // One path per pixel, so the frame is the entire Sobol index.
-                // ti_vertex_sample still scrambles each point independently.
+                // Share frame shifts and domain keys. Each draw still applies
+                // its own progressive index and per-pixel scramble.
                 use super::super::sequence::{address_key, pascal};
                 raw.push([pascal(frame.reverse_bits()), 0, 0, 0]);
                 let domains = [
@@ -1268,9 +1292,10 @@ impl GpuReferenceTracer {
                 let mut queue_at = args.len();
                 args.extend_from_slice(&geometry);
                 args.push(images[slot]);
-                // The sparse update can read the same primary hit, medium
-                // stack and NEE-AT list as the camera lighting pass. SHaRC
-                // never writes these slots, even when paired with ORCA.
+                let initial = self.first_guided.as_ref().filter(|_| first == 0);
+                let step = initial.map_or(step, |draw| &draw.integrate);
+                // Always refresh the hit, medium stack and NEE-AT list at
+                // this stratum's film position. SHaRC only reads these slots.
                 if let Some(prepass) = &self.prepass {
                     b.record(prepass, &args)?;
                 }
@@ -1329,7 +1354,8 @@ impl GpuReferenceTracer {
                             args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
                         }
                         b.record(step, &args)?;
-                        b.record(&resume.pipeline, &args)?;
+                        let tail = initial.map_or(&resume.pipeline, |draw| &draw.resume);
+                        b.record(tail, &args)?;
                     }
                 } else {
                     b.record(step, &args)?;

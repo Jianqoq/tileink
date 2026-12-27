@@ -141,6 +141,14 @@ TiAtBatch ti_at_batch(float y){
 // Weighted reservoir over the actual visible contributions along this path.
 // No extra ray and no prior radiance enters this frame's estimator.
 void ti_at_offer(uint2 p,uint event,uint key,float3 value){
+    // Each camera pass resets this record. Earlier strata still sample
+    // exactly the same lights, but their votes would be overwritten.
+#if TI_FIRST_STRATUM
+    return;
+#else
+#if TI_MULTI_GUIDES && !TI_GUIDE_PAIR
+    if(settings.options.w+1u!=settings.features.z)return;
+#endif
     float w=ti_luma(value);
     if(!(w>0 && isfinite(w)))return;
     // Damp dominant global lights so local proposals can discover lamps
@@ -156,4 +164,5 @@ void ti_at_offer(uint2 p,uint event,uint key,float3 value){
     bool far_event=event>1u && ti_at_slots==0u;
     uint vote=(key+1u)|(far_event?TI_AT_FAR:0u);
     nee_output.Store2(a,uint2(u*total<w?vote:old.x,asuint(total)));
+#endif
 }

@@ -56,6 +56,17 @@ impl MaskSampling {
         matches!(self, Self::PackedCorners | Self::SingleCutout)
     }
 }
+// Distinguish the guide owner and a fixed second stratum from the
+// variable-index suffix of a larger film. Standard keeps the existing
+// single-draw and general (e.g. adaptive or split) paths unchanged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum GuideDraw {
+    Standard,
+    First,
+    Second,
+    Remaining,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -118,6 +129,7 @@ pub(super) struct Features {
     pub single_sun: bool,
     pub local_rows: u32,
     pub local_single: bool,
+    pub guide_draw: GuideDraw,
     pub photons: bool,
     pub vcm: bool,
 }
@@ -139,8 +151,8 @@ pub(super) fn local_grid(size: [u32; 2]) -> [u32; 2] {
 impl Features {
     // This queue carries an outgoing ray, not an accepted vertex. Its
     // record has space for eight nested instance IDs and full derivatives.
-    // Analytic panels, participating media and variable sample indices
-    // require additional segment data that the inline path already owns.
+    // All rays in this launch share the sample index. Analytic panels
+    // and participating media still need the inline segment data.
     pub(super) fn can_queue_rays(self, layout: Layout) -> bool {
         self.prepare_guides
             && self.can_prepare_guides(0)
@@ -255,12 +267,43 @@ impl Features {
                 .is_some_and(|grid| grid.kind == super::radiance::CacheKind::Orca)
     }
 
+    pub(super) fn plan_camera_guides(
+        &mut self,
+        instances: usize,
+        samples: u32,
+        sampling: super::PathSampling,
+        branches: u32,
+    ) {
+        // The queue already serializes dense strata. A variable budget,
+        // caustic split or cache writer does not have this ownership rule.
+        self.guide_draw = if samples > 1
+            && sampling == super::PathSampling::Stratified
+            && branches == 1
+            && self.progressive
+            && !self.sparse_lighting
+            && self.frame_cache.is_none()
+            && !self.nrc
+        {
+            if samples == 2 {
+                GuideDraw::Second
+            } else {
+                GuideDraw::Remaining
+            }
+        } else {
+            GuideDraw::Standard
+        };
+        self.prepare_guides = self.can_prepare_guides(instances);
+        if !self.prepare_guides {
+            self.guide_draw = GuideDraw::Standard;
+        }
+    }
+
     // The independent camera pass reuses the lighting target for eight
     // losslessly encoded object indices until the integrator consumes it.
-    // A stratum of a multi-sample frame must not borrow these guides.
+    // Each sample gets its own visibility record. Only the first owns RR.
     pub(super) fn can_prepare_guides(self, instances: usize) -> bool {
         self.uses_local_queue()
-            && self.local_single
+            && (self.local_single || self.guide_draw != GuideDraw::Standard)
             && self.rtxpt
             && self.signals == Signals::Color
             && self.nee_feedback
@@ -500,6 +543,7 @@ pub(super) fn kernel(
             signals: Signals::Color,
             local_rows: 0,
             local_single: false,
+            guide_draw: GuideDraw::Standard,
             guided: false,
             rtxpt: false,
             ..features
@@ -563,6 +607,7 @@ pub(super) fn kernel(
         single_sun,
         local_rows,
         local_single,
+        guide_draw,
         vcm,
         photons,
     } = features;
@@ -705,6 +750,12 @@ pub(super) fn kernel(
     // Reading a prepared primary does not require the RR output bindings.
     // SHaRC owns a separate update dispatch even on the all-pixel path.
     if prepare_guides && (rtxpt || sharc_update) {
+        specialization.push_str(match guide_draw {
+            GuideDraw::Standard => "",
+            GuideDraw::First => "#define TI_FIRST_STRATUM 1\n",
+            GuideDraw::Second => "#define TI_MULTI_GUIDES 1\n#define TI_GUIDE_PAIR 1\n",
+            GuideDraw::Remaining => "#define TI_MULTI_GUIDES 1\n",
+        });
         if raygen {
             specialization.push_str("#define TI_RAYGEN_QUEUE 1\n");
         }
@@ -901,7 +952,7 @@ pub(super) fn kernel(
             "{}#define TI_LOCAL {}\n#define TI_LOCAL_SINGLE {}\n#define TI_LOCAL_RESUME {}\n#define TI_LOCAL_SIDE {}u\n#define TI_ROULETTE {}\n#define TI_SINGLE_SOLID {}\n#define TI_AREA_ONLY {}\n#define TI_SINGLE_LIGHT {}\n#define TI_SKY_ONLY {}\n#define TI_COMPACT {}\n#define TI_VCM {}\n#define TI_ALLOCATE {}\n#define TI_VARIANCE {}\n#define TI_EMIT {}\n#define TI_PHOTONS {}\n#define TI_BLUE_PATH {}\n#define TI_GUIDING {}\n#define TI_PREFIX 4\n#define TI_INTEGRATE 1\n#define TI_NO_MAPS {}\n#define TI_SURFACE_ONLY {}\n#define TI_SIGNALS {}\n{}\n{}\n{}\n{}\n{}",
             specialization,
             u32::from(queued),
-            u32::from(local_single),
+            u32::from(local_single || guide_draw == GuideDraw::First),
             u32::from(pass == Pass::LocalResume),
             LOCAL_SIDE,
             // Reconstructed seeds follow the same compensated roulette as
@@ -1100,6 +1151,7 @@ mod tests {
             roulette: false,
             local_rows: 0,
             local_single: false,
+            guide_draw: GuideDraw::Standard,
             photons: true,
             vcm: false,
         }
@@ -1410,6 +1462,146 @@ mod tests {
             },
         ] {
             assert!(!other.orca_reconstruction());
+        }
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn camera_guide_strata_keep_hit_execution_and_consistent_queue_strides() {
+        use super::super::PathSampling;
+        let (layout, _) = cutout_fixture(NativeBackend::Dx12, Signals::Color, [83, 47]);
+        let eligible = Features {
+            local_rows: 1,
+            core_maps: true,
+            no_scattering: true,
+            nee_feedback: true,
+            area_only: true,
+            sky_patches: true,
+            signals: Signals::Color,
+            adaptive: false,
+            photons: false,
+            guided: false,
+            entry: PathEntry::RayGeneration,
+            hit_resume: true,
+            ..full_features()
+        };
+        // Changing SPP used to send both passes back through the generic
+        // compute integrator even on devices with a complete hit pipeline.
+        for (count, expected) in [
+            (2, GuideDraw::Second),
+            (3, GuideDraw::Remaining),
+            (8, GuideDraw::Remaining),
+        ] {
+            let mut f = eligible;
+            f.plan_camera_guides(3, count, PathSampling::Stratified, 1);
+            assert!(f.prepare_guides && f.can_queue_rays(layout));
+            assert_eq!(f.guide_draw, expected);
+            let first = Features {
+                guide_draw: GuideDraw::First,
+                ..f
+            };
+            assert_eq!(first.local_stride(layout), f.local_stride(layout));
+            assert_eq!(first.local_stride(layout), 184);
+            for draw in [first, f] {
+                let cs = Features {
+                    entry: PathEntry::Compute,
+                    hit_resume: false,
+                    ..draw
+                };
+                assert!(cs.can_prepare_guides(3) && !cs.can_queue_rays(layout));
+                assert_eq!(cs.local_stride(layout), 224);
+            }
+        }
+        for (mut f, instances, sampling, branches) in [
+            (eligible, 0x8000, PathSampling::Stratified, 1),
+            (eligible, 3, PathSampling::Independent, 1),
+            (eligible, 3, PathSampling::Adaptive, 1),
+            (eligible, 3, PathSampling::Stratified, 2),
+            (
+                Features {
+                    sparse_lighting: true,
+                    ..eligible
+                },
+                3,
+                PathSampling::Stratified,
+                1,
+            ),
+            (
+                Features {
+                    signals: Signals::Split,
+                    ..eligible
+                },
+                3,
+                PathSampling::Stratified,
+                1,
+            ),
+            (
+                Features {
+                    nrc: true,
+                    ..eligible
+                },
+                3,
+                PathSampling::Stratified,
+                1,
+            ),
+        ] {
+            f.plan_camera_guides(instances, 2, sampling, branches);
+            assert!(!f.prepare_guides && !f.can_queue_rays(layout));
+            assert_eq!(f.guide_draw, GuideDraw::Standard);
+        }
+    }
+
+    #[test]
+    fn camera_guide_second_vertex_matches_the_progressive_net_on_gpu() {
+        use super::super::super::{Domain, SamplingDevice, program, sequence};
+        let Some(ctx) = context() else { return };
+        let d = SamplingDevice::new(&ctx);
+        let extent = [64, 13];
+        let header = resident::routed_prelude(
+            ROUTES,
+            concat!(
+                "\n#define TI_INTEGRATE 1\n#define TI_PROGRESSIVE 1\n",
+                "#define TI_HIT_QUEUE 1\n#define TI_MULTI_GUIDES 1\n#define TI_GUIDE_PAIR 1\n",
+                "#undef TI_RAW\n#define TI_RAW(n) ((n)==25u ? uint4(settings.features.x,0,0,0) : settings.layout_info)\n",
+                "// TI_SCENE_FUNCTIONS\n",
+                include_str!("../../../../shaders/sampling/scene/path_sample.hlsli")
+            ),
+        );
+        let program = program::kernel(
+            extent,
+            &[],
+            &header,
+            "",
+            "if(all(p<settings.region.xy)){
+                uint column=p.x&3u;
+                uint domain=settings.options.w+column;
+                float2 fast=ti_vertex_sample(p,domain,column,settings.features.y,1u,settings.region.w);
+                float2 full=ti_path_sample(p,domain,settings.features.y,1u);
+                TI_STORE(p,float4(fast,full));
+            } }",
+        ).unwrap();
+        let image = resident::texture(&d, extent).unwrap();
+        let mut cfg = resident::params(extent);
+        let domains = [
+            Domain::LightChoice,
+            Domain::LightSurface,
+            Domain::ScatterChoice,
+            Domain::ScatterDirection,
+        ];
+        for (frame, bounce, seed) in [(0u32, 0, 42), (57, 2, 0), (u32::MAX, 31, 0x8370_1115)] {
+            cfg[0][3] = frame;
+            cfg[1] = [seed, 1, ROUTES.packed(), domains[0] as u32];
+            cfg[4] = domains.map(|s| sequence::address_key(seed, s, bounce, 0));
+            cfg[5] = [sequence::pascal(frame.reverse_bits()), bounce, 2, 1];
+            resident::step(&d, &program, &cfg, &[], &image)
+                .unwrap()
+                .wait()
+                .unwrap();
+            let samples = d.read_f32(&image).unwrap();
+            assert_ne!(samples[0], samples[1]);
+            for sample in samples {
+                assert_eq!(sample[..2], sample[2..]);
+            }
         }
     }
 

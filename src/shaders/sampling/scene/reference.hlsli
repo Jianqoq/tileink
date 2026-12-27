@@ -195,18 +195,25 @@ void ti_at_begin(uint2 p,TiHit h){
             float w=dot(asfloat(TI_RAW(16)),float4(previous,1));
             if(meta.x==h.obj+1u && w>0 && abs(asfloat(meta.y)-w)<=0.02f*w){
                 tile=ti_at_tile(donor,settings.region.w-1u);
-                uint2 old=0;
-                int2 tap[5]={int2(0,0),int2(1,0),int2(-1,0),int2(0,1),int2(0,-1)};
-                uint hash=ti_pcg(ti_at_pixel(p)^settings.region.w);
-                [unroll]for(uint i=0;i<5;i++){
-                    uint2 samplePos=uint2(clamp(int2(donor)+tap[i],0,int2(settings.region.xy)-1));
-                    uint2 v=nee_prior.Load2(ti_at_pixel(samplePos)+8u);
-                    old=ti_at_merge(old,v,i==0u?TI_AT_FADE:TI_AT_FADE*TI_AT_FADE,hash+i);
-                }
-                if(old.x!=0u && asfloat(old.y)>=1e-6f){
-                    uint addr=ti_at_signatures()+4u*(old.x-1u);
-                    if(nee_prior.Load(addr)==nee_output.Load(addr))
-                        nee_output.Store2(ti_at_pixel(p)+8u,old);
+                // The previous list supplies every stratum. Only the final
+                // sample publishes a reservoir for the following frame.
+#if TI_MULTI_GUIDES
+                if(settings.options.w+1u==settings.features.z)
+#endif
+                {
+                    uint2 old=0;
+                    int2 tap[5]={int2(0,0),int2(1,0),int2(-1,0),int2(0,1),int2(0,-1)};
+                    uint hash=ti_pcg(ti_at_pixel(p)^settings.region.w);
+                    [unroll]for(uint i=0;i<5;i++){
+                        uint2 samplePos=uint2(clamp(int2(donor)+tap[i],0,int2(settings.region.xy)-1));
+                        uint2 v=nee_prior.Load2(ti_at_pixel(samplePos)+8u);
+                        old=ti_at_merge(old,v,i==0u?TI_AT_FADE:TI_AT_FADE*TI_AT_FADE,hash+i);
+                    }
+                    if(old.x!=0u && asfloat(old.y)>=1e-6f){
+                        uint addr=ti_at_signatures()+4u*(old.x-1u);
+                        if(nee_prior.Load(addr)==nee_output.Load(addr))
+                            nee_output.Store2(ti_at_pixel(p)+8u,old);
+                    }
                 }
             }
         }
@@ -293,7 +300,13 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
     TiMedia media=ti_read_stack(addr,(flags>>8u)&15u);
     float3 view=-incoming;
     uint bounce=flags&255u;
+#if TI_GUIDE_PAIR
+    const uint index=1u;
+#elif TI_MULTI_GUIDES
+    uint index=settings.options.w;
+#else
     const uint index=0u;
+#endif
     uint3 domains=asuint(settings.gates.xyz);
     uint4 config=TI_RAW(0);
     bool valid=true,found=true;
@@ -328,8 +341,10 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
     // Match the feedback and guide encoding at the Local handover.
     if(bounce==TI_LOCAL_SPLIT+1u){
         ti_at_length=asfloat(asuint(ti_at_length)&~3u);
-        ti_rr_suspend(p,signals);
-        ti_rr_resume(p,signals);
+        if(index==0u){
+            ti_rr_suspend(p,signals);
+            ti_rr_resume(p,signals);
+        }
     }
     do{
 #else
@@ -464,6 +479,11 @@ float3 ti_reference(
         if(TI_RAW(4).z!=0u && !ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
 #if TI_PREPARE_GUIDES
         ti_store_primary(p,hit,media);
+#if TI_MULTI_GUIDES
+        // This sample has its own camera hit and medium stack, but it
+        // contributes only to the lighting and surface emission averages.
+        if(index!=0u)return 0;
+#endif
 #endif
 #endif
     }
@@ -728,8 +748,10 @@ float3 ti_reference(
 #if !TI_SPARSE_LIGHTING
                 ti_rr_add_emission(p,signals.emission);
 #endif
-                ti_rr_resume(p,signals);
-                if(signals.rr_branch!=0u)ti_rr_set_track(p,0u,0);
+                if(index==0u){
+                    ti_rr_resume(p,signals);
+                    if(signals.rr_branch!=0u)ti_rr_set_track(p,0u,0);
+                }
 #endif
 #else
                 ti_primary_guides(p,index,hit,view,m,l,media,boundary,dn,signals);

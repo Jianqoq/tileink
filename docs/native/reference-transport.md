@@ -41,7 +41,7 @@ Path 和 Reference 都使用 Local。反弹上限低于 2 时直接完成采样�
 
 内置重建统一使用 `RayFilter::Rtxpt(RayModel::F)` 或运行时默认模型。独立调用 `GpuRayFilter` 时，积分前打开 `GpuTransport.rtxpt_guides`。第三方插件需要分离光照时仍可单独申请。内置 RR 直接读取合并后的 HDR，不需要分离光照或屏幕材质图集。
 
-Path 在每帧使用一个抖动位置生成引导，增加 SPP 会增加光照样本。最多三层表面参与构造引导。一次 RR 求值接收 HDR、反向 Z 深度、表面和反射运动、漫反射和镜面反照率、打包的世界空间法线与粗糙度。输出复制只恢复样本有效性，不额外修正亮度或合成阳光。
+Path 每帧只生成一份引导。单样本路径使用相机抖动。启用多样本亚像素覆盖时，第一条路径位于像素中心并生成引导，其余路径按各自的胶片位置求交，颜色按样本数取平均。最多三层表面参与构造引导。一次 RR 求值接收 HDR、反向 Z 深度、表面和反射运动、漫反射和镜面反照率、打包的世界空间法线与粗糙度。输出复制只恢复样本有效性，不额外修正亮度或合成阳光。
 
 阅读 [DLSS SDK 许可](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt) 后，可用 [构建脚本](../../scripts/ps1/build_ray_filters.ps1) 生成 ABI 5 的 `tileink_rr.dll` 并设置 `TILEINK_DLSS_RR`。升级时需要同步更新应用和桥接库。
 

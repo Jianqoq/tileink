@@ -132,9 +132,11 @@ Windows NVIDIA Vulkan 设备支持 `VK_EXT_shader_object` 时，符合条件的 
 
 DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。符合条件的单样本 Path 可以在一次调度中完成相机求交、各次反弹和 RR 引导输出。各路径仍用硬件内联光追。省去队列后，驱动报告的显存用量仍可能增加。
 
-在 1 SPP 的 Path 中，独立准备 RR 相机引导并通过 Local 队列执行 NEE-AT 时，兼容设备默认用 RayGen 发射首段和续段光照。相机引导仍用 Compute。尺寸检查包含边缘补齐的区块。调用 `renderer.set_path_entry(pbr::PathEntry::Compute)` 可让两段都使用 Compute。不同入口可能有浮点舍入差异。
+Path 独立准备 RR 相机引导并通过 Local 队列执行 NEE-AT 时，兼容设备默认用 RayGen 发射首段和续段光照。相机引导仍用 Compute。尺寸检查包含边缘补齐的区块。调用 `renderer.set_path_entry(pbr::PathEntry::Compute)` 可让两段都使用 Compute。不同入口可能有浮点舍入差异。
 
-每条继续追踪的光路只入队一次。对使用独立 RR 引导、全像素单采样、网格灯和分区天空的兼容路径，首段将待追踪的光线入队。续段 RayGen 查询交点，未命中时计算天空贡献，命中时把同一交点交给 ClosestHit。SER 使用下一次是否终止的提示。ClosestHit 负责材质求值、NEE-AT、阴影和下一条光线，后续反弹无需重新入队。采样数和反弹上限保持不变。
+全像素、分层采样的多样本 Path 也可以使用这套调度。每个样本独立确定首交和所在介质，第一条路径负责 RR 引导，后续路径只累加光照和首交自发光。每帧只执行一次 RR，样本之间复用队列和两张累加图。仅最后一个样本发布供下一帧选灯的反馈。自适应采样、焦散分支、辐射缓存和需要分离信号的插件仍走各自的兼容路径。详见 [Bistro 2 SPP 的性能和误差](experiments/bistro-multi-spp.md)。
+
+每条继续追踪的光路只入队一次。对使用独立 RR 引导、全像素、网格灯和分区天空的兼容路径，首段将待追踪的光线入队。续段 RayGen 查询交点，未命中时计算天空贡献，命中时把同一交点交给 ClosestHit。SER 使用下一次是否终止的提示。ClosestHit 负责材质求值、NEE-AT、阴影和下一条光线，后续反弹无需重新入队。采样数和反弹上限保持不变。
 
 命中分发随设备能力自动选择。DX12 需要 DXR 1.2、SM 6.9、硬件重排和兼容的 DXC。Vulkan 需要启用 `VK_EXT_ray_tracing_invocation_reorder` 特性。缺少支持时，或者场景需要体积自由程、解析灯相交等额外状态时，沿用兼容的内联求交路径。不同着色器入口的浮点舍入可能使后续自适应选灯结果不同。
 

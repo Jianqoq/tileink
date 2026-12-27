@@ -34,13 +34,22 @@ nrc_records[p]=0;
 nee_output.Store(ti_at_pixel(p)+20u,0u);
 #endif
 // Only the owner of the completed pixel writes its result.
-#if (TI_SHARC && TI_FRAME_SEED) || (TI_LOCAL_SINGLE && !TI_LOCAL_LOOP) || TI_STANDALONE
+#if (TI_SHARC && TI_FRAME_SEED) || TI_MULTI_GUIDES || (TI_LOCAL_SINGLE && !TI_LOCAL_LOOP) || TI_STANDALONE
 #if TI_LAYERS && !TI_LOCAL_RESUME
 ti_layer_begin(p);
 #endif
 bool valid,pending;
 TiSignals g;
-float3 sample_rgb=ti_reference(p,0u,valid,g,pending
+// Non-hit resume programs share the RR output layout with sample zero.
+// Keep their uniform index live so those bindings survive compilation.
+#if TI_GUIDE_PAIR && TI_HIT_QUEUE
+const uint sampleIndex=1u;
+#elif TI_MULTI_GUIDES
+uint sampleIndex=settings.options.w;
+#else
+const uint sampleIndex=0u;
+#endif
+float3 sample_rgb=ti_reference(p,sampleIndex,valid,g,pending
 #if TI_LOCAL_RESUME
     ,local_address
 #endif
@@ -61,7 +70,13 @@ else if(!ti_has_lighting(p))TI_STORE(p,all(isfinite(sample_rgb))?float4(sample_r
 if(pending)return;
 float4 result=valid&&all(isfinite(sample_rgb))?float4(sample_rgb,1):0;
 #if TI_LAYERS
-ti_layer_end(p,0u,result);
+ti_layer_end(p,sampleIndex,result);
+#endif
+#if TI_MULTI_GUIDES
+// This sample's target held the camera hit. Its predecessor is the
+// ping-pong image, never the target that was used as camera scratch.
+if(sampleIndex!=0u)result+=TI_LOAD(previous,p);
+if(sampleIndex+1u==settings.features.z)result/=float(settings.features.z);
 #endif
 TI_STORE(p,result);
 #endif
