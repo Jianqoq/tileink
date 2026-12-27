@@ -452,7 +452,7 @@ float3 ti_reference(
         // This variant has no medium, mesh emitter or ray differential.
         // Keep indices and barycentrics until the material fetch can resolve
         // both geometry and shading attributes from the same triangle.
-        bool covered=ti_trace_from(origin,-view,0,far_t,config.z,uint2(~0u,~0u),~0u,hit);
+        bool covered=ti_trace_from(origin,-view,0,far_t,config.z,uint2(~0u,~0u),~0u,hit,0,false,true);
         if(!covered){
             signals.emission=ti_camera_background(origin,-view);
             return signals.emission;

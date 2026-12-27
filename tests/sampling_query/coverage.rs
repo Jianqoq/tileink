@@ -1090,12 +1090,16 @@ fn local_shadow_keeps_thin_blockers_and_honors_light_only_exclusions() -> Result
         Light::new(point, [20., 0., 0.]),
         Light::new(point, [10., 0., 0.]),
     ];
-    for (z, excluded, lit) in [
-        (1.999, false, false),
-        (1.999, true, true),
-        (1.999, false, false),
-        (2.001, false, true),
-        (1.999, false, false),
+    use pbr::RayVisibility::{All, CameraOnly, Secondary};
+    for (z, excluded, ray_visibility, lit) in [
+        (1.999, false, All, false),
+        (1.999, true, All, true),
+        (1.999, false, All, false),
+        (2.001, false, All, true),
+        (1.999, false, All, false),
+        (1.999, false, CameraOnly, true),
+        (1.999, false, Secondary, false),
+        (1.999, true, Secondary, true),
     ] {
         let models = [
             Mat4::IDENTITY,
@@ -1111,6 +1115,7 @@ fn local_shadow_keeps_thin_blockers_and_honors_light_only_exclusions() -> Result
         });
         let shade = pbr::Material {
             exclude_from_nee: excluded,
+            ray_visibility,
             double_sided: true,
             ..Default::default()
         };
@@ -1143,7 +1148,7 @@ fn local_shadow_keeps_thin_blockers_and_honors_light_only_exclusions() -> Result
         for px in pixels {
             assert!(
                 px[0].is_finite() && px[0] >= 0. && (px[0] > 0.) == lit && px[1..] == [0., 0., 1.],
-                "z={z} excluded={excluded} expected lit={lit}, got {px:?}"
+                "z={z} excluded={excluded} visibility={ray_visibility:?} expected lit={lit}, got {px:?}"
             );
         }
     }

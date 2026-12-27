@@ -1,0 +1,5 @@
+run,first_frame_triangles,client_intervals,client_fps,client_p95_ms,client_max_ms,last120_gpu_ms,last120_gpu_p95_ms,end_memory_mib
+MirPrevA,241120,240,139.4898,8.611,9.0696,6.978,8.916,1968
+MirPrevB,241120,240,140.0488,8.2911,9.5201,6.795,7.124,1968
+MirFixedA,241120,240,138.6844,8.4258,14.1843,6.906,7.266,1968
+MirFixedB,241120,240,136.7986,8.6873,9.5263,6.870,7.207,1968

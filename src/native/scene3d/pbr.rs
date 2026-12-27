@@ -75,7 +75,8 @@ pub const MAX_BLOCK_PAGES: usize = graphics::BLOCK_SLOTS;
 pub use geometry::Attributes;
 pub(super) use geometry::pack_vertices;
 pub use material::{
-    DominantBounce, Map, Material, Minification, MotionBlock, RtxptGuides, Slot, Workflow,
+    DominantBounce, Map, Material, Minification, MotionBlock, RayVisibility, RtxptGuides, Slot,
+    Workflow,
 };
 use material::{Row, WIDTH};
 pub(super) const MATERIAL_HEADER: usize = material::GRAPH_OFFSET;

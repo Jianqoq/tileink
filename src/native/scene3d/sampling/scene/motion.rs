@@ -51,6 +51,23 @@ fn extent(n: u32) -> [u32; 2] {
 // stay monotone for the capture binary search. A second index buffer for
 // the same stream reads the first offset without reserving a second copy.
 impl QueryView {
+    pub(super) fn streamable(&self) -> bool {
+        #[cfg(feature = "metal")]
+        {
+            false
+        }
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            self.motion.is_none()
+                && self.map.groups.is_none()
+                && self.transform_count() == self.keys.len()
+                && self
+                    .inputs
+                    .iter()
+                    .all(|m| m.pose.is_none() && m.lod.is_none())
+        }
+    }
+
     fn affine_rows(&self) -> u32 {
         3 * self
             .map
@@ -71,11 +88,13 @@ impl QueryView {
         // Geometry can remain continuous when a structural edit splits a
         // group or two LOD cuts share different sets of BLASes. A snapshot
         // uses the partition from its own submission, even after the edit.
-        let remap = prior.is_some_and(|p| match (&p.groups, &self.map.groups) {
-            (None, None) => false,
-            (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && a.records != b.records,
-            _ => true,
-        });
+        let streamed = prior.and(self.streamed_rows.as_deref());
+        let remap = streamed.is_some()
+            || prior.is_some_and(|p| match (&p.groups, &self.map.groups) {
+                (None, None) => false,
+                (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && a.records != b.records,
+                _ => true,
+            });
         let lookup = if remap { self.inputs.len() as u32 } else { 0 };
         let mut offsets = rustc_hash::FxHashMap::default();
         for (slot, m) in self.inputs.iter().enumerate() {
@@ -112,7 +131,11 @@ impl QueryView {
                 let mut rows = [0; 4];
                 for (i, key) in chunk.iter().enumerate() {
                     let id = key.anchor.unwrap_or((block * 4 + i) as u32);
-                    rows[i] = old.map_or(id, |g| g.records[id as usize]);
+                    rows[i] = if let Some(prev) = streamed {
+                        prev[id as usize]
+                    } else {
+                        old.map_or(id, |g| g.records[id as usize])
+                    };
                 }
                 emit(rows);
             }

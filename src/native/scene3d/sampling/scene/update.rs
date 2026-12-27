@@ -448,6 +448,7 @@ impl QueryView {
                     .iter()
                     .all(|(i, k)| !k.policy.endpoints && k.policy == self.keys[*i].policy)))
         .then(|| std::rc::Rc::downgrade(&self.identity));
+        self.streamed_rows = None;
         self.geometry_parent = (!replace
             && !resize
             && rows.iter().all(|(i, k)| {

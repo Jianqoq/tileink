@@ -14,6 +14,7 @@ float3 ti_prior_point(TiHit hit,bool moved){
     if(!moved)return hit.position;
     uint motion_object;
     float3 x=ti_object_local(hit,TI_RAW(12).z,motion_object);
+    if(motion_object==~0u)return hit.position;
 #if TI_ORDERED_MATH
     return ti_rg_position(ti_old_model(motion_object),x);
 #else

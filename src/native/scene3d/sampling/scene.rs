@@ -27,8 +27,10 @@ pub use light_draw::{GpuLightSampler, LightDraw};
 mod alpha_pack;
 mod cache;
 mod opacity;
-// Bit 0 always includes the whole scene. The renderer may also cull
-// irrelevant instances before a medium or shadow query enters a BLAS.
+// Managed transport filters the TLAS before visiting a BLAS. Public query
+// snapshots retain the all-visible default for nonzero user masks.
+pub(super) const CAMERA_MASK: u8 = 1;
+pub(super) const SECONDARY_MASK: u8 = 8;
 pub(super) const INTERIOR_MASK: u8 = 2;
 pub(super) const DIRECT_MASK: u8 = 4;
 #[derive(Clone, Copy, Default)]
@@ -165,6 +167,9 @@ pub struct QueryView {
     // the identity unique without retaining a scene or allocating per pose.
     transform_revision: std::rc::Weak<()>,
     geometry_parent: Option<std::rc::Weak<()>>,
+    // Only set on a membership transition. A fresh pose revision always
+    // addresses the immediately preceding layout without this map.
+    streamed_rows: Option<Box<[u32]>>,
     pub(super) parent: Option<std::rc::Weak<()>>,
     opacity: opacity::Opacity,
     motion: Option<animate::Stream>,

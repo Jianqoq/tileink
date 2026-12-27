@@ -15,7 +15,7 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
     float3 weights=float3(1-hit.uv.x-hit.uv.y,hit.uv);
     uint4 range=TI_RAW(table+slot);
     uint offset=range.x;
-    // Only a transition between different groupings needs a remap.
+    // Regrouped or streamed instances use the previous frame's row order.
     [branch] if(range.w!=0u){
         uint base=table+range.w;
         uint2 prefix=TI_RAW(base).xy;
@@ -23,6 +23,9 @@ float3 ti_object_local(TiHit hit,uint table,out uint motion_object){
         // Packed scalar indices follow one uint4 header. Avoid spilling a
         // temporary uint4 just to select one dynamic component.
         motion_object=TI_RAW_WORD(base+1u,obj);
+        // A streamed-in object has no pose in the old table. Do not project
+        // an unrelated object which happened to occupy the new hit slot.
+        if(motion_object==~0u)return hit.position;
     }
     float3 x=0;
     [unroll] for(uint k=0;k<3;k++){
@@ -55,6 +58,7 @@ float2 ti_surface_motion(uint2 p,TiHit hit,out float3 world){
 #endif
     uint motion_object;
     float3 x=ti_object_local(hit,table,motion_object);
+    if(motion_object==~0u)return 1e8f;
     float3x4 model=ti_old_model(motion_object);
     world=mul(model,float4(x,1));
     // Cancel the previous camera and object translations before adding

@@ -105,6 +105,20 @@ impl RtxptGuides {
     }
 }
 
+/// Which path segments can intersect instances of this material. This affects
+/// managed path tracing, independently of rasterization and raw ray queries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RayVisibility {
+    #[default]
+    All,
+    /// Hide the physical object from the lens while retaining it for
+    /// reflection, transmission, indirect transport and shadows.
+    Secondary,
+    /// View-relative geometry visible to the lens alone. Emission is visible
+    /// on the object without registering a light source in the world.
+    CameraOnly,
+}
+
 #[derive(Clone, Debug)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -115,6 +129,7 @@ pub struct Material {
     /// Ignore this surface only for direct-light visibility queries.
     /// Opt-in artistic approximation for covers. It can bias glass lighting.
     pub exclude_from_nee: bool,
+    pub ray_visibility: RayVisibility,
     pub color: [f32; 4],
     pub metallic: f32,
     pub roughness: f32,
@@ -166,6 +181,7 @@ impl Default for Material {
         Self {
             rtxpt: RtxptGuides::default(),
             exclude_from_nee: false,
+            ray_visibility: RayVisibility::All,
             color: [1.; 4],
             metallic: 1.,
             roughness: 1.,

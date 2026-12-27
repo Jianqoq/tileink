@@ -21,6 +21,30 @@ Omit the two selection flags only for changes affecting the whole matrix. Each s
 
 Each run creates a fresh directory under `target/rr-quality`. Use `--output <new-directory>` to choose a different one. The run stores the settings and SHA-256 digests of the workers, explicitly configured RR bridge, reference manifest and limits in `inputs.json`, measurements in `measured.csv`, the per-entry minima in `best.csv` and any regressions in `failures.json`. The optional `--save-images` writes the measured RR frames as linear half-float EXR files. Scoring uses the worker's float output before the file conversion. The comparison needs no extra image history in the renderer. The test process retains the previous error image to score changes between frames.
 
+## Rigid streaming through a mirror
+
+`rigid_stream` uses the native scene API because the usual fixed-layout worker cannot exercise membership edits. A static mirror reflects a panel with fine ribs and a sloping edge. Between frames 8 and 25 the test repeatedly inserts and removes off-camera geometry ahead of the existing instances. The optimal image never changes. A global RR reset fails the Rust test even if the affected edges happen to be clear on a scored frame.
+
+Use the RR environment above. Supply the separate local [Cycles reference](rigid_stream.py) or reproduce it once with `--bake` on a compatible installation. This stores the 1920 × 1080, 4096 SPP linear EXR outside the source tree. The digest checks decoded pixels, independent of file metadata. Do not overwrite the reference or regenerate limits to admit a regression.
+
+```powershell
+$judge = 'scripts/blender/rr_quality/rigid_stream.py'
+$reference = 'target/rr-quality-references/rigid_stream-4096.exr'
+if (!(Test-Path -LiteralPath $reference)) {
+    & 'F:/Blender/blender.exe' -b --factory-startup --disable-autoexec --python-exit-code 1 -P $judge -- $reference --bake
+    if ($LASTEXITCODE) { throw 'Reference bake failed' }
+}
+$env:TILEINK_STREAM_CAPTURES = (New-Item -ItemType Directory -Path ('target/rr-stream-' + [Guid]::NewGuid())).FullName
+foreach ($api in @('dx12', 'vulkan')) {
+    cargo test --release --no-default-features --features $api --test sampling_query capture_streamed_reflection -- --test-threads=1
+    if ($LASTEXITCODE) { throw 'Rigid streaming failed' }
+}
+& 'F:/Blender/blender.exe' -b --factory-startup --disable-autoexec --python-exit-code 1 -P $judge -- $reference --check $env:TILEINK_STREAM_CAPTURES
+Remove-Item Env:TILEINK_STREAM_CAPTURES
+```
+
+Both sample budgets render all 30 frames independently. [Limits](rigid_stream.csv) cover the full frame, ribs and diagonal on frames 1, 8, 24, 25 and 30. The temporal metric compares errors between consecutive scored frames. Only 24 to 25 is a direct adjacent-frame measurement here. The separate `streamed_rr_tracks_survivors_only_across_membership_edits` test checks the default opt-out and replacement of the entire scene.
+
 ## Coverage
 
 Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan. Use the original geometry and a standard TLAS. Roulette, radiance caching and upscaling are off. Each configuration starts with fresh RR history and renders 30 consecutive frames. A reset, a material fallback, unexpected settings, invalid pixels, missing keys or an altered reference fails the run. See [frame mapping and pixel rectangles](cases.py).

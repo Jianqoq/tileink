@@ -389,7 +389,10 @@ impl Viewport {
                 .materials
                 .get(item.material)
                 .ok_or_else(|| invalid("missing ray material"))?;
-            if m.emissive_strength > 0. && m.emissive != [0.; 3] {
+            if m.ray_visibility != super::RayVisibility::CameraOnly
+                && m.emissive_strength > 0.
+                && m.emissive != [0.; 3]
+            {
                 mapped |= m.maps[super::Slot::Emissive as usize].is_some();
                 mesh.push(MeshLight {
                     instance: item.motion_id,
@@ -588,6 +591,14 @@ impl Viewport {
 }
 
 impl Renderer3D {
+    /// Preserve correspondence for surviving rigid instances during streaming.
+    /// Enable only when motion IDs identify the same objects across submissions.
+    /// New instances have no previous pose. A camera cut or a change to a
+    /// different world still needs an explicit history reset. Off by default.
+    pub const fn set_ray_streaming(&mut self, enabled: bool) {
+        self.ray_streaming = enabled;
+    }
+
     /// Set display processing for full and resident ray frames, including after resize.
     /// The linear output, light transport and reconstruction history remain intact.
     /// # Errors
@@ -1062,6 +1073,8 @@ impl Scene<'_> {
                 viewport.hits.set_pose_retention(temporal);
             }
         }
+        viewport.queries.stream_rigid =
+            renderer.ray_streaming && viewport.plan.motion == RayMotion::Secondary;
         viewport.settings = settings;
         if settings.single_frame || sampling_changed {
             viewport.reset();

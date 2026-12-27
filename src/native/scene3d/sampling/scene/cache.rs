@@ -110,6 +110,7 @@ pub struct QueryCache {
     pub(super) edits: Vec<(usize, InstanceKey)>,
     pub(super) geometry: super::RayGeometry,
     pub(in crate::native::scene3d) group_poses: bool,
+    pub(in crate::native::scene3d) stream_rigid: bool,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(in crate::native::scene3d) monitor_poses: bool,
     pub policy: super::BuildPolicy,
@@ -187,6 +188,7 @@ impl QueryCache {
             edits: vec![],
             geometry: super::RayGeometry::Tileink,
             group_poses: false,
+            stream_rigid: false,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             monitor_poses: false,
             policy: super::BuildPolicy::default(),
@@ -418,6 +420,36 @@ impl QueryCache {
         if active > EXACT {
             return Err(invalid("query ID exceeds exact range"));
         }
+        // Preserve an index only across structural edits, before the batch
+        // path can move the old tail into holes. Never hash on pose updates.
+        let previous = old
+            .as_deref()
+            .filter(|v| {
+                self.stream_rigid
+                    && (!stable || active != v.keys.len())
+                    && v.map.built.get()
+                    && v.opacity == opacity
+                    && v.streamable()
+            })
+            .map(|v| {
+                let by_id = v
+                    .keys
+                    .iter()
+                    .enumerate()
+                    .map(|(i, key)| {
+                        (
+                            key.id,
+                            (
+                                i as u32,
+                                key.policy,
+                                key.material,
+                                Rc::downgrade(&v.inputs[key.slot].geometry),
+                            ),
+                        )
+                    })
+                    .collect::<rustc_hash::FxHashMap<_, _>>();
+                (Rc::downgrade(&v.identity), by_id)
+            });
         let mut done = false;
         if let Some(v) = old
             && stable
@@ -461,6 +493,29 @@ impl QueryCache {
             .view
             .as_mut()
             .ok_or_else(|| invalid("missing query view"))?;
+        if let Some((previous, by_id)) = previous
+            && v.geometry_parent.is_none()
+            && v.streamable()
+        {
+            let rows: Box<[u32]> = v
+                .keys
+                .iter()
+                .map(|k| {
+                    by_id
+                        .get(&k.id)
+                        .filter(|(_, flags, material, source)| {
+                            *flags == k.policy
+                                && *material == k.material
+                                && source.ptr_eq(&Rc::downgrade(&v.inputs[k.slot].geometry))
+                        })
+                        .map_or(u32::MAX, |r| r.0)
+                })
+                .collect();
+            if rows.iter().any(|&i| i != u32::MAX) {
+                v.geometry_parent = Some(previous);
+                v.streamed_rows = Some(rows);
+            }
+        }
         v.material_count = material_count;
         v.stats.checked_instances = self.policies.len();
         Ok(v)

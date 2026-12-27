@@ -70,6 +70,10 @@ Rust 调用方在实时帧提交后调用 `Renderer3D::begin_ray_reference(view,
 
 `Renderer3D::render_ray_transforms(&target, view, &lights, &[(index, model)])` 可单独移动刚体。首次用 `Scene::render_rays` 提交无形变流、`max_error_pixels = 0.` 的场景。`index` 从零开始，按最近一次完整提交的 `Scene::instances` 顺序取值。`model` 是完整的局部到世界矩阵。未列出的实例保持上次位置。重复编号、越界、奇异或非仿射矩阵会让整批编辑失败。再次完整提交时以调用方的场景为准。
 
+用 `pbr::Material::ray_visibility` 区分主相机和后续光路。`RayVisibility::All` 是默认值。`Secondary` 适合第一人称角色的世界模型，保留反射、透射、间接光和阴影。`CameraOnly` 适合相机前的手持模型，仅在镜头中显示，自发光也不参与世界选灯。两份模型使用不同的 `motion_id`。此设置用于渲染器管理的光路，独立的场景查询仍使用调用方的掩码。
+
+对于会增删刚体的连续世界，可以在首次提交前调用 `renderer.set_ray_streaming(true)`。默认关闭。使用稳定、唯一的 `motion_id`，不要把数组下标用作身份。带有次级运动引导的 RR 在实例集合变化时，通过标识、几何、材质索引及可见性匹配仍在场的实例，按上次成功提交的行号读取变换。新对象不会读取其他对象的旧姿态。这个优化只适用于无形变流、无分组和无分页的标准刚体场景。切换世界、跳切镜头或重新分配标识时仍需调用 `reset_history()`。
+
 ### 按需加载刚体网格
 
 在 DX12 和 Vulkan 上，`Renderer3D::render_ray_meshes` 可以只替换几个刚体网格。先以 `max_error_pixels = 0.` 和普通 TLAS 提交完整场景。每个替换项是最近一次完整提交中的实例下标和 `&Mesh`。保留变换、材质、运动 ID 和其他实例的动画。只支持独占的普通固定网格槽位，使用标准 `Vertex`，不能有 Alpha 裁剪、变形、运动别名或成组 BLAS。场景有网格光源、虚拟分页或分区加速结构时，请重新提交完整场景。

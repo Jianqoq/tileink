@@ -443,12 +443,12 @@ void ti_query_segment(inout TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q, RayDesc ray,
         if(ti_coverage(id.x,id.y,uv,true TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();
     }
 }
-bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,out TiHit h,float3 departure=0,bool any_blocker=false){
+bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,out TiHit h,float3 departure=0,bool any_blocker=false,bool lens=false){
     h=(TiHit)0;
 #ifdef TI_DIRECT_MASK
-    // Read-only snapshots of renderer-managed scenes still behave as
-    // all-visible for every nonzero public mask.
-    mask=mask==0u?0u:255u;
+    // A scattered ray may not have a source primitive (e.g. volume).
+    // Only the explicit camera entry requests lens visibility.
+    mask=mask==0u?0u:(lens?TI_CAMERA_MASK:TI_SECONDARY_MASK);
 #endif
     RayDesc ray;
     ray.Origin=o; ray.Direction=d; ray.TMin=lo; ray.TMax=hi;
@@ -483,8 +483,8 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
     h.uv=q.CommittedTriangleBarycentrics();
     return true;
 }
-bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h){
-    if(!ti_trace_from(o,d,lo,hi,mask,source,~0u,h))return false;
+bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h,bool lens=false){
+    if(!ti_trace_from(o,d,lo,hi,mask,source,~0u,h,0,false,lens))return false;
 #if defined(TI_PREFIX) && TI_PREFIX==4
     ti_resolve_geometry(h,d,true);
 #else
@@ -494,7 +494,7 @@ bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,
 }
 
 bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
-    return ti_closest_from(o,d,lo,hi,mask,uint2(0xffffffffu,0xffffffffu),h);
+    return ti_closest_from(o,d,lo,hi,mask,uint2(0xffffffffu,0xffffffffu),h,true);
 }
 // The endpoints are known triangles. Discard only those primitives instead of
 // shortening the segment by a distance that can also discard thin blockers.
@@ -503,7 +503,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
     RayDesc ray;
     ray.Origin=a;ray.Direction=v;
 #ifdef TI_DIRECT_MASK
-    mask=mask==0u?0u:(direct_light?TI_DIRECT_MASK:255u);
+    mask=mask==0u?0u:(direct_light?TI_DIRECT_MASK:TI_SECONDARY_MASK);
 #endif
     ray.TMin=lo;ray.TMax=hi;
     // Candidate order is unspecified. Accumulate the product, committing

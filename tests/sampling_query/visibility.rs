@@ -1,4 +1,301 @@
 use super::*;
+
+/// A section can disappear behind a mirror without invalidating every
+/// reflected object. Never carry that history across a wholly new scene.
+#[cfg(any(feature = "vulkan", feature = "dx12"))]
+#[test]
+fn streamed_rr_tracks_survivors_only_across_membership_edits() -> Result<()> {
+    use tileink::scene3d::{Msaa, Renderer3D, View, pbr};
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let fresh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let replacement = LodChain::new(&fresh);
+    let materials = [
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.,
+            ..Default::default()
+        },
+        pbr::Material {
+            color: [0., 1., 0., 1.],
+            double_sided: true,
+            workflow: pbr::Workflow::Unlit,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..Default::default()
+        },
+    ];
+    let size = [128, 96];
+    let target = ctx.create_texture(size[0], size[1])?;
+    for stream in [false, true] {
+        let mut renderer = Renderer3D::new(&ctx);
+        renderer.set_ray_streaming(stream);
+        let ids: &[&[u64]] = &[
+            &[11, 12, 13],
+            &[11, 12, 13],
+            &[12, 13],
+            &[14, 12, 13],
+            &[15, 13, 12],
+            &[15, 13, 12],
+            &[15, 13, 12],
+            &[21, 22, 23],
+        ];
+        for (frame, group) in ids.iter().enumerate() {
+            let mut instances = vec![];
+            for &id in *group {
+                let (model, material) = match id {
+                    12 | 22 => (Mat4::IDENTITY, 0),
+                    13 | 23 => (Mat4::from_translation(Vec3::Z * 4.), 1),
+                    _ => (Mat4::from_translation(Vec3::X * 30.), 0),
+                };
+                instances.push(pbr::Instance {
+                    motion_id: id,
+                    geometry: if frame >= 6 || id == 15 {
+                        &replacement
+                    } else {
+                        &chain
+                    },
+                    model,
+                    material,
+                });
+            }
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &materials,
+                instances: &instances,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let rays = pbr::RaySettings {
+                filter: Some(RayFilter::Rtxpt(RayModel::F)),
+                environment: [0.; 3],
+                bounces: 2,
+                ..Default::default()
+            };
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    size,
+                    View {
+                        vertical_fov: 0.3,
+                        ..Default::default()
+                    },
+                    rays,
+                    &[],
+                )?
+                .wait()?;
+            let actual = renderer.ray_history_index().unwrap();
+            if frame == 7 || (frame == 2 && !stream) {
+                assert_eq!(actual, 0, "unrelated scene or disabled stream");
+            } else if stream && frame < 6 {
+                assert_eq!(actual, frame as u32, "stream discontinuity at {frame}");
+            }
+            for p in d.read_f32(renderer.ray_transport_output().unwrap())? {
+                assert!(
+                    (p[1] - 1.).abs() < 0.001 && p[0] == 0. && p[2] == 0.,
+                    "{p:?}"
+                );
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// A camera-relative model must not block the reflection of its physical
+/// counterpart. Move both through the lens on the resident transform path.
+#[test]
+fn managed_ray_visibility_hides_the_body_and_reflects_it_once() -> Result<()> {
+    use pbr::RayVisibility::{CameraOnly, Secondary};
+    use tileink::scene3d::{Msaa, Renderer3D, View, pbr};
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, job) = pbr::Atlas::upload(&ctx, [])?;
+    job.wait()?;
+    let size = [32, 32];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.,
+            ..Default::default()
+        },
+        // A reflecting emitter would also illuminate itself through the mirror.
+        // An unlit surface isolates the visibility signal from BSDF samples.
+        pbr::Material {
+            color: [1., 0., 0., 1.],
+            workflow: pbr::Workflow::Unlit,
+            double_sided: true,
+            ray_visibility: Secondary,
+            ..Default::default()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            specular: 0.,
+            metallic: 0.,
+            double_sided: true,
+            ray_visibility: CameraOnly,
+            ..Default::default()
+        },
+    ];
+    let at = |z: f32| Mat4::from_translation(Vec3::Z * z);
+    let instances = [0, 1, 2].map(|i| pbr::Instance {
+        geometry: &chain,
+        model: at([0., 1., 4.][i]),
+        motion_id: 1 + i as u64,
+        material: i,
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    let camera = View {
+        vertical_fov: 0.25,
+        ..Default::default()
+    };
+    let rays = pbr::RaySettings {
+        environment: [0.; 3],
+        bounces: 2,
+        single_frame: true,
+        ..Default::default()
+    };
+    scene
+        .render_rays(&mut renderer, &target, size, camera, rays, &[])?
+        .wait()?;
+    let check = |r: &Renderer3D, red: f32| -> Result<()> {
+        let p = device.read_f32(r.ray_transport_output().ok_or("no transport")?)?;
+        let bad = p
+            .iter()
+            .enumerate()
+            .filter(|(_, px)| {
+                (px[0] - red).abs() >= 0.001 || !px[0].is_finite() || px[1] != 0. || px[2] != 0.
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            bad.is_empty(),
+            "expected red {red}, got {} mismatches starting at {:?}",
+            bad.len(),
+            bad.first()
+        );
+        Ok(())
+    };
+    check(&renderer, 1.)?;
+    // Put the view model in front of the eye. Only it should be visible.
+    renderer
+        .render_ray_transforms(&target, camera, &[], &[(2, at(2.))])?
+        .wait()?;
+    check(&renderer, 0.)?;
+    // Both are now behind the eye. The mirror must see past the closer
+    // view model without rebuilding the shared BLAS.
+    renderer
+        .render_ray_transforms(&target, camera, &[], &[(1, at(5.)), (2, at(4.))])?
+        .wait()?;
+    let stats = renderer.ray_scene().ok_or("no scene")?.stats();
+    assert_eq!(
+        (
+            stats.mesh_builds,
+            stats.mesh_refits,
+            stats.checked_instances
+        ),
+        (0, 0, 2)
+    );
+    check(&renderer, 1.)?;
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn managed_ray_visibility_preserves_diffuse_bounces_behind_the_lens() -> Result<()> {
+    use tileink::scene3d::{Msaa, Renderer3D, View, pbr};
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let size = [48, 48];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let instances = [0, 1].map(|i| pbr::Instance {
+        geometry: &chain,
+        model: if i == 0 {
+            Mat4::IDENTITY
+        } else {
+            Mat4::from_translation(Vec3::Z * 4.) * Mat4::from_scale(Vec3::splat(10.))
+        },
+        motion_id: (i + 1) as u64,
+        material: i,
+    });
+    let mut renderer = Renderer3D::new(&ctx);
+    // With black sky and no analytic lights only diffuse bounces from the
+    // receiver can reach the panel. A camera-only panel must add no energy.
+    for physical in [true, false] {
+        let materials = [
+            pbr::Material {
+                metallic: 0.,
+                specular: 0.,
+                roughness: 1.,
+                ..Default::default()
+            },
+            pbr::Material {
+                workflow: pbr::Workflow::Unlit,
+                color: [0., 1., 0., 1.],
+                double_sided: true,
+                ray_visibility: if physical {
+                    pbr::RayVisibility::Secondary
+                } else {
+                    pbr::RayVisibility::CameraOnly
+                },
+                ..Default::default()
+            },
+        ];
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let rays = pbr::RaySettings {
+            bounces: 2,
+            environment: [0.; 3],
+            single_frame: true,
+            ..Default::default()
+        };
+        scene
+            .render_rays(&mut renderer, &target, size, View::default(), rays, &[])?
+            .wait()?;
+        let pixels = d.read_f32(renderer.ray_transport_output().ok_or("no transport")?)?;
+        let mean = pixels.iter().map(|p| p[1]).sum::<f32>() / pixels.len() as f32;
+        assert!(pixels.iter().all(|p| p[0] == 0. && p[2] == 0.));
+        if physical {
+            assert!(mean > 0.2, "missing bounce {mean}");
+        } else {
+            assert_eq!(mean, 0.);
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn visibility_needs_no_endpoint_and_respects_depth_convention_and_masks() -> Result<()> {
     let Some((ctx, d)) = device()? else {

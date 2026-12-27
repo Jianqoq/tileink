@@ -330,6 +330,7 @@ impl QueryCache {
         v.refits = if build.refit { v.refits + 1 } else { 0 };
         v.revision = v.revision.wrapping_add(1);
         v.parent = (!rebase && v.revision != 0).then(|| Rc::downgrade(&v.identity));
+        v.streamed_rows = None;
         v.geometry_parent = (!rebase).then(|| Rc::downgrade(&v.identity));
         v.identity = Rc::new(());
         if !hold || rebase {

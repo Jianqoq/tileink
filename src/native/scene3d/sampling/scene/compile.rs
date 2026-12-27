@@ -467,6 +467,7 @@ pub(super) fn compile<'a>(
         identity,
         parent: None,
         geometry_parent,
+        streamed_rows: None,
         opacity,
         allocation: (policy.growth, policy.min_capacity, policy.tlas),
         pages: Vec::new(),

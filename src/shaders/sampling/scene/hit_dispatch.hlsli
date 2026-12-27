@@ -28,7 +28,11 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         RayDesc ray;
         ray.Origin=o;ray.Direction=d;ray.TMin=0;ray.TMax=3.402823466e38f;
         const bool any_blocker=false;
+#ifdef TI_SECONDARY_MASK
+        const uint mask=TI_SECONDARY_MASK;
+#else
         const uint mask=255u;
+#endif
         TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q;
         ti_query_segment(q,ray,mask,source,enclosing,departure,any_blocker);
         if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT){

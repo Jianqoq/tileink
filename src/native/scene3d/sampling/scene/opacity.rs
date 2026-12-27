@@ -237,16 +237,26 @@ impl Opacity {
         }
         let mut out = Self::default();
         if transport
-            && scene
-                .materials
-                .iter()
-                .any(|m| m.exclude_from_nee || closed(m))
+            && scene.materials.iter().any(|m| {
+                m.exclude_from_nee || closed(m) || m.ray_visibility != pbr::RayVisibility::All
+            })
         {
             out.transport_masks = scene
                 .materials
                 .iter()
                 .map(|m| {
-                    1 | if closed(m) { super::INTERIOR_MASK } else { 0 }
+                    use pbr::RayVisibility;
+                    if m.ray_visibility == RayVisibility::CameraOnly {
+                        return super::CAMERA_MASK;
+                    }
+                    let camera = if m.ray_visibility == RayVisibility::Secondary {
+                        0
+                    } else {
+                        super::CAMERA_MASK
+                    };
+                    camera
+                        | super::SECONDARY_MASK
+                        | if closed(m) { super::INTERIOR_MASK } else { 0 }
                         | if m.exclude_from_nee {
                             0
                         } else {

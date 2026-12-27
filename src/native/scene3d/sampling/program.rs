@@ -280,9 +280,11 @@ pub(super) fn configured_kernel<'a>(
     if descriptors.transport_masks {
         writeln!(
             dx,
-            "#define TI_INTERIOR_MASK {}u\n#define TI_DIRECT_MASK {}u",
+            "#define TI_INTERIOR_MASK {}u\n#define TI_DIRECT_MASK {}u\n#define TI_CAMERA_MASK {}u\n#define TI_SECONDARY_MASK {}u",
             super::scene::INTERIOR_MASK,
-            super::scene::DIRECT_MASK
+            super::scene::DIRECT_MASK,
+            super::scene::CAMERA_MASK,
+            super::scene::SECONDARY_MASK
         )
         .map_err(|_| invalid("shader visibility mask"))?;
     }
