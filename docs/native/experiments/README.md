@@ -14,17 +14,30 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
+| Jade 与 Riverbend 的画质检查为何超限 | [归档前用同一输入复查两版渲染器](rr-archive-check.md)。分开统计历史最低误差和同输入对照，列出水面退步项。 |
 | Bistro Reference 分批提交、热力图和 Pixel Inspector | [逐像素精度、关闭开销与已撤销的自适应试验](bistro-reference-tools.md)。 |
 | Bistro 局部 Reference、滑动对比与误差热力图 | [纹理过滤、逐像素裁切与关闭开销](bistro-interactive-reference.md)。 |
 | Bistro 多样本路径、2 SPP 与 RTXPT | [独立可见性、光照队列与采样开销](bistro-multi-spp.md)。 |
 | Bistro 渲染分层、RR 诊断与线性 EXR | [关闭开销、分层合成和双后端回读](bistro-layers.md)。区分同帧采集、显示转换和导出。 |
+| Bistro 的轻量 EARS 和图像空间轮盘 | [已取消的实验](bistro-roulette-cancelled.md)。只保留短测记录，试验代码已撤回。 |
+| Riverbend 减面后帧率变化小，移动时卡顿 | [TLAS 更新、首交分布与切换开销](riverbend-traversal.md)。区分物体表和几何上传，比较整块、分块和重建。 |
+| Riverbend 相同 LOD 使用硬件簇后变慢 | [分离硬件簇构建与追踪耗时](riverbend-cluster-attribution.md)。对照固定查询、跨页刚体和逐段时间戳，附两端 Demo、同进程交替与移动数据。 |
+| Riverbend 的 RR 树冠回退与海量实例分页 | [分解重建前后误差并对照实际提交的几何](riverbend-recovery.md)。包含原始与连续精度、静态构建暂存、常规 BLAS 和硬件簇。 |
+| Riverbend 的新旧渲染器、帧率和画质误差 | [同场景的 DX12 与 Vulkan 复测](riverbend-renderer-ab.md)。对比旧 RR 版本和当前工作区，均关闭 MG 与提前提交，按树木版本和轮盘状态分组。 |
+| Riverbend 的 Blender 工程导入、MG 和 1 px 连续 LOD | [旧树与高精度树的独立 Demo 对照](riverbend-demo-import.md)。区分全精度 MG、实际减面、静止镜头复用及查询 ID 超限。 |
 | 独立 Demo 的 DX12 约 80 FPS，历史记录约 108 FPS | [编译器查找、提前提交与窗口计时](bistro-demo-launch.md)。同一程序分开测光照与窗口吞吐。 |
+| Bistro 立镜移动时倒影抖动、字迹拖影 | [镜面运动与倒影运动](bistro-mirror-motion.md)。主运动矢量、反射运动矢量和 RR 前颜色的独立对照。 |
 | Bistro 横移时窗户倒影糊掉，同时还要保住窗帘 | [平板玻璃的反射与透射运动](bistro-window-motion.md)。双向移动、停止、车窗对照和单次 RR 的局限。 |
 | 远窗慢移反射模糊、薄玻璃粗糙度与灯具亮边 | [粗糙薄片与低速视差](rough-glass.md)。远近展示柜、Bistro 远窗、原生双端短测和未通过项。 |
 | 横移已清楚，前后移动要停下来才看清倒影 | [远窗前进与后退](bistro-dolly.md)。比较亚像素视差、运动终点与停稳后的误差。 |
 | 远窗快速前进或后退时倒影细节丢失 | [高速视差下的反射采样](bistro-fast-window.md)。五个到达帧、两种运动方向、窗帘与倒影分区检查。 |
 | 保留建筑倒影，同时减少窗帘区域的明暗误差 | [薄片的环境反射和透射](bistro-curtain.md)。区分直达天空和有限命中，核对双端运动、折帘与栅格。 |
-| Bistro 立镜移动时倒影抖动、字迹拖影 | [镜面运动与倒影运动](bistro-mirror-motion.md)。主运动矢量、反射运动矢量和 RR 前颜色的独立对照。 |
+| Jade Studio 固定相机时，绿环反射金球上的两条亮线闪烁 | [RR 抖动周期、反射采样与独立回归](jade-glints.md)。分别记录相邻帧变化、长时间波动和细节误差。 |
+| Jade Studio 的单路径反射采样和光照特化 | [采样与着色器对照](jade-reflection.md)。这些反射实验已撤回，保留数据和质量测试。 |
+| 绿环上方微弱反光和下方双线的稳定性 | [首跳三维分层与光源对照](jade-scatter.md)。比较点光源与面光源，记录两段独立窗口。 |
+| Jade Studio 金球倒影仍闪烁，DX12 与 Vulkan 改善幅度不同 | [Z++ 三维时空交织与球形灯混合采样](jade-zpp.md)。区分亮度恢复与绝对亮度变化，检查 RR 输入、输出和 Cycles 误差。 |
+| 两次光泽反射串联时，怎样在第一跳提高第二跳看到灯的概率 | [曲率预测与联合重要性采样](jade-joint.md)。记录两条线的分离程度、弧线宽度、同机位 Cycles 误差和额外几何查询成本。 |
+| 为什么联合采样的额外耗时在 DX12 上更大，降低帧差时亮线会变宽吗 | [Nsight 指令采样与轻量曲率预测](jade-pulse.md)。对比预测查询、材质粗糙度、重建前后的反光宽度和双端交替短测。 |
 | Bistro 每 0.4 秒重复重建、网格灯熄灭 | [发光动画和历史连续性](bistro-emission-history.md)。两后端 11 次切换，保留 RR 和重映射选灯分别对照。 |
 | Bistro 官方 NRC、Vulkan 查询计数开销与训练误差 | [SDK 接入和双端短测](bistro-nrc.md)。分开记录材质解调、查询打包和训练开销。 |
 | Bistro 开 ORCA 后为何变慢 | [当帧种子、查询命中和剩余路径](bistro-orca-20261226.md)。区分 Demo 整帧、独立派发计时和路径计数。 |
