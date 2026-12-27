@@ -205,7 +205,7 @@ impl Dx12 {
         self.readback(&ticket)
     }
 
-    pub fn pending_count(&self) -> usize {
+    pub const fn pending_count(&self) -> usize {
         self.gpu.pending.len()
     }
 

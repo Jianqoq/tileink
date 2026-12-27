@@ -26,7 +26,7 @@ fn previous_topology_damage_survives_rebuilt_or_shared_base_order() {
         // retained, with the changed output represented by the topology delta's damage.
         let previous = ordered_overlay(&base, 1, bounds);
         let mut current = if shared {
-            base.clone()
+            base
         } else {
             frame(&[(2, 0, bounds), (3, 0, bounds)])
         };

@@ -120,16 +120,12 @@ impl Tables {
                 D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE as usize,
             ],
         )?;
-        let mut cached = cached
-            .map(|tables| tables.pages)
-            .unwrap_or_default()
-            .into_iter();
+        let mut cached = cached.map_or_default(|tables| tables.pages).into_iter();
         let mut pages = Vec::with_capacity(layout.len());
         for (end_pass, counts) in layout {
             let previous = cached.next();
-            let (resources, samplers) = previous
-                .map(|page| (page.resources, page.samplers))
-                .unwrap_or_default();
+            let (resources, samplers) =
+                previous.map_or_default(|page| (page.resources, page.samplers));
             pages.push(Page {
                 // SAFETY: The resource page uses the live device and the capacity reserved by the descriptor planner.
                 resources: unsafe {

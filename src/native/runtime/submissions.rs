@@ -105,7 +105,7 @@ impl<T> Pending<T> {
         }
         Ok(ticket.serial <= observed)
     }
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.frames.len()
     }
     #[cfg(any(feature = "vulkan", feature = "metal"))]
