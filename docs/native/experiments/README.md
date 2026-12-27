@@ -14,6 +14,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
+| Bistro 局部 Reference、滑动对比与误差热力图 | [纹理过滤、逐像素裁切与关闭开销](bistro-interactive-reference.md)。 |
 | Bistro 多样本路径、2 SPP 与 RTXPT | [独立可见性、光照队列与采样开销](bistro-multi-spp.md)。 |
 | Bistro 渲染分层、RR 诊断与线性 EXR | [关闭开销、分层合成和双后端回读](bistro-layers.md)。区分同帧采集、显示转换和导出。 |
 | 独立 Demo 的 DX12 约 80 FPS，历史记录约 108 FPS | [编译器查找、提前提交与窗口计时](bistro-demo-launch.md)。同一程序分开测光照与窗口吞吐。 |

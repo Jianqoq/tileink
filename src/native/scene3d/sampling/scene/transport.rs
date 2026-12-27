@@ -244,6 +244,7 @@ impl GpuTransport {
                 frame_seeds,
                 settings,
             },
+            None,
         )?;
         if self.core.split || self.core.rtxpt {
             self.guides = Some((std::rc::Rc::downgrade(&primary.stream), primary.serial));

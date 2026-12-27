@@ -16,11 +16,8 @@ Texture2D<float4> source:register(t1);
 [[vk::image_format("rgba8")]]
 #endif
 RWTexture2D<float4> display:register(u2);
-[numthreads(8,8,1)]
-void main(uint2 p:SV_DispatchThreadID){
-    uint w,h;source.GetDimensions(w,h);
-    if(p.x>=w || p.y>=h)return;
-    float3 c=clamp(source[p].rgb,0,65504);
+float3 display_color(float3 rgb){
+    float3 c=clamp(rgb,0,65504);
 #ifdef AUTO_EXPOSURE
     c*=gain[uint2(0,0)];
 #else
@@ -31,5 +28,36 @@ void main(uint2 p:SV_DispatchThreadID){
 #else
     c=saturate((c*(2.51*c+0.03))/(c*(2.43*c+0.59)+0.14));
 #endif
-    display[p]=float4(lerp(12.92*c,1.055*pow(c,1.0/2.4)-0.055,step(0.0031308,c)),1);
+    return lerp(12.92*c,1.055*pow(c,1.0/2.4)-0.055,step(0.0031308,c));
+}
+
+#ifdef REFERENCE_PREVIEW
+Texture2D<float4> referenceFilm:register(t3);
+cbuffer Comparison:register(b4){uint4 roi;uint mode;uint divider;float ceiling;uint unused;};
+// Display-referred RGB MAE, linear scale. Black, blue, cyan, yellow, red.
+float3 heat_color(float t){
+    float3 blue=float3(0.12,0.27,0.95), cyan=float3(0.01,0.87,0.88);
+    float3 yellow=float3(1,0.87,0.15), red=float3(1,0.14,0.06);
+    float s=saturate(t)*4;
+    return s<2 ? (s<1 ? blue*s : lerp(blue,cyan,s-1))
+               : (s<3 ? lerp(cyan,yellow,s-2) : lerp(yellow,red,s-3));
+}
+#endif
+
+[numthreads(8,8,1)]
+void main(uint2 p:SV_DispatchThreadID){
+    uint w,h;source.GetDimensions(w,h);
+    if(p.x>=w || p.y>=h)return;
+    float3 color=display_color(source[p].rgb);
+#ifdef REFERENCE_PREVIEW
+    uint2 q=p-roi.xy;
+    if(all(q<roi.zw) && (mode!=0u || q.x>=divider)){
+        float4 film=referenceFilm[q];
+        float3 refColor=display_color(film.rgb);
+        color=mode==2u ? heat_color(dot(abs(color-refColor),float3(1,1,1))/(3*ceiling)) : refColor;
+        // Invalid paths must remain conspicuous and cannot converge.
+        if(film.a<0)color=float3(1,0,1);
+    }
+#endif
+    display[p]=float4(color,1);
 }

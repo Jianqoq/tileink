@@ -31,6 +31,8 @@ mod nee_at;
 mod plugins;
 #[path = "sampling_query/pose_lod.rs"]
 mod pose_lod;
+#[path = "sampling_query/progressive.rs"]
+mod progressive;
 #[path = "sampling_query/transport.rs"]
 mod transport;
 #[path = "sampling_query/visibility.rs"]

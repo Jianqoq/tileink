@@ -125,6 +125,7 @@ pub use transport::{
 mod allocation;
 mod energy;
 mod guiding;
+pub(in crate::native::scene3d) use reference::ReferenceWindow;
 pub use reference::{GpuReferenceTracer, ReferenceSettings};
 mod queries;
 pub use cache::{QueryCache, QueryFlags};

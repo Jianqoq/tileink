@@ -56,15 +56,21 @@ impl Display {
     pub(super) fn new(ctx: &NativeContext, size: [u32; 2], settings: RayDisplay) -> Result<Self> {
         Ok(Self {
             settings,
-            pipeline: pipeline(size, settings)?,
+            pipeline: pipeline(size, settings, false)?,
             surfaces: Rc::new(RefCell::new(SurfacePool::new(ctx))),
         })
+    }
+    pub(super) fn parameters(&self, color: &NativeTexture, exposure: f32) -> Vec<u8> {
+        let [lo, hi] = self.settings.auto_exposure.unwrap_or_default();
+        let (w, h) = color.size();
+        let [mw, mh] = meter_size([w, h]);
+        bytemuck::bytes_of(&[exposure, lo, hi, 1.0 / (mw as f32 * mh as f32)]).to_vec()
     }
     pub(super) fn update(&mut self, size: [u32; 2], settings: RayDisplay) -> Result<()> {
         if self.settings.tone_map != settings.tone_map
             || self.settings.auto_exposure.is_some() != settings.auto_exposure.is_some()
         {
-            self.pipeline = pipeline(size, settings)?;
+            self.pipeline = pipeline(size, settings, false)?;
         }
         self.settings = settings;
         Ok(())
@@ -90,11 +96,8 @@ pub(super) fn submit(
         context: ctx.clone(),
         batch: ComputeBatch::with_surfaces(Rc::clone(&encode.surfaces)),
     };
-    let [lo, hi] = encode.settings.auto_exposure.unwrap_or_default();
-    let (w, h) = color.size();
-    let [mw, mh] = meter_size([w, h]);
     let args = [
-        b.buffer(bytemuck::bytes_of(&[exposure, lo, hi, 1.0 / (mw as f32 * mh as f32)]).to_vec())?,
+        b.buffer(encode.parameters(color, exposure))?,
         b.import_texture(color)?,
         b.overwrite_texture(target)?,
     ];
@@ -139,7 +142,11 @@ pub(super) fn pass(
     })
 }
 
-fn pipeline([w, h]: [u32; 2], settings: RayDisplay) -> Result<ShaderPipeline> {
+pub(super) fn pipeline(
+    [w, h]: [u32; 2],
+    settings: RayDisplay,
+    compare: bool,
+) -> Result<ShaderPipeline> {
     let mut resources: Vec<_> = [
         R::Buffer,
         R::Texture(F::Rgba32Float),
@@ -188,6 +195,21 @@ fn pipeline([w, h]: [u32; 2], settings: RayDisplay) -> Result<ShaderPipeline> {
         )?);
         output[0] = ("gain", B::Texture, 4);
         defines.push_str("#define AUTO_EXPOSURE 1\n");
+    }
+    if compare {
+        // External slots 3 and 4 follow the ordinary exposure / color / result
+        // inputs. Meter the live source only, independent of the divider.
+        defines.push_str("#define REFERENCE_PREVIEW 1\n");
+        output.push(("referenceFilm", B::Texture, resources.len()));
+        resources.push(ShaderResource::External {
+            index: 3,
+            kind: R::Texture(F::Rgba32Float),
+        });
+        output.push(("Comparison", B::Uniform(32), resources.len()));
+        resources.push(ShaderResource::External {
+            index: 4,
+            kind: R::Buffer,
+        });
     }
     if settings.tone_map == RayToneMap::Hable {
         defines.push_str("#define HABLE 1\n");

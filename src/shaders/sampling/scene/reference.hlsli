@@ -92,7 +92,7 @@ bool ti_begin_lighting(uint2 p,inout float3 radiance,inout float gain){
 
 float3 ti_camera_ray(float2 pixel,out float3 origin,out float far_t){
     uint reverse=TI_RAW(0).y;
-    float2 clip=(pixel/settings.region.xy-0.5f)*float2(2,-2);
+    float2 clip=(pixel/ti_camera_extent()-0.5f)*float2(2,-2);
     float4 a=ti_unproject(float4(clip,float(reverse),float(1u-reverse)));
     float4 b=ti_unproject(float4(clip,float(1u-reverse),float(reverse)));
     origin=a.xyz/a.w;
@@ -414,7 +414,11 @@ float3 ti_reference(
 #endif
         if(TI_RAW(4).x!=0u && film_index!=0u)u=ti_path_sample(p,config.w,0,film_index);
         float far_t;
-        float3 ray=ti_camera_ray(float2(p)+u,origin,far_t);
+        uint2 film_pixel=p;
+#if TI_REFERENCE_WINDOW
+        film_pixel+=TI_RAW(13).xy;
+#endif
+        float3 ray=ti_camera_ray(float2(film_pixel)+u,origin,far_t);
         view=-normalize(ray);
 #if TI_RTXPT && !TI_REUSE_GUIDES
         if(index==0u){

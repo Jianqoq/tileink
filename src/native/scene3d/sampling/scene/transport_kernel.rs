@@ -73,6 +73,7 @@ pub(super) enum GuideDraw {
     reason = "Independent HLSL compilation switches."
 )]
 pub(super) struct Features {
+    pub reference_window: bool,
     pub surface_hits: bool,
     pub inline_path: bool,
     pub frame_cache: Option<super::radiance::SeedGrid>,
@@ -552,6 +553,7 @@ pub(super) fn kernel(
         features
     };
     let Features {
+        reference_window,
         surface_hits,
         inline_path,
         frame_cache,
@@ -877,6 +879,9 @@ pub(super) fn kernel(
     if linear_repeat {
         specialization.push_str("#define TI_LINEAR_REPEAT 1\n");
     }
+    if reference_window {
+        specialization.push_str("#define TI_REFERENCE_WINDOW 1\n");
+    }
     if standalone {
         specialization.push_str("#define TI_STANDALONE 1\n");
     }
@@ -1096,6 +1101,7 @@ mod tests {
 
     fn full_features() -> Features {
         Features {
+            reference_window: false,
             surface_hits: false,
             inline_path: false,
             frame_cache: None,

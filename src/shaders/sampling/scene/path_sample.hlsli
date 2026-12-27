@@ -1,4 +1,7 @@
 float2 ti_path_sample_at(uint2 p,uint domain,uint bounce,uint index,uint frame){
+#if TI_REFERENCE_WINDOW
+    p+=TI_RAW(13).xy;
+#endif
     uint4 opt=settings.options;
 #if TI_PROGRESSIVE
     // The frame is a separate key, independent of the requested budget.

@@ -11,11 +11,21 @@ float3 ti_on_plane(float3 delta,float3 ray,float3 n){
     float c=dot(ray,n);
     return abs(c)>1e-6f?delta-ray*(dot(n,delta)/c):0;
 }
+// A window narrows only the dispatch. The projection and the world-space
+// footprint of one pixel still belong to the full camera sensor.
+uint2 ti_camera_extent(){
+#if TI_REFERENCE_WINDOW
+    return TI_RAW(13).zw;
+#else
+    return settings.region.xy;
+#endif
+}
 TiFootprint ti_camera_frame(float3 pos,float3 view,float3 normal){
     TiFootprint f=(TiFootprint)0;
     float scale=dot(asfloat(TI_RAW(11)),float4(pos,1));
-    float4 x=ti_unproject(float4(2.0f/settings.region.x,0,0,0))*scale;
-    float4 y=ti_unproject(float4(0,-2.0f/settings.region.y,0,0))*scale;
+    uint2 film=ti_camera_extent();
+    float4 x=ti_unproject(float4(2.0f/film.x,0,0,0))*scale;
+    float4 y=ti_unproject(float4(0,-2.0f/film.y,0,0))*scale;
     float3 dx=x.xyz-pos*x.w,dy=y.xyz-pos*y.w;
     f.dx=ti_on_plane(dx,view,normal);
     f.dy=ti_on_plane(dy,view,normal);

@@ -166,6 +166,14 @@ PBR 的自发光贴图在所有模式下都进入直接光采样。三角形内�
 
 低于 100% 时需启用 RR，选择 1 SPP、分层采样、联合 MIS 和 Path。关闭辐射缓存、路径引导和焦散分支。第三方插件需要通过 `supports_sparse_lighting` 声明支持。Blender 中用 **Lighting pixels**，场景播放器中按 **F12**，在 **Rendering → Lighting pixels** 中设置。ORCA 的种子占比单独控制用于间接光共享的样本数。
 
+## 交互式 Reference
+
+在 Demo 打开 **F12 → Rendering → Reference → Progressive**。移动时显示实时画面，停稳后锁定同一机位和动画时刻，独立累积 Tileink 的场景线性路径样本。参考沿用当前场景和反弹上限，跳过实时降噪和辐射缓存。用 **Select region** 拖框可只采样局部，投影、纹理过滤和采样地址仍使用原画幅。点击 **Full frame** 恢复全图。
+
+**Wipe** 左边显示冻结的实时图，右边显示参考图。直接拖动画面或调整 **Divider**。切换 **Error heatmap** 查看同一曝光与色调映射下的 sRGB 通道平均绝对差。黑色表示一致，红色表示达到 **Error scale** 上限，洋红表示无效。低样本参考仍含噪声。
+
+**Target SPP** 默认 4096，旁边的下载图标导出选区线性 EXR。增加样本目标可以续算。**Noise limit** 可按区域亮度的估计标准误提前停止。隐藏面板继续渲染，关闭 **Progressive** 释放参考缓冲。Rust 调用方用 `Renderer3D::begin_ray_reference` 创建会话，调用 `advance` 累积，调用 `present` 比较。提交下一帧后重新创建会话。
+
 ## 渲染分层和线性 EXR
 
 Demo 中按 F12 打开 **Rendering → Diagnostics**。用 **Render layer** 查看最终图、原始路径结果、直接光、间接光、自发光与天空、漫反射、镜面反射或透射。用 **RR inspection** 查看实际的 RR 输入和输出、漫反射率、镜面反射率、法线、粗糙度、深度和两种运动矢量。点击当前下拉框右侧的下载图标，导出显示变换之前的单视图 RGBA32F EXR。深度保留反向设备 Z，运动保留归一化 UV 位移。

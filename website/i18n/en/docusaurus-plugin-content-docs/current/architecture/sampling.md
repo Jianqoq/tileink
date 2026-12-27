@@ -166,6 +166,14 @@ Selected pixels rotate over time. Their lighting receives inverse probability we
 
 Below 100%, use RR with Path, one stratified sample and joint MIS. Disable radiance caching, path guiding and caustic branches. External plugins opt in through `supports_sparse_lighting`. Use **Lighting pixels** in Blender or open **F12 → Rendering → Lighting pixels** in the scene player. ORCA has a separate seed percentage that controls how many paths populate the indirect lighting cache.
 
+## Interactive reference rendering
+
+Enable **F12 → Rendering → Reference → Progressive** in the Demo. Moving the camera shows live frames. Once still, Tileink holds the pose and animation time and accumulates independent scene-linear paths with the current bounce limit. The reference bypasses live denoising and radiance caches. **Select region** restricts sampling to the dragged rectangle while preserving full-frame projection, texture filtering and sample addresses. Choose **Full frame** to clear the region.
+
+In **Wipe**, the frozen live frame is on the left and the reference is on the right. Drag in the viewport or adjust **Divider**. **Error heatmap** shows the mean absolute sRGB channel difference per pixel under shared exposure and tone mapping. Black indicates agreement, red marks the selected **Error scale** or higher, and magenta flags invalid paths. Noise in an unfinished reference affects this difference.
+
+**Target SPP** defaults to 4096. Increase it to continue sampling and use the adjacent download icon to export the linear region as EXR. **Noise limit** allows early stopping based on estimated relative standard error in luminance. Hiding the panel keeps sampling. Turn off **Progressive** to release the film. Rust applications use `Renderer3D::begin_ray_reference`, then `advance` to accumulate and `present` to compare. Recreate the session after a new live frame.
+
 ## Render layers and linear EXR
 
 In the Demo press F12 and open **Rendering → Diagnostics**. **Render layer** selects Beauty, Raw, Direct, Indirect, Emission + sky, Diffuse, Reflection or Transmission. **RR inspection** selects the actual RR input and output, diffuse and specular albedo, normal, roughness, depth, motion or reflection motion. Click the download icon beside the active dropdown to export that view as a single RGBA32F EXR before display processing. Depth keeps reverse device Z. Motion keeps normalized UV displacement.

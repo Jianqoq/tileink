@@ -3,6 +3,8 @@
 mod frame_cache;
 mod nee_at;
 mod nrc;
+mod window;
+pub(in crate::native::scene3d) use window::ReferenceWindow;
 
 use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::{GpuLights, GpuVisibility, Layout, QueryView, Result, SamplingDevice, invalid};
@@ -188,6 +190,10 @@ impl GpuReferenceTracer {
     /// Allocation of the scene-linear accumulation image failed.
     pub fn new(primary: &GpuVisibility) -> Result<Self> {
         let (device, size) = primary.extent();
+        Self::with_extent(device, size)
+    }
+
+    fn with_extent(device: &SamplingDevice, size: [u32; 2]) -> Result<Self> {
         Ok(Self {
             sampling: super::PathSampling::Independent,
             adaptive_target_error: super::GpuTransport::DEFAULT_ADAPTIVE_TARGET_ERROR,
@@ -301,6 +307,7 @@ impl GpuReferenceTracer {
                 },
                 frame_seeds: None,
             },
+            None,
         )
     }
     pub(super) fn integrate(
@@ -309,6 +316,7 @@ impl GpuReferenceTracer {
         primary: &GpuVisibility,
         lights: &GpuLights,
         input: super::transport::Inputs,
+        window: Option<(&GpuVisibility, [u32; 2])>,
     ) -> Result<NativeSubmission> {
         if let Some(chunks) = &mut self.chunks {
             chunks.clear();
@@ -345,10 +353,11 @@ impl GpuReferenceTracer {
         } else {
             options.samples
         };
-        let (device, size) = primary.extent();
+        let (device, film_size) = primary.extent();
+        let size = self.size;
         let context = &self.device.context;
         if !primary.matches_scene(scene)
-            || self.size != size
+            || (window.is_none() && size != film_size)
             || !device.context.shares_device(context)
             || !lights.base.device.context.shares_device(context)
             || options.max_bounces > 32
@@ -358,7 +367,9 @@ impl GpuReferenceTracer {
         }
         let sampler = Sampler::new(options.seed, ROUTES, options.samples)
             .map_err(|e| invalid(&e.to_string()))?;
-        let palette = primary.palette()?;
+        // A progressive film owns an unjittered camera, but borrows the exact
+        // resident material table (including texture pages) of the live frame.
+        let palette = window.map_or(primary, |(live, _)| live).palette()?;
         let mut layout = scene.descriptors();
         layout.pages = palette.pages_count();
 
@@ -519,6 +530,7 @@ impl GpuReferenceTracer {
             }
         }
         let mut features = Features {
+            reference_window: window.is_some(),
             layers: self.layers_requested,
             nrc: use_nrc,
             surface_hits: primary.layout == super::PrimaryLayout::Surface,
@@ -792,13 +804,18 @@ impl GpuReferenceTracer {
             .ok_or_else(|| invalid("missing reference shader"))?
             .2;
         let [reverse, mask] = primary.camera_flags()?;
-        let frame = if input.settings.mode == super::TransportMode::Reference {
+        let frame = if window.is_none() && input.settings.mode == super::TransportMode::Reference {
             0
         } else {
             input.settings.frame
         };
         let mut raw = vec![[0u32; 4]; 23];
         raw[4][0] = u32::from(self.subpixel);
+        if let Some((_, [x, y])) = window {
+            // Camera-only reference has no reprojection. Reuse the first
+            // previous-projection row for global pixel addresses.
+            raw[13] = [x, y, film_size[0], film_size[1]];
+        }
         if features.rtxpt {
             // Use the same reversed projection for the guide and for NGX.
             let vp = primary
@@ -1096,7 +1113,7 @@ impl GpuReferenceTracer {
                 // RTXPT gets motion from the actual guide hit and prior pose.
                 // Split signals, guiding and allocation still sample primary_hits.
                 // Keep an initialized binding for variants that do not read it.
-                if input.settings.mode != super::TransportMode::Path
+                if (window.is_none() && input.settings.mode != super::TransportMode::Path)
                     || self.split
                     || self.guiding
                     || adaptive

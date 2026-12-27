@@ -91,6 +91,8 @@ Scene weather controls time of day, clouds, wind and fog. The optional asynchron
 
 ## Explore a Blender scene in a Rust window
 
+Enable **Progressive** under **F12 → Rendering → Reference** in the Demo. Hold the camera still, drag a rectangle with **Select region**, then slide the **Wipe** divider or switch to **Error heatmap**. See [interactive reference rendering](../architecture/sampling.md#interactive-reference-rendering).
+
 On Windows, export the current frame into an empty folder. Keep the meshes and textures beside `scene.json`. The standalone player runs without Blender.
 
 ```powershell

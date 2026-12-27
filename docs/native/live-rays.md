@@ -20,6 +20,18 @@
 
 Demo 在 F12 的 Rendering → Diagnostics 中选择视图。点击当前下拉框旁的下载图标，在工作目录的 `captures/` 写入单视图 EXR。隐藏面板会保留所选视图。详见 [Bistro 双后端验证](experiments/bistro-layers.md)。
 
+## 交互式参考渲染
+
+Demo 默认关闭此功能。打开 **F12 → Rendering → Reference → Progressive** 后，移动时仍显示实时画面。停稳后锁定动画时刻，至少等待 16 帧和 200 ms，让重建稳定，再保持这张 Beauty。右侧参考使用 Tileink 的独立路径追踪，沿用当前几何、材质、灯光和反弹上限，逐像素累积场景线性 RGB，不经过 RR、辐射缓存或实时轮盘。首用时驱动可能需要编译着色器。
+
+- **Select region** 后在画面拖框，可反向拖动，Esc 取消。只给框内像素发射参考路径。**Full frame** 恢复全图。选区保留原投影、全图采样地址和纹理导数。
+- **Wipe** 中左侧是冻结的实时图，右侧是参考图。拖画面或调 **Divider** 可移动分界。**Live frame**、**Reference** 和 **Error heatmap** 共享同一次累积。
+- 热力图使用同一曝光和色调映射后的 sRGB，逐像素计算三个通道绝对差的均值。黑色代表相同，红色代表达到或超过 **Error scale**，洋红色代表无效路径。参考噪声也会影响颜色。
+- **Target SPP** 默认 4096。提高目标会续算，降低目标保留已有样本，**Restart** 从零开始。可暂停和继续。**Noise limit** 默认关闭，开启后从 32 SPP 起每 16 个样本估计区域线性亮度的相对标准误。它可以提前停止，无法判断系统性偏差。
+- 目标旁的下载图标保存框内线性 RGBA32F EXR。**Save PNG** 保存比较画面，不含面板和拖动手柄。隐藏面板继续累积，关闭 **Progressive** 释放参考缓冲并恢复实时计时。
+
+Rust 调用方在实时帧提交后调用 `Renderer3D::begin_ray_reference(view, origin, size)`。传入同一未抖动视图，像素坐标从左上角开始，选区为非空半开矩形。每次 `advance(&renderer)` 每像素追踪一条完整路径。用 `present(&renderer, ReferencePreview::Split(0.5))` 或 `ReferencePreview::Error(0.1)` 显示。用 `read_linear()` 取回场景线性均值，`relative_error()` 至少需要两个样本。新的实时帧会使旧会话失效，须重新创建。普通实时路径不创建参考会话，也不记录比较或误差归约。见 [Bistro 双后端验证](experiments/bistro-interactive-reference.md)。
+
 ## 接入
 
 在支持硬件射线查询的 DX12 或 Vulkan 设备上，把场景、同设备的 RGBA8 输出、视口尺寸、相机、`pbr::RaySettings` 和解析光源传给 `pbr::Scene::render_rays`。每个视口持有一个 `Renderer3D`。返回的 `SceneFrame` 记录 GPU 提交。提交完成后，可以通过 `Renderer3D::ray_output()` 读取显示映射之前的线性 HDR。零尺寸、失败和切换渲染路径会使旧输出失效。

@@ -101,6 +101,8 @@ cargo run --locked --release --manifest-path ../tileink_runtime/games/breakwater
 
 ## 用 Rust 窗口漫游 Blender 场景
 
+在 Demo 的 **F12 → Rendering → Reference** 启用 **Progressive** 后，停下相机即可逐步生成参考图。点击 **Select region** 拖框，拖动 **Wipe** 分界或切换 **Error heatmap** 检查差异。详见[交互式参考渲染](../architecture/sampling.md#交互式-reference)。
+
 Windows 上可先把当前帧导出到空目录，之后独立运行 [tileink_demo](https://github.com/Jianqoq/tileink_demo)。保留 `scene.json` 同目录中的网格和贴图。运行时无需启动 Blender。
 
 ```powershell
