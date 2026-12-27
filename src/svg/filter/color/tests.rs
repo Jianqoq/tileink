@@ -99,3 +99,15 @@ fn component_transfer_quantizes_channels_independently() {
         assert_eq!(table[768 + i], i as u32);
     }
 }
+
+#[test]
+fn saturation_keeps_css_amplification_and_rejects_negative_amounts() {
+    for (amount, expected) in [(-0.5, 0.0), (0.5, 0.5), (2.0, 2.0)] {
+        let Some(Filter::Saturate(actual)) =
+            color_matrix_to_filter(&ft::ColorMatrix::Saturate(amount))
+        else {
+            panic!("expected saturation");
+        };
+        assert_eq!(actual, expected);
+    }
+}

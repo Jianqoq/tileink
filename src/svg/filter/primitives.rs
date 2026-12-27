@@ -34,7 +34,7 @@ pub(super) const fn composite_operator(operator: ft::CompositeOperator) -> Compo
     }
 }
 
-fn transparent() -> Filter {
+const fn transparent() -> Filter {
     Filter::Flood {
         brush: crate::Brush::Solid(peniko::Color::TRANSPARENT),
     }

@@ -98,3 +98,23 @@ fn zero_length_subpaths_respect_line_caps() -> Result<(), Box<dyn std::error::Er
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a native GPU; run explicitly with --ignored"]
+fn closed_zero_gap_dashes_join_only_across_the_seam() -> Result<(), Box<dyn std::error::Error>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/svg/tests/painting/stroke-dasharray/n-0.svg");
+    let (scene, width, height) = common::load_svg_scene(path, 300)?;
+    let context = NativeContext::new(backend(), &NativeContextOptions::default())?;
+    let mut renderer = NativeRenderer::with_context(&context, width, height)?;
+    let image = renderer.render_to_image(&scene)?.readback()?;
+    let pixel = |x: u32, y: u32| image.pixels[(y * width + x) as usize].to_le_bytes();
+    // A closed contour joins the final and first painted runs at its seam.
+    // The other corners are separate butt-capped dashes, even with a zero gap.
+    assert_eq!(pixel(49, 49), [0, 128, 0, 255]);
+    for (x, y) in [(249, 49), (49, 249), (249, 249)] {
+        assert_eq!(pixel(x, y), [0; 4], "outside corner at {x}, {y}");
+    }
+    assert_eq!(pixel(120, 60), [0, 128, 0, 255]);
+    Ok(())
+}

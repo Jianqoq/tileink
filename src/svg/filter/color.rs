@@ -9,7 +9,9 @@ use usvg::filtra_types as ft;
 
 pub(super) fn color_matrix_to_filter(matrix: &ft::ColorMatrix) -> Option<Filter> {
     match matrix {
-        ft::ColorMatrix::Saturate(amount) => Some(Filter::Saturate(amount.clamp(0.0, 1.0))),
+        // usvg also lowers CSS saturate() to this node. Amounts over 100%
+        // increase saturation and must reach the color matrix unchanged.
+        ft::ColorMatrix::Saturate(amount) => Some(Filter::Saturate(amount.max(0.0))),
         ft::ColorMatrix::HueRotate(angle) => Some(Filter::HueRotate(*angle)),
         ft::ColorMatrix::Matrix(values) => {
             if matrix_is_identity(values) {

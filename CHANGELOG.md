@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Preserve the closing join of SVG strokes with zero-length gaps and butt
+  caps. CSS saturation values above 100% retain their full strength.
+
 - Updated the Rust toolchain, renderer dependencies and documentation site.
   SVG trees now use usvg 0.51 with explicit resolvers. Filter inputs retain
   their document indices and implicit primitive regions inherit input bounds.

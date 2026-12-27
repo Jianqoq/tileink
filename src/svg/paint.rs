@@ -95,15 +95,15 @@ impl SvgBuilder {
             path_transform,
         )?;
         let needs_svg_stroker = stroke.linejoin() == usvg::LineJoin::MiterClip
-            || (stroke.linecap() != usvg::LineCap::Butt
-                && (stroke
-                    .dasharray()
-                    .is_some_and(|dashes| dashes.contains(&0.0))
-                    || has_zero_length_subpath(path.data())));
+            || stroke
+                .dasharray()
+                .is_some_and(|dashes| dashes.contains(&0.0))
+            || (stroke.linecap() != usvg::LineCap::Butt && has_zero_length_subpath(path.data()));
         if needs_svg_stroker {
-            // Kurbo omits zero-length dashes, even though SVG round and square caps must paint
-            // them and fully degenerate subpaths. It also lacks miter-clip joins. Dash before
-            // expanding the SVG stroke outline: tiny-skia's Path::stroke itself ignores dashes.
+            // Zero gaps matter even with butt caps. Kurbo advances the dash phase
+            // before closing the path and can split the join at the seam. Use SVG
+            // stroke expansion for zero entries, cap-only paths and miter clips.
+            // tiny-skia's Path::stroke ignores dashes, so apply them first.
             let style = stroke.to_tiny_skia();
             let scale = resolution_scale(transform);
             let dashed = style
