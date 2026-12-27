@@ -55,7 +55,7 @@ float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool at
 }
 // Reuse the decoded thin-sheet flag for light selection and the
 // matching escape weight. A separate shadow queue has no material here.
-#if (defined(__spirv__) || TI_LOCAL_SUN_SPLIT) && TI_SINGLE_SUN && TI_NO_GLASS
+#if TI_ATLAS_DIELECTRIC || ((defined(__spirv__) || TI_LOCAL_SUN_SPLIT) && TI_SINGLE_SUN && TI_NO_GLASS)
 #define TI_DECODED_AXIS 1
 #endif
 // The same proposal axis must be reconstructible in the shadow queue
@@ -180,8 +180,8 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     if(settings.region.z==0u)return (TiConnection)0;
     // All candidates at this vertex use the same receiver and hemisphere.
 #if TI_DECODED_AXIS
-    // Only the base color can be textured. The decoded thin-sheet
-    // flag is exactly the transmission test in ti_proposal_axis.
+    // Neither transmission nor metalness varies with the texel. The
+    // decoded flags match the material-row test in ti_proposal_axis.
     float3 axis=(TI_RAW(17).x!=0u && transmit)?0:h.normal;
 #else
     float3 axis=ti_proposal_axis(h,volume);

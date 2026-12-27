@@ -101,11 +101,11 @@ void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
                 // Ignore stale votes at changed slots and prioritize discovery.
                 q*=1.25f;
             }else if(votes!=0u){
-                q=lerp(q,float(history.Load(ti_at_bins()+4u*(i+1u)))/float(votes),0.75f);
+                q=lerp(q,float(history.Load(ti_at_vote_addr(i+1u)))/float(votes),0.75f);
             }
         }
         stat=float4(area,flux.x,q,0);
-        records.Store(ti_at_bins()+4u*(i+1u),0);
+        if(!ti_at_spread_votes())records.Store(ti_at_vote_addr(i+1u),0);
     }
     float4 kept=stat;
     float3 center=(lo.xyz+hi.xyz)*0.5f;

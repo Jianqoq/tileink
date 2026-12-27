@@ -203,7 +203,12 @@ float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g){
     if(dot(dir,g)>0){
         if(d.z>0){
             float3 h=normalize(v+d);
+#if TI_ATLAS_DIELECTRIC
+            float glass=0;
+            [branch]if(l.glass>0 && l.eta!=1)glass=l.glass*ti_interface_f(l,l.thin!=0u?v.z:dot(v,h));
+#else
             float glass=l.eta==1?0:l.glass*ti_interface_f(l,l.thin!=0u?v.z:dot(v,h));
+#endif
             result=l.diffuse*d.z*0.31830988618f+(l.base+glass)*ti_vndf_pdf(v,h,l.alpha);
             if(l.sheen>0){
                 // Charlie projected NDF, then the half-vector Jacobian.

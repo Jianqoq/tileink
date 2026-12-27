@@ -1,9 +1,10 @@
 // Local and the single-volume integrator can release material data
 // before traversal without extending a full nested-medium stack's lifetime.
 #define TI_DEFER_VISIBILITY (TI_GUIDE_SUFFIX || TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED))
-// In the first DXIL lighting pass the two directions use the same
-// surface. Keep one copy of the response code in the instruction cache.
-#if TI_REUSE_GUIDES && TI_SIMPLE_LOBES && !TI_LOCAL_RESUME && !defined(__spirv__)
+// Evaluate both directions of the same surface with one response loop.
+// On SPIR-V this helps the fixed-level dielectric path in the first
+// dispatch. The continuation retains its existing evaluation order.
+#if TI_REUSE_GUIDES && TI_SIMPLE_LOBES && !TI_LOCAL_RESUME && (!defined(__spirv__) || TI_ATLAS_DIELECTRIC)
 #define TI_PAIRED_RESPONSE 1
 #endif
 #ifndef TI_INLINE_PATH
@@ -271,9 +272,11 @@ uint ti_hit_slot(){
 }
 TiMedia ti_read_stack(uint address,uint count){
     TiMedia m=ti_media(asfloat(TI_RAW(1).x));
+#if !TI_OPEN_HIT
     m.depth=count;
     [loop]for(uint j=0;j<count;j++)
         m.ids[j]=path_state.Load(address+j*4u);
+#endif
     return m;
 }
 [shader("closesthit")]
@@ -321,6 +324,7 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
     TiFootprint frame=(TiFootprint)0;
     cone=asfloat(path.words[4].xy);
     cone.x+=hit.t*cone.y;
+#if !TI_OPEN_HIT
     if(atom){
         frame.dx=asfloat(path_state.Load3(addr+32u));
         frame.dy=asfloat(path_state.Load3(addr+44u));
@@ -331,6 +335,7 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
         frame.dy=ti_on_plane(frame.dy+hit.t*frame.vy,-view,hit.normal);
 #endif
     }
+#endif
     signals.rr_branch=path.words[4].z;
     signals.rr_t=asfloat(path.words[4].w);
     ti_at_list=path.words[2].w&~3u;
@@ -478,9 +483,13 @@ float3 ti_reference(
         cone=ti_camera_cone(hit.position);
 #endif
 #if TI_REUSE_GUIDES
+#if !TI_OPEN_ONLY
         if(data.x>0)ti_load_media(asuint(data),media);
-#elif !TI_SURFACE_ONLY && !TI_OPEN_ONLY
+#endif
+#else
+#if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
         if(TI_RAW(4).z!=0u && !ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
+#endif
 #if TI_PREPARE_GUIDES
         ti_store_primary(p,hit,media);
 #if TI_MULTI_GUIDES
@@ -1129,7 +1138,7 @@ float3 ti_reference(
         }
 #endif
 #if TI_HIT_DRIVEN
-        ti_pack_ray(path,addr,bounce,media,x,frame,view,l,dn,face,departure,cone,eta,beta,radiance,origin,signals);
+        ti_pack_ray(path,addr,bounce,media,x,frame,view,l,dn,face,departure,cone,eta,beta,radiance,origin,signals,hit);
         return;
     }while(false);
     path.words[1]=uint4(asuint(radiance),ti_end|(valid?0u:ti_invalid));
@@ -1144,7 +1153,7 @@ float3 ti_reference(
             uint addr=ti_side_address(slot);
             path_state.Store(slot,p.x+p.y*settings.region.x);
             TiRayState path;
-            ti_pack_ray(path,addr,bounce,media,x,frame,view,l,dn,face,departure,cone,eta,beta,radiance,origin,signals);
+            ti_pack_ray(path,addr,bounce,media,x,frame,view,l,dn,face,departure,cone,eta,beta,radiance,origin,signals,hit);
             [unroll]for(uint i=0;i<5u;i++)path_state.Store4(ti_payload_address(slot,i),path.words[i]);
             pending=true;
             return 0;

@@ -13,6 +13,9 @@ float ti_power(float a,float b){
 #endif
 }
 uint2 ti_sky_pixel(float3 d,uint w,uint h){
+#if TI_FLAT_SKY
+    return uint2(0,0);
+#else
     // Evaluate radiance and MIS in the very same frame used for the draw.
 #if TI_ORDERED_MATH
     float3 axis=-settings.sky_rotation.xyz;
@@ -27,8 +30,12 @@ uint2 ti_sky_pixel(float3 d,uint w,uint h){
     float longitude=any(d.xz!=0)?atan2(d.z,d.x):0;
     uint x=min(w-1u,uint(frac(longitude/(2*pi))*float(w)));
     return uint2(x,y);
+#endif
 }
 float ti_sky_density(float3 d){
+#if TI_FLAT_SKY
+    return 0.25f/3.141592654f;
+#else
     uint w=settings.sky_extent.x,h=settings.sky_extent.y;
     const float pi=3.141592654f;
     uint2 ij=ti_sky_pixel(d,w,h);
@@ -42,6 +49,7 @@ float ti_sky_density(float3 d){
     return total>0?mad(0.015625f,0.25f/pi-imp,imp):0.25f/pi;
 #else
     return total>0?lerp(imp,0.25f/pi,0.015625f):0.25f/pi;
+#endif
 #endif
 }
 // Intersect the selected panel, mesh triangle or sky with a BSDF draw.

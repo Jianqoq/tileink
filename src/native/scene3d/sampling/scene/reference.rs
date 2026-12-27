@@ -546,6 +546,12 @@ impl GpuReferenceTracer {
             frame_cache: input.frame_seeds.map(|s| s.grid(size)),
             nee_feedback: self.nee_feedback && set.active > 1,
             sky_patches: set.sky_patches,
+            flat_sky: local_path
+                && lights
+                    .extra
+                    .environment
+                    .as_ref()
+                    .is_some_and(|s| s.extent == [1, 1, 0, 0]),
             // Fixed-level paths can omit the cone from their continuation.
             // Fixed-level paths use the incoming segment for light reuse.
             nee_segment_footprint: (palette.standard && layout.pages == 0)
@@ -624,6 +630,10 @@ impl GpuReferenceTracer {
             standard: (specialize && palette.standard) || (linear_maps && palette.standard_linear),
             base_map_only: layout.pages > 0 && palette.base_map_only,
             linear_maps,
+            point_maps: local_path && palette.point_maps,
+            point_color: local_path && palette.point_color,
+            point_dielectric: false,
+            directional_analytics: false,
             core_maps: local_path && palette.core_maps,
             core_repeat: local_path && palette.core_repeat,
             simple_lobes: local_path && palette.core_maps && palette.simple_lobes,
@@ -698,9 +708,21 @@ impl GpuReferenceTracer {
                     || !matches!(light.kind, super::LightKind::Rectangle { .. })
             });
         }
-        // Scalar dielectric energy benefits DXIL and the fused SPIR-V
-        // entry. Keep full RGB for tinted palettes and queued Vulkan paths.
+        // Fixed-level atlas paths may still contain glass and textured
+        // emitters. Keep their sampling, but exclude unsupported lobes
+        // only when the entire active palette proves them absent.
         let dx12 = context.backend() == crate::NativeBackend::Dx12;
+        if !dx12
+            && features.point_color
+            && features.standard
+            && features.prepare_guides
+            && features.local_single
+            && features.open_only
+            && features.simple_lobes
+        {
+            features.point_dielectric = palette.point_dielectric;
+            features.directional_analytics = lights.directional_analytics();
+        }
         features.white_specular = palette.white_specular
             && ((local_cutout && (dx12 || features.fused))
                 || (dx12 && features.prepare_guides && features.simple_lobes));

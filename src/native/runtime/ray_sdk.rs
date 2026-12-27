@@ -34,6 +34,9 @@ struct Api {
 }
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+static NGX: std::sync::OnceLock<Option<Api>> = std::sync::OnceLock::new();
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 fn load() -> Option<Api> {
     let (name, key) = ("tileink_rr", "TILEINK_DLSS_RR");
     let path = match std::env::var_os(key) {
@@ -43,13 +46,19 @@ fn load() -> Option<Api> {
             .parent()?
             .join(libloading::library_filename(name)),
     };
+    load_at(&path)
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn load_at(path: &std::path::Path) -> Option<Api> {
+    let name = "tileink_rr";
     if !path.is_absolute() || !path.is_file() {
         return None;
     }
     // SAFETY: trusted application-specified bridge. The ABI is pinned by
     // build/rr/abi.h. No library or runtime is loaded from the working directory.
     unsafe {
-        let lib = libloading::Library::new(&path)
+        let lib = libloading::Library::new(path)
             .map_err(|e| eprintln!("{}: {e}", path.display()))
             .ok()?;
         let version = lib
@@ -72,8 +81,6 @@ fn load() -> Option<Api> {
 fn api() -> Option<&'static Api> {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     {
-        use std::sync::OnceLock;
-        static NGX: OnceLock<Option<Api>> = OnceLock::new();
         NGX.get_or_init(load).as_ref()
     }
     #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
@@ -95,6 +102,25 @@ impl Drop for Runtime {
 }
 
 impl crate::NativeContext {
+    /// Load the optional ray reconstruction bridge before the first capability
+    /// probe. Useful for a plugin whose host executable lives elsewhere.
+    /// This never changes the host environment or library search path.
+    /// Returns false for a missing, incompatible or already initialized bridge.
+    /// A successful load still requires a per-device capability check.
+    ///
+    /// # Safety
+    /// The absolute path and its dependent libraries must be trusted by the
+    /// application and implement the Tileink bridge ABI in `build/rr/abi.h`.
+    /// Never take this path from scene files, assets or remote peers.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[must_use]
+    pub unsafe fn preload_ray_reconstruction(path: &std::path::Path) -> bool {
+        if NGX.get().is_some() {
+            return false;
+        }
+        load_at(path).is_some_and(|api| NGX.set(Some(api)).is_ok())
+    }
+
     /// True only if NGX reports `SuperSamplingDenoising` on this logical device.
     #[must_use]
     pub fn supports_dlss_ray_reconstruction(&self) -> bool {

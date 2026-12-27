@@ -1,7 +1,7 @@
 //! Enable the same optional features on compute and presentation devices.
 //! Physical support alone never proves a host enabled an extension.
 use super::{Result, vk};
-use crate::native_interop::vulkan::PresentationOptions;
+use crate::native_interop::vulkan::{ContextDescriptor, HostRayFeatures, PresentationOptions};
 
 #[test]
 fn window_queue_request_preserves_distinct_queues_and_never_exceeds_the_family() {
@@ -60,6 +60,255 @@ pub(in crate::native) struct Enabled {
     pub nrc: bool,
     pub multi_draw: bool,
     pub fsr: bool,
+}
+
+fn host_ray_contract(
+    features: HostRayFeatures<'_>,
+    device_api: u32,
+    tables: bool,
+) -> Result<Enabled> {
+    let api = device_api.min(features.instance_api_version);
+    if api < vk::API_VERSION_1_2
+        || !tables
+        || !features.shader_storage_buffer_array_non_uniform_indexing
+        || !features.buffer_device_address
+        || !features.acceleration_structure
+        || !features.ray_query
+    {
+        return Err("host did not enable the Vulkan 1.2 ray query feature set".into());
+    }
+    for name in super::ray::EXTENSIONS {
+        if !features.extensions.contains(&name) {
+            return Err(format!("missing host ray extension {name:?}").into());
+        }
+    }
+    let ngx = cfg!(windows)
+        && api >= vk::API_VERSION_1_3
+        && features.synchronization2
+        && features.descriptor_binding_partially_bound
+        && [
+            c"VK_NVX_binary_import",
+            c"VK_NVX_image_view_handle",
+            ash::khr::push_descriptor::NAME,
+        ]
+        .iter()
+        .all(|name| features.extensions.contains(name));
+    let has = |name| features.extensions.contains(&name);
+    let ray_generation = features.ray_tracing_pipeline && has(ash::khr::ray_tracing_pipeline::NAME);
+    let hit_execution = ray_generation
+        && features.ray_tracing_invocation_reorder
+        && has(c"VK_EXT_ray_tracing_invocation_reorder");
+    let opacity_micromaps = features.opacity_micromap
+        && features.synchronization2
+        && has(ash::ext::opacity_micromap::NAME)
+        && (api >= vk::API_VERSION_1_3 || has(ash::khr::synchronization2::NAME));
+    let shader_objects = cfg!(windows)
+        && api >= vk::API_VERSION_1_3
+        && features.dynamic_rendering
+        && features.shader_object
+        && has(ash::ext::shader_object::NAME);
+    Ok(Enabled {
+        ray_queries: true,
+        ray_generation,
+        hit_execution,
+        opacity_micromaps,
+        shader_objects,
+        ngx,
+        ..Enabled::default()
+    })
+}
+
+pub(in crate::native) fn host_rays(
+    descriptor: &ContextDescriptor,
+    features: HostRayFeatures<'_>,
+) -> Result<Enabled> {
+    let gpu = descriptor.physical_device;
+    let instance = &descriptor.instance;
+    // SAFETY: The import contract retains the matching instance, GPU and device.
+    unsafe {
+        let properties = instance.get_physical_device_properties(gpu);
+        let mut enabled =
+            host_ray_contract(features, properties.api_version, descriptor.texture_tables)?;
+        let extensions = instance.enumerate_device_extension_properties(gpu)?;
+        if !super::ray::supported(instance, gpu, &extensions) {
+            return Err("physical device does not support host ray queries".into());
+        }
+        for name in [
+            c"vkGetBufferDeviceAddressKHR",
+            c"vkCreateAccelerationStructureKHR",
+            c"vkGetAccelerationStructureBuildSizesKHR",
+            c"vkCmdBuildAccelerationStructuresKHR",
+            c"vkGetAccelerationStructureDeviceAddressKHR",
+            c"vkDestroyAccelerationStructureKHR",
+        ] {
+            if instance
+                .get_device_proc_addr(descriptor.device.handle(), name.as_ptr())
+                .is_none()
+            {
+                return Err(format!("host device does not expose {name:?}").into());
+            }
+        }
+        // A declaration is necessary but cannot replace the physical limits
+        // and function checks. Never issue an unsupported optional command.
+        let available = |names: &[&std::ffi::CStr]| {
+            names.iter().all(|name| {
+                instance
+                    .get_device_proc_addr(descriptor.device.handle(), name.as_ptr())
+                    .is_some()
+            })
+        };
+        enabled.ray_generation &= available(&[
+            c"vkCreateRayTracingPipelinesKHR",
+            c"vkGetRayTracingShaderGroupHandlesKHR",
+            c"vkCmdTraceRaysKHR",
+        ]);
+        enabled.hit_execution &= enabled.ray_generation;
+        enabled.shader_objects &= properties.vendor_id == 0x10de
+            && available(&[
+                c"vkCreateShadersEXT",
+                c"vkDestroyShaderEXT",
+                c"vkGetShaderBinaryDataEXT",
+                c"vkCmdBindShadersEXT",
+            ]);
+        if enabled.opacity_micromaps {
+            let mut limits = vk::PhysicalDeviceOpacityMicromapPropertiesEXT::default();
+            instance.get_physical_device_properties2(
+                gpu,
+                &mut vk::PhysicalDeviceProperties2::default().push_next(&mut limits),
+            );
+            enabled.opacity_micromaps = limits.max_opacity4_state_subdivision_level
+                >= crate::native::runtime::ray::opacity::LEVEL
+                && available(&[
+                    c"vkGetMicromapBuildSizesEXT",
+                    c"vkCreateMicromapEXT",
+                    c"vkCmdBuildMicromapsEXT",
+                    c"vkDestroyMicromapEXT",
+                ]);
+        }
+        Ok(enabled)
+    }
+}
+
+#[test]
+fn host_ray_import_does_not_promote_optional_features_from_names() {
+    let mut names = super::ray::EXTENSIONS.to_vec();
+    names.extend([
+        ash::khr::ray_tracing_pipeline::NAME,
+        c"VK_EXT_ray_tracing_invocation_reorder",
+        ash::ext::shader_object::NAME,
+        ash::ext::opacity_micromap::NAME,
+    ]);
+    let req = HostRayFeatures {
+        instance_api_version: vk::API_VERSION_1_3,
+        extensions: &names,
+        buffer_device_address: true,
+        acceleration_structure: true,
+        ray_query: true,
+        shader_storage_buffer_array_non_uniform_indexing: true,
+        ..HostRayFeatures::default()
+    };
+    let contract = |features| host_ray_contract(features, vk::API_VERSION_1_3, true).unwrap();
+    let e = contract(req);
+    assert!(!e.ray_generation && !e.hit_execution && !e.opacity_micromaps && !e.shader_objects);
+    let advanced = HostRayFeatures {
+        ray_tracing_pipeline: true,
+        ray_tracing_invocation_reorder: true,
+        shader_object: true,
+        dynamic_rendering: true,
+        synchronization2: true,
+        opacity_micromap: true,
+        ..req
+    };
+    let e = contract(advanced);
+    assert!(e.ray_generation && e.hit_execution && e.opacity_micromaps);
+    assert_eq!(e.shader_objects, cfg!(windows));
+    let e = contract(HostRayFeatures {
+        ray_tracing_pipeline: false,
+        synchronization2: false,
+        dynamic_rendering: false,
+        ..advanced
+    });
+    assert!(!e.ray_generation && !e.hit_execution && !e.opacity_micromaps && !e.shader_objects);
+    let e = contract(HostRayFeatures {
+        extensions: &super::ray::EXTENSIONS,
+        ..advanced
+    });
+    assert!(!e.ray_generation && !e.hit_execution && !e.opacity_micromaps && !e.shader_objects);
+}
+
+#[test]
+fn host_ray_import_requires_enabled_bits_and_independent_reconstruction() {
+    let mut names = super::ray::EXTENSIONS.to_vec();
+    names.extend([
+        c"VK_NVX_binary_import",
+        c"VK_NVX_image_view_handle",
+        ash::khr::push_descriptor::NAME,
+    ]);
+    let request = HostRayFeatures {
+        instance_api_version: vk::API_VERSION_1_3,
+        extensions: &names,
+        buffer_device_address: true,
+        acceleration_structure: true,
+        ray_query: true,
+        shader_storage_buffer_array_non_uniform_indexing: true,
+        descriptor_binding_partially_bound: true,
+        synchronization2: true,
+        ..HostRayFeatures::default()
+    };
+    let check = |features| host_ray_contract(features, vk::API_VERSION_1_3, true);
+    let enabled = check(request).unwrap();
+    assert!(enabled.ray_queries && !enabled.ray_generation && !enabled.hit_execution);
+    assert_eq!(enabled.ngx, cfg!(windows));
+    assert!(
+        !check(HostRayFeatures {
+            synchronization2: false,
+            ..request
+        })
+        .unwrap()
+        .ngx
+    );
+    assert!(
+        !host_ray_contract(request, vk::API_VERSION_1_2, true)
+            .unwrap()
+            .ngx
+    );
+    assert!(host_ray_contract(request, vk::API_VERSION_1_1, true).is_err());
+    assert!(host_ray_contract(request, vk::API_VERSION_1_3, false).is_err());
+    assert!(
+        check(HostRayFeatures {
+            extensions: &names[1..],
+            ..request
+        })
+        .is_err()
+    );
+    assert!(
+        check(HostRayFeatures {
+            ray_query: false,
+            ..request
+        })
+        .is_err()
+    );
+    assert!(
+        check(HostRayFeatures {
+            acceleration_structure: false,
+            ..request
+        })
+        .is_err()
+    );
+    assert!(
+        check(HostRayFeatures {
+            buffer_device_address: false,
+            ..request
+        })
+        .is_err()
+    );
+    assert!(
+        check(HostRayFeatures {
+            shader_storage_buffer_array_non_uniform_indexing: false,
+            ..request
+        })
+        .is_err()
+    );
 }
 
 pub(in crate::native) unsafe fn create(

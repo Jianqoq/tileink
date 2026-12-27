@@ -12,8 +12,13 @@ uint ti_side_address(uint slot){
     const uint bytes=TI_HIT_STRIDE*count;
     uint tile=(slot/bytes)*bytes;
     uint rank=(slot-tile)/(84u*64u)*64u+((slot&255u)/4u);
-    return tile+84u*count+rank*100u;
+    return tile+84u*count+rank*(TI_HIT_STRIDE-84u);
 }
+#if TI_OPEN_HIT
+static const uint ti_contact_offset=0u;
+#else
+static const uint ti_contact_offset=80u;
+#endif
 #if defined(__spirv__) || !TI_HIT_DRIVEN
 struct TiRayState { uint4 words[5]; };
 #else
@@ -32,7 +37,12 @@ static const uint ti_contact=1u<<13;
 void ti_pack_ray(out TiRayState path,uint addr,uint bounce,TiMedia media,
     TiScatter x,TiFootprint frame,float3 view,TiLobes l,float3 dn[2],
     uint2 face,float3 departure,float2 cone,float eta,float3 beta,
-    float3 radiance,float3 origin,TiSignals signals){
+    float3 radiance,float3 origin,TiSignals signals,TiHit receiver){
+#if TI_OPEN_HIT
+    // A non-patch sky uses the exact previous receiver axis in its MIS PDF.
+    // There is no closed medium or mip footprint on this path.
+    path_state.Store3(addr+20u,asuint(ti_proposal_axis(receiver,false)));
+#else
     // The footprint direction changes on scatter. Project it onto
     // the receiving tangent plane only once the intersection is known.
     // Keep the slot stride used by hit_dispatch. The queued path recovers
@@ -48,9 +58,10 @@ void ti_pack_ray(out TiRayState path,uint addr,uint bounce,TiMedia media,
         path_state.Store3(addr+56u,asuint(frame.vx));
         path_state.Store3(addr+68u,asuint(frame.vy));
     }
+#endif
     if(face.x!=~0u){
-        path_state.Store2(addr+80u,face);
-        path_state.Store3(addr+88u,asuint(departure));
+        path_state.Store2(addr+ti_contact_offset,face);
+        path_state.Store3(addr+ti_contact_offset+8u,asuint(departure));
     }
     cone.y=min(2.0f,cone.y*eta+x.spread);
     uint flags=(bounce+1u)|(media.depth<<8u)|(x.delta!=0u?ti_delta:0u)|(face.x!=~0u?ti_contact:0u);

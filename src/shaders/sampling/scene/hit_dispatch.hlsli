@@ -12,14 +12,18 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         uint state=path.words[1].w;
         uint depth=(state>>8u)&15u;
         uint bounce=state&255u;
+#if TI_OPEN_HIT
+        const uint enclosing=~0u;
+#else
         uint enclosing=depth==0u?~0u:path_state.Load(addr+ti_media_top(depth)*4u);
+#endif
         float3 d=asfloat(path.words[3].xyz);
         float3 o=asfloat(path.words[2].xyz);
         float3 departure=0;
         uint2 source=uint2(~0u,~0u);
         if((state&ti_contact)!=0u){
-            source=path_state.Load2(addr+80u);
-            departure=asfloat(path_state.Load3(addr+88u));
+            source=path_state.Load2(addr+ti_contact_offset);
+            departure=asfloat(path_state.Load3(addr+ti_contact_offset+8u));
         }
         RayDesc ray;
         ray.Origin=o;ray.Direction=d;ray.TMin=0;ray.TMax=3.402823466e38f;
@@ -34,7 +38,11 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
                 ti_at_list=path.words[2].w&~3u;
                 ti_at_slots=path.words[2].w&3u;
                 beta*=ti_beer(ti_volume(ti_read_stack(addr,depth)),3.402823466e38f,false);
-                radiance+=ti_sky_miss(beta,d,(state&ti_delta)!=0u,asfloat(path.words[0].w),0,0,p,2u*bounce+1u);
+                float3 axis=0;
+#if TI_OPEN_HIT
+                axis=asfloat(path_state.Load3(addr+20u));
+#endif
+                radiance+=ti_sky_miss(beta,d,(state&ti_delta)!=0u,asfloat(path.words[0].w),0,axis,p,2u*bounce+1u);
             }
             return radiance;
         }

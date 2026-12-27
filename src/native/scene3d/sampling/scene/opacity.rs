@@ -171,6 +171,22 @@ impl Opacity {
         self.rows.len() == 5 && self.rows[0][3] == 0.
     }
 
+    /// One complete, clamped nearest page. The vertex alpha is still
+    /// interpolated. Both the cutoff and the page can change on reload.
+    pub(super) fn point_cutouts(&self) -> bool {
+        let [image] = self.images.as_slice() else {
+            return false;
+        };
+        let [w, h] = image.size;
+        self.rows.first_chunk::<5>().is_some_and(|first| {
+            first[0][2..] == [1., 0.]
+                && first[1] == [0., 0., w as f32, h as f32]
+                && super::material::repeat_uv(first[1], first[2], first[3])
+                && (first[3][3] as u32 % 18) == 9
+                && self.rows.as_chunks::<5>().0.iter().all(|r| r == first)
+        })
+    }
+
     /// Resolve the common mask only on a structural build, never on a pose refit.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) fn transparent_tiles(

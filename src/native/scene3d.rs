@@ -302,6 +302,16 @@ impl Mesh {
             CutoutSupport::new(context),
         )?;
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let layout = if context.adapter.ray_queries()
+            && attributes.is_some_and(|a| a.iter().all(|v| v.color[3] == 1.0))
+        {
+            let mut layout = layout;
+            layout.cache_unit_alpha_uvs(vertices, indices);
+            layout
+        } else {
+            layout
+        };
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let settings = context.mega_geometry_settings();
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let custom = {

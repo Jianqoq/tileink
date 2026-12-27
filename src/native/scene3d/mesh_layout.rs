@@ -191,6 +191,15 @@ impl MeshLayout {
             extended: self.extended,
         }
     }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn cache_unit_alpha_uvs(&mut self, vertices: &[Vertex], indices: &[u32]) {
+        self.opacity_charts = crate::native::runtime::ray::opacity::charts::Charts::collect(
+            indices.as_chunks::<3>().0,
+            size_of::<Vertex>(),
+            |i| vertices[i as usize].uv,
+        );
+    }
 }
 
 #[cfg(all(test, any(feature = "dx12", feature = "vulkan")))]

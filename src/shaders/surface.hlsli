@@ -198,7 +198,9 @@ float4 mapped(PAGES SAMPLE_IMAGE pixels,SAMPLE_IMAGE params,Varying v,int row,in
 #else
     int4 meta=int4(READ(params,int2(19+slot*4,row)));
 #endif
-#if TI_LINEAR_MAPS
+#if TI_POINT_MAPS
+    return mip_sample(WITH_PAGES pixels,rect,meta,uv,flags,srgb,true);
+#elif TI_LINEAR_MAPS
     // A linear-only palette can also use the fixed directory. Keep the
     // page pitch paired with its linear offset even when no mip is read.
     return mip_sample(WITH_PAGES pixels,rect,meta,uv,flags,srgb,false);

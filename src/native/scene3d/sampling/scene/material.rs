@@ -37,6 +37,9 @@ pub(super) struct Evaluation {
     pub standard_linear: bool,
     pub base_map_only: bool,
     pub linear_maps: bool,
+    pub point_maps: bool,
+    pub point_color: bool,
+    pub point_dielectric: bool,
     pub core_maps: bool,
     pub core_repeat: bool,
     pub linear_repeat: bool,
@@ -274,6 +277,101 @@ fn core_maps(m: &pbr::Material) -> bool {
             }
         })
 }
+// No derivatives or mip offsets are consumed when both filters select
+// the nearest texel at level zero. Validate every slot on both faces.
+fn point_core(m: &pbr::Material) -> bool {
+    use pbr::{Minification, Slot};
+    m.shader.is_none()
+        && m.maps.iter().enumerate().all(|(i, map)| {
+            map.is_none_or(|texture| {
+                texture.nearest
+                    && matches!(texture.minification, Minification::Nearest)
+                    && [Slot::Base, Slot::Surface, Slot::Normal, Slot::Emissive]
+                        .iter()
+                        .any(|&slot| i == slot as usize)
+            })
+        })
+}
+
+fn point_color(row: &[[f32; 4]], size: [u32; 2]) -> bool {
+    // Both active colors use the same whole page and coordinates. The
+    // material may still supply a constant emission without a texture.
+    let base = &row[16..20];
+    let emissive = &row[32..36];
+    base[0] == [0., 0., size[0] as f32, size[1] as f32]
+        && repeat_uv(base[0], base[1], base[2])
+        && base[2][3] == 256. + 9.
+        && row[20][2] == 0.
+        && row[24][2] == 0.
+        && (emissive[0][2] == 0. || emissive == base)
+}
+
+#[test]
+fn point_atlas_requires_level_zero_and_matching_color_coordinates() {
+    use crate::scene3d::AddressMode;
+    use pbr::{Minification, Slot};
+    let mut material = pbr::Material::default();
+    let map = pbr::Map {
+        image: 0,
+        uv: 0,
+        address: [AddressMode::Clamp; 2],
+        nearest: true,
+        minification: Minification::Nearest,
+        offset: [0.; 2],
+        scale: [1.; 2],
+        rotation: 0.,
+    };
+    material.maps[Slot::Base as usize] = Some(map);
+    material.maps[Slot::Emissive as usize] = Some(map);
+    assert!(point_core(&material));
+    for altered in [
+        pbr::Map {
+            nearest: false,
+            ..map
+        },
+        pbr::Map {
+            minification: Minification::NearestMipNearest,
+            ..map
+        },
+        pbr::Map {
+            minification: Minification::Linear,
+            ..map
+        },
+    ] {
+        material.maps[Slot::Normal as usize] = Some(altered);
+        assert!(!point_core(&material));
+    }
+    material.maps[Slot::Normal as usize] = Some(map);
+    assert!(point_core(&material));
+    material.maps[Slot::Occlusion as usize] = Some(map);
+    assert!(!point_core(&material));
+
+    let mut row = [[0.; 4]; pbr::MATERIAL_HEADER];
+    row[16] = [0., 0., 19., 13.];
+    row[17] = [0., 0., 1., 0.];
+    row[18] = [1., 1., 0., 265.];
+    assert!(point_color(&row, [19, 13]));
+    row.copy_within(16..20, 32);
+    assert!(point_color(&row, [19, 13]));
+    assert!(!point_color(&row, [20, 13]));
+    for (field, axis, value) in [
+        (16, 0, 1.),
+        (17, 1, 0.25),
+        (18, 2, 1.),
+        (18, 3, 269.),
+        (20, 2, 19.),
+        (24, 2, 19.),
+        (32, 3, 12.),
+        (33, 0, 0.5),
+        (34, 2, 1.),
+        (34, 3, 521.),
+    ] {
+        let mut changed = row;
+        changed[field][axis] = value;
+        assert!(!point_color(&changed, [19, 13]), "field {field}[{axis}]");
+    }
+}
+
 fn linear_maps(m: &pbr::Material) -> bool {
     m.shader.is_none()
         && m.maps
@@ -375,6 +473,32 @@ fn white_specular_factor(m: &pbr::Material) -> bool {
     m.shader.is_none()
         && m.maps[pbr::Slot::SpecularColor as usize].is_none()
         && (m.workflow == pbr::Workflow::SpecularGlossiness || m.specular_color == [1.; 3])
+}
+
+// A zero factor alone does not rule out a reassignment from a graph
+// or the specular/gloss conversion. Check both sides of the palette.
+fn plain_dielectric(m: &pbr::Material) -> bool {
+    m.workflow == pbr::Workflow::MetallicRoughness && m.metallic == 0. && white_specular_factor(m)
+}
+
+#[test]
+fn point_atlas_requires_uniform_dielectric_workflow() {
+    let mut m = pbr::Material {
+        metallic: 0.,
+        transmission: 1.,
+        ..Default::default()
+    };
+    assert!(plain_dielectric(&m));
+    m.metallic = f32::MIN_POSITIVE;
+    assert!(!plain_dielectric(&m));
+    m.metallic = 0.;
+    m.specular_color[0] = 0.5;
+    assert!(!plain_dielectric(&m));
+    m.specular_color = [1.; 3];
+    m.workflow = pbr::Workflow::SpecularGlossiness;
+    assert!(!plain_dielectric(&m));
+    m.workflow = pbr::Workflow::Unlit;
+    assert!(!plain_dielectric(&m));
 }
 
 #[test]
@@ -534,9 +658,12 @@ impl Evaluation {
         let mut linear_repeat = true;
         let core_palette = materials.iter().all(core_maps);
         let mut core_repeat = core_palette;
+        let mut shared_color = materials.iter().all(point_core);
+        let point_palette = shared_color;
         let mut white_specular = true;
         for (i, m) in materials.iter().enumerate() {
             let mut row = atlas.query_material(i, m, &mut images)?;
+            shared_color &= images.len() == 1 && point_color(&row, images[0].size);
             linear_repeat &= linear_base(&row);
             core_repeat = core_repeat
                 && repeated_core(&row)
@@ -612,7 +739,8 @@ impl Evaluation {
             && images[0].size[0].is_power_of_two();
         let dark_emission =
             (images.is_empty() || base_map_only) && materials.iter().all(dark_surface);
-        let core_maps = !images.is_empty() && !base_map_only && core_palette;
+        let point_maps = !images.is_empty() && !base_map_only && point_palette;
+        let core_maps = (!images.is_empty() && !base_map_only && core_palette) || point_maps;
         let linear_maps = !images.is_empty() && !base_map_only && materials.iter().all(linear_maps);
         // Maps modulate these lobes but cannot turn on a zero factor.
         // The linear-map and base-map kernels both retain diffuse transmission.
@@ -659,6 +787,9 @@ impl Evaluation {
             dark_emission,
             base_map_only,
             linear_maps,
+            point_maps,
+            point_color: point_maps && shared_color,
+            point_dielectric: point_maps && shared_color && materials.iter().all(plain_dielectric),
             core_maps,
             core_repeat: core_maps && core_repeat,
             has_transmission: materials

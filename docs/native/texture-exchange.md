@@ -2,6 +2,12 @@
 
 These APIs use one native context and its submission queue. Build with exactly one native backend. Only a viewport allocates a depth attachment. A Canvas-only application can continue using `insert_image` and `render_retained` without a graph or a 3D renderer.
 
+## Import a host Vulkan queue for ray tracing
+
+For a host that creates its own logical device, keep the instance, device, queue and loader alive through the owner in `ContextDescriptor`. Use `NativeContext::from_vulkan` for the existing conservative import. For ray queries use the unsafe [`NativeContext::from_vulkan_with_ray_queries`](../../src/native/interop/vulkan.rs) with `HostRayFeatures`. Populate the instance API version, extension names and individual bits from the device creation record. An enumeration of available extensions cannot establish what the host enabled. Ray queries, ray pipelines, invocation reordering, micromaps and reconstruction have separate requirements.
+
+Serialize queue access and order writes and reads of the imported images on both sides. Wait for outstanding submissions before destroying the device or the images. If import fails, keep the host renderer in control. A client that uses the optional RR bridge can call unsafe `NativeContext::preload_ray_reconstruction` with a trusted absolute path before the first probe. Keep that library and its dependencies outside world data and resource packs. See the [Vulkan client measurements](experiments/minecraft-vulkan.md).
+
 ## Record a viewport from a UI widget
 
 `Canvas::push_viewport(rect, size, sampling, producer)` records an immutable frame identity in the scene. The native renderer invokes its producer with the actual window context, checks the returned texture, and retains the allocation while that recording is resident. A new scene recording publishes the next frame. A move or an unrelated UI repaint reuses the existing texture. The producer owns queue receipts and must retire them. Provide distinct output textures for simultaneous views and never return the current Canvas target.

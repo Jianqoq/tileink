@@ -15,6 +15,15 @@ uint ti_at_blocks(){return ti_at_ends()+AT_LIGHTS*4u;}
 uint ti_at_signatures_for(uint n){return ti_at_bins()+(3u*n+2u+(n+63u)/64u)*4u;}
 uint ti_at_signatures(){return ti_at_signatures_for(AT_LIGHTS);}
 uint ti_at_shapes(){return ti_at_signatures()+AT_LIGHTS*4u;}
+// After lighting the spatial proposal shapes are dead. Space adjacent
+// counters by one float4 in that storage, keeping the total separate.
+// The half-resolution pass can clear one word per invocation. Tiny
+// outputs with more lights than invocations keep their packed counters.
+uint2 ti_at_half_size(){return (AT_SIZE+1u)/2u;}
+bool ti_at_spread_votes(){uint2 n=ti_at_half_size();return AT_LIGHTS<=n.x*n.y;}
+uint ti_at_vote_addr(uint id){
+    return ti_at_spread_votes()?ti_at_shapes()+16u*(id-1u):ti_at_bins()+4u*id;
+}
 uint ti_at_seeds(){return ti_at_shapes()+AT_LIGHTS*16u;}
 uint ti_at_cells(){return min(4u*AT_LIGHTS,262144u);}
 uint ti_at_proxies(){return ti_at_seeds()+4u*ti_at_cells();}

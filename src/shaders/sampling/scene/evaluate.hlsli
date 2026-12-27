@@ -60,13 +60,24 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
 #else
     [unroll]for(uint j=0;j<12;j++)values[j]=read_image(0,int2(j,row));
 #endif
+#if TI_ATLAS_DIELECTRIC
+    const bool sg=false;
+#else
     bool sg=(uint(values[1].w)&8)!=0;
-#if TI_NO_MAPS || TI_BASE_MAP_ONLY
+#endif
+#if TI_NO_MAPS || TI_BASE_MAP_ONLY || TI_POINT_COLOR
     // A conditional base lookup inside the 20-slot loop can leave a
     // dynamically indexed 320-byte array in DXIL even with [unroll].
     // Only the general material path needs per-slot samples.
 #if TI_NO_MAPS
     float4 base_sample=1;
+#elif TI_POINT_COLOR
+    uint w,h;
+    path_maps[0].GetDimensions(w,h);
+    int2 q=clamp(int2(floor(v.uv01.xy*float2(w,h))),0,int2(w,h)-1);
+    float4 base_sample=path_maps[0].Load(int3(q,0));
+    base_sample.rgb=decode_srgb(base_sample.rgb);
+    if(read_image(0,int2(32,row)).z>0)values[2].xyz*=base_sample.rgb;
 #elif TI_LINEAR_REPEAT
     float4 base_sample=ti_base_level(row,v.uv01.xy);
 #else
@@ -110,7 +121,7 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
 #endif
     float3 n=TI_ATTR(0).xyz;
     float4 t=TI_ATTR(1);
-#if TI_NO_MAPS || TI_BASE_MAP_ONLY
+#if TI_NO_MAPS || TI_BASE_MAP_ONLY || TI_POINT_COLOR
     // No normal descriptors exist. Preserve the interpolated normal on
     // both layers and still evaluate vertex colors and the material graph.
     values[13]=float4(n,1);
@@ -121,7 +132,11 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     if(read_image(0,int2(24,row)).z>0)n=perturb_normal(n,t,tex[2].xyz,values[3].x);
 #endif
     float4 base=values[0]*TI_ATTR(2)*base_sample;
+#if TI_ATLAS_DIELECTRIC
+    float metal=0;
+#else
     float metal=sg?0:values[1].x*mr_sample.b;
+#endif
     float rough=sg?1-(1-values[1].y)*mr_sample.a:values[1].y*mr_sample.g;
     // Reconstruct the metallic mixture after filtering both color inputs.
     // Missing textures use one, so a constant specular color is sufficient.
@@ -152,7 +167,7 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     values[0]=g.base;
     values[1].xy=float2(g.metal,g.rough);
 #ifndef CORE_ONLY
-#if TI_NO_MAPS || TI_BASE_MAP_ONLY
+#if TI_NO_MAPS || TI_BASE_MAP_ONLY || TI_POINT_COLOR
     // Identity samples leave all multipliers intact. Retain the original
     // interpolation order for the upper thickness bound.
     values[3].y=1;

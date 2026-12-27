@@ -70,6 +70,7 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
     r.distance_to_light=sqrt(r2);
     r.direction=delta/r.distance_to_light;
     r.cone=1.0f;
+#if !TI_DIRECTIONAL_ANALYTICS
     float3 shape=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
     if(kind==1u || kind==2u){
         float radius=shape.x;
@@ -103,7 +104,9 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
         float x=dot(-r.direction,b.xyz)-b.w;
         float ramp=saturate(x/(shape.y>0?shape.y:a.w-b.w));
         r.cone=shape.y>0?max(shape.z,ramp*ramp*(3-2*ramp)):ramp*ramp;
-    }else if(kind>=3u){
+    }else
+#endif
+    if(kind>=3u){
         float projected=dot(area_vector,-r.direction);
         if(kind==5u)projected=abs(projected);
         r.density=projected>0.0f ? r2/projected : 0.0f;
@@ -128,9 +131,21 @@ float ti_surface_visibility(TiHit hit,TiEmitterRay light){
         ray.Direction+=(hit.position-ray.Origin)/light.distance_to_light;
     ray.TMin=0;
     ray.TMax=light.distance_to_light;
+#if TI_POINT_CUTOUTS
+    TI_RAY_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH) q;
+#else
     TI_RAY_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH) q;
-    q.TraceRayInline(scene_as,mesh?RAY_FLAG_FORCE_NON_OPAQUE:RAY_FLAG_NONE,TI_DIRECT_MASK,ray);
+#endif
+#ifdef TI_DIRECT_MASK
+    const uint directMask=TI_DIRECT_MASK;
+#else
+    const uint directMask=255u;
+#endif
+    q.TraceRayInline(scene_as,mesh?RAY_FLAG_FORCE_NON_OPAQUE:RAY_FLAG_NONE,directMask,ray);
     while(q.Proceed()){
+#if TI_POINT_CUTOUTS
+        if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
+#endif
         uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
         if(all(id==light.endpoint))continue;
         if(ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),true)>0.0f)

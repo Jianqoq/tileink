@@ -48,7 +48,8 @@ pub(super) fn compile<'a>(
     };
     let mut slots = FxHashMap::default();
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    let mut uv_slots = opacity.block_cutouts.then(std::collections::BTreeMap::new);
+    let mut uv_slots =
+        (opacity.block_cutouts || opacity.point_cutouts()).then(std::collections::BTreeMap::new);
     // An index buffer shared by several LODs can be a member of different
     // compound BLAS. Keep one slot per leading cut, sharing the underlying
     // geometry, pose staging and history in all cases.
@@ -192,6 +193,7 @@ pub(super) fn compile<'a>(
                 }
             } else if !clustered
                 && mesh.lod.is_none()
+                && !mesh.extended
                 && let Some(charts) = &mesh.opacity_charts
                 && charts.map_eligible
                 && let Some(test) = opacity.block_test(alpha)
@@ -274,6 +276,7 @@ pub(super) fn compile<'a>(
         {
             if build.meshes[slot].pose.is_none()
                 && mesh.lod.is_none()
+                && (!mesh.extended || !opacity.block_cutouts)
                 && let Some(charts) = &mesh.opacity_charts
             {
                 bindings.insert(slot, charts);

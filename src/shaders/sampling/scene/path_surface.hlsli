@@ -18,7 +18,7 @@ void ti_finish_material(TiHit hit,uint row,float4 attr[9],inout float4 m[16],out
     m[5].x=0;
     m[6].rgb=0;
     m[7].x=0;
-#if TI_WHITE_SPECULAR
+#if TI_WHITE_SPECULAR || TI_ATLAS_DIELECTRIC
     m[4].rgb=1.0f;
 #endif
     m[8].x=0;

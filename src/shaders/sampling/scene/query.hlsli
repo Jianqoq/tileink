@@ -132,7 +132,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     uint offset=asuint(ti_table(objects,row+4u).y)&0x7fffffffu;
     if(offset==0u)return 1.0f;
 #endif
-#if TI_SINGLE_CUTOUT
+#if TI_SINGLE_CUTOUT || TI_POINT_CUTOUTS
     // All nonzero offsets refer to the same row. Fetch its parameters
     // independently of the candidate instance, keeping the cutoff dynamic.
     uint i=asuint(ti_table(objects,0u).z)+1u;
@@ -180,7 +180,15 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     // the terms changes SPIR-V contraction at the cutoff boundary.
     float2 uv=0;
     [unroll]for(uint k=0;k<3;k++)uv+=weights[k]*asfloat(objects.Load2(addr*16u+8u*k));
+#if TI_POINT_CUTOUTS
+    if((uint(abs(layout_info.w))&255u)>32u)opacity*=weights.x+weights.y+weights.z;
+    uint w,h;
+    opacity_maps[0].GetDimensions(w,h);
+    int2 q=clamp(int2(floor(uv*float2(w,h))),0,int2(w,h)-1);
+    opacity*=opacity_maps[0].Load(int3(q,0)).a;
+#else
     opacity*=ti_alpha_map(uint(m.z)-1u,i,uv);
+#endif
 #else
     if(stride>32u){
         float alpha=0;
@@ -189,7 +197,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     }
 #ifdef TI_MASKS
     if(m.z>0){
-#if TI_BLOCK_CUTOUTS
+#if TI_BLOCK_CUTOUTS || TI_POINT_CUTOUTS
         const uint set_id=0u;
 #else
         uint set_id=uint(ti_table(objects,i+3u).z);
@@ -199,11 +207,18 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
             uint addr=set_id==0u?24u:64u+8u*(set_id-1u);
             [unroll]for(uint j=0;j<3;j++)uv+=weights[j]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(stride*ids[j]+addr));
         }
+#if TI_POINT_CUTOUTS
+        uint w,h;
+        opacity_maps[0].GetDimensions(w,h);
+        int2 q=clamp(int2(floor(uv*float2(w,h))),0,int2(w,h)-1);
+        opacity*=opacity_maps[0].Load(int3(q,0)).a;
+#else
         opacity*=ti_alpha_map(uint(m.z)-1u,i,uv);
+#endif
     }
 #endif
 #endif
-#if TI_SINGLE_CUTOUT
+#if TI_SINGLE_CUTOUT || TI_POINT_CUTOUTS
     return opacity>=m.y ? 1.0f : 0.0f;
 #else
     return !binary && m.w>0.0f ? saturate(opacity) : (opacity>=m.y ? 1.0f : 0.0f);
@@ -221,6 +236,8 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
 // The queued integrator has a complete set of surface attributes here.
 // Only use hardware acceptance where shadow coverage is provably binary.
 #if (TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)) && defined(TI_DIRECT_MASK) && !TI_REUSE_EDGES && (defined(TI_OPAQUE_SCENE) || TI_BLOCK_CUTOUTS)
+#define TI_SURFACE_OFFSET 1
+#elif TI_REUSE_GUIDES && !TI_REUSE_EDGES && TI_POINT_CUTOUTS && !defined(TI_NEE_EXCLUSIONS)
 #define TI_SURFACE_OFFSET 1
 #endif
 // DXIL can keep the first triangle live until attribute interpolation.

@@ -489,6 +489,126 @@ fn nee_at_fill_partitions_skewed_runs_and_a_partial_page() -> Result<()> {
 }
 
 #[test]
+fn nee_at_shared_neighborhood_keeps_clamped_border_and_partial_workgroups() -> Result<()> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    if !super::SamplingDevice::new(&ctx).supports_ray_queries() {
+        return Ok(());
+    }
+    let [w, h] = [19u32, 17];
+    let mut bank = vec![0u32; bank_bytes([w, h], 2, u32::MAX)? as usize / 4];
+    for (i, p) in bank.chunks_exact_mut(6).take((w * h) as usize).enumerate() {
+        p[2] = 1;
+        p[3] = ((i + 1) as f32).to_bits();
+    }
+    let mut batch = NativeShaderBatch::new(&ctx);
+    let args = [w, h, 2, 0, 2, 0, 0, 1, 0, 0, 0, 0];
+    let params = batch.buffer(bytemuck::cast_slice(&args).to_vec())?;
+    let out = batch.buffer(bytemuck::cast_slice(&bank).to_vec())?;
+    let shader = kernel([w.div_ceil(2), h.div_ceil(2)], "nee_neighborhood")?;
+    batch.record(&shader, &[params, out])?;
+    batch
+        .batch
+        .readback(out.0)
+        .map_err(NativeError::Recording)?;
+    let data = ctx.submit_compute(&batch.batch)?.readback()?;
+    let words: &[u32] = bytemuck::cast_slice(&data[0]);
+    for y in 0..h {
+        for x in 0..w {
+            let at = (6 * (y * w + x) + 4) as usize;
+            if (x | y) & 1 != 0 {
+                assert_eq!(&words[at..at + 2], &[0, 0]);
+                continue;
+            }
+            let mut expected = 0f32;
+            for dy in -1..=2 {
+                for dx in -1..=2 {
+                    let qx = x.saturating_add_signed(dx).min(w - 1);
+                    let qy = y.saturating_add_signed(dy).min(h - 1);
+                    let factor = if (0..2).contains(&dx) && (0..2).contains(&dy) {
+                        1.
+                    } else {
+                        0.005
+                    };
+                    expected += (qy * w + qx + 1) as f32 * factor;
+                }
+            }
+            assert_eq!(words[at], 1);
+            let actual = f32::from_bits(words[at + 1]);
+            assert!(
+                (actual - expected).abs() <= expected * 2e-6,
+                "({x},{y}): {actual} vs {expected}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nee_at_vote_reduction_counts_colliding_ids_once_across_shifted_edges() -> Result<()> {
+    let ctx = crate::scene3d::lifetime_tests::context()?;
+    if !super::SamplingDevice::new(&ctx).supports_ray_queries() {
+        return Ok(());
+    }
+    // Odd dimensions put the same set of lights above and below the
+    // capacity of the half-resolution clear. Exercise both storage paths.
+    for size in [[19u32, 11], [33, 15]] {
+        const LIGHTS: u32 = 129;
+        let pixels = (size[0] * size[1]) as usize;
+        let tiles = size
+            .map(|d| (d as usize + 14) / 8)
+            .into_iter()
+            .product::<usize>();
+        let bins = 6 * pixels + 128 * tiles;
+        let mut bank = vec![0u32; bank_bytes(size, LIGHTS, u32::MAX)? as usize / 4];
+        let shapes = bins + 4 * LIGHTS as usize + 2 + LIGHTS.div_ceil(64) as usize;
+        let spread = size[0].div_ceil(2) * size[1].div_ceil(2) >= LIGHTS;
+        // Lighting populated the shape array. No stale data may survive
+        // in a reused counter, including the very last light.
+        bank[shapes..shapes + 4 * LIGHTS as usize].fill(0x3f800000);
+        let mut expected = vec![0u32; LIGHTS as usize + 1];
+        for i in 0..pixels {
+            // IDs 1, 65 and 129 share a slot. Include global-only and absent votes.
+            let id = [1u32, 65, 129, 1, 0, 64, 128, 1, 65, 2][i % 10];
+            if id != 0 {
+                expected[0] += 1;
+                expected[id as usize] += 1;
+                bank[6 * i + 2] = id | ((i as u32 & 1) << 31);
+                bank[6 * i + 3] = 1f32.to_bits();
+            }
+        }
+        let neighborhood = kernel(size.map(|d| d.div_ceil(2)), "nee_neighborhood")?;
+        let reduce = kernel(size.map(|d| d + 7), "nee_reduce")?;
+        let mut batch = NativeShaderBatch::new(&ctx);
+        for frame in 0..8 {
+            let args = [size[0], size[1], LIGHTS, frame, LIGHTS, 0, 0, 1, 0, 0, 0, 0];
+            let params = batch.buffer(bytemuck::cast_slice(&args).to_vec())?;
+            let out = batch.buffer(bytemuck::cast_slice(&bank).to_vec())?;
+            batch.record(&neighborhood, &[params, out])?;
+            batch.record(&reduce, &[params, out])?;
+            batch
+                .batch
+                .readback(out.0)
+                .map_err(NativeError::Recording)?;
+        }
+        let data = ctx.submit_compute(&batch.batch)?.readback()?;
+        assert_eq!(data.len(), 8);
+        for (frame, buf) in data.iter().enumerate() {
+            let words: &[u32] = bytemuck::cast_slice(buf);
+            assert_eq!(words[bins], expected[0], "total at {size:?}, frame {frame}");
+            for (i, &count) in expected.iter().enumerate().skip(1) {
+                let slot = if spread {
+                    shapes + 4 * (i - 1)
+                } else {
+                    bins + i
+                };
+                assert_eq!(words[slot], count, "light {i} at {size:?}, frame {frame}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn nee_at_local_votes_keep_facing_patches_and_exact_multiplicities() -> Result<()> {
     let ctx = crate::scene3d::lifetime_tests::context()?;
     let device = super::SamplingDevice::new(&ctx);
@@ -536,7 +656,11 @@ fn nee_at_local_votes_keep_facing_patches_and_exact_multiplicities() -> Result<(
     let words: &[u32] = bytemuck::cast_slice(&data[0]);
     let tiles = 64 * 6;
     let bins = tiles + 4 * 128;
-    assert_eq!(&words[bins..bins + 5], &[64, 16, 16, 16, 16]);
+    let shapes = bins + 4 * 4 + 2 + 1;
+    assert_eq!(words[bins], 64);
+    for i in 0..4 {
+        assert_eq!(words[shapes + 4 * i], 16);
+    }
     let runs = &words[bins + 6..bins + 10];
     assert_eq!(
         runs.iter().map(|n| n >> 24).collect::<Vec<_>>(),

@@ -18,6 +18,34 @@ pub struct ContextDescriptor {
     pub validation: bool,
     pub owner: Rc<dyn Any>,
 }
+
+/// Host declarations for a Vulkan 1.2+ logical device.
+///
+/// Report the features the host enabled in `VkDeviceCreateInfo`.
+/// Physical device support alone does not enable a feature.
+/// The regular import remains compute-only and needs no extension list.
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent Vulkan feature bits"
+)]
+pub struct HostRayFeatures<'a> {
+    pub instance_api_version: u32,
+    pub extensions: &'a [&'a std::ffi::CStr],
+    pub buffer_device_address: bool,
+    pub acceleration_structure: bool,
+    pub ray_query: bool,
+    pub shader_storage_buffer_array_non_uniform_indexing: bool,
+    pub descriptor_binding_partially_bound: bool,
+    pub synchronization2: bool,
+    /// Optional pipeline features. A supported extension alone never enables them.
+    pub ray_tracing_pipeline: bool,
+    pub ray_tracing_invocation_reorder: bool,
+    pub opacity_micromap: bool,
+    pub shader_object: bool,
+    pub dynamic_rendering: bool,
+}
+
 impl NativeContext {
     /// Import a host-owned compute-capable Vulkan queue.
     ///
@@ -34,6 +62,26 @@ impl NativeContext {
             descriptor,
             crate::native::runtime::vulkan::device::Enabled::default(),
         )
+    }
+
+    /// Import a host queue for inline ray tracing. The optional reconstruction
+    /// capability is negotiated separately. This does not enable a second queue,
+    /// a ray pipeline, or any features missing from the host declaration.
+    ///
+    /// # Safety
+    /// The lifetime and queue-serialization contract of [`Self::from_vulkan`]
+    /// applies. All declared features and extensions must have been enabled on
+    /// this very device. Physical support alone cannot establish that contract.
+    ///
+    /// # Errors
+    /// Fails if required features, device entry points or queue support are missing.
+    pub unsafe fn from_vulkan_with_ray_queries(
+        descriptor: ContextDescriptor,
+        features: HostRayFeatures<'_>,
+    ) -> Result<Self, NativeError> {
+        let enabled = crate::native::runtime::vulkan::device::host_rays(&descriptor, features)
+            .map_err(NativeError::Initialization)?;
+        Self::import_vulkan(descriptor, enabled)
     }
 
     fn import_vulkan(

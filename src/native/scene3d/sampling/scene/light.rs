@@ -189,8 +189,12 @@ pub(super) struct LightSet {
 
 impl GpuLights {
     pub(super) fn distant_only(&self, set: &LightSet) -> bool {
-        set.mesh_ranges.is_empty()
-            && self.profiles.is_empty()
+        set.mesh_ranges.is_empty() && self.directional_analytics()
+    }
+    // This concerns the analytic prefix only. Mesh emitters and sky
+    // patches keep their own sampling and visibility tests.
+    pub(super) fn directional_analytics(&self) -> bool {
+        self.profiles.is_empty()
             && self
                 .source
                 .iter()

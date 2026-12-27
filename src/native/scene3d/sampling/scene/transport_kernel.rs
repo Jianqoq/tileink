@@ -25,6 +25,8 @@ pub(super) enum LightSelection {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MaskSampling {
     General,
+    PointCutouts,
+    IndexedPointCutouts,
     BlockCutouts,
     IndexedCutouts,
     Repeat,
@@ -34,10 +36,14 @@ pub(super) enum MaskSampling {
 }
 impl MaskSampling {
     pub(super) fn for_scene(scene: &super::QueryView, local: bool, linear_repeat: bool) -> Self {
-        if local && scene.opacity.has_uv_table() {
+        if local && scene.opacity.has_uv_table() && scene.opacity.point_cutouts() {
+            Self::IndexedPointCutouts
+        } else if local && scene.opacity.has_uv_table() {
             Self::IndexedCutouts
         } else if local && scene.opacity.block_cutouts {
             Self::BlockCutouts
+        } else if local && scene.opacity.point_cutouts() {
+            Self::PointCutouts
         } else if scene.extended || !scene.opacity.repeat_bilinear() {
             Self::General
         } else if local && scene.irregular_masks == 0 {
@@ -82,6 +88,7 @@ pub(super) struct Features {
     pub layers: bool,
     pub nee_feedback: bool,
     pub sky_patches: bool,
+    pub flat_sky: bool,
     pub nee_segment_footprint: bool,
     pub tile_record: bool,
     pub film_single: bool,
@@ -112,6 +119,10 @@ pub(super) struct Features {
     pub standard: bool,
     pub base_map_only: bool,
     pub linear_maps: bool,
+    pub point_maps: bool,
+    pub point_color: bool,
+    pub point_dielectric: bool,
+    pub directional_analytics: bool,
     pub core_maps: bool,
     pub core_repeat: bool,
     pub simple_lobes: bool,
@@ -160,14 +171,21 @@ impl Features {
             && self.can_prepare_guides(0)
             && self.entry == PathEntry::RayGeneration
             && self.area_only
-            && self.sky_patches
             && !self.sparse_lighting
             && !self.nee_segment_footprint
             && !self.linear_maps
             && !self.rough_base
             && !self.linear_repeat
             && !self.terminal_visibility
-            && self.inline_stride(layout) >= 224
+            && if self.open_only {
+                self.point_maps
+                    && self.local_single
+                    && self.frame_cache.is_none()
+                    && !self.nrc
+                    && !self.layers
+            } else {
+                self.sky_patches && self.inline_stride(layout) >= 224
+            }
     }
     fn local_receiver(self) -> bool {
         self.lights != LightSelection::SkyOnly || !self.area_only
@@ -310,7 +328,7 @@ impl Features {
             && self.signals == Signals::Color
             && self.nee_feedback
             && self.volume
-            && !self.open_only
+            && (!self.open_only || self.point_maps)
             && !self.single_solid
             && self.no_scattering
             && self.core_maps
@@ -448,6 +466,10 @@ impl Features {
     // Keep in sync with local_continuation.hlsli. No half precision conversion.
     pub(super) fn local_stride(self, layout: Layout) -> u32 {
         if self.hit_resume && self.can_queue_rays(layout) {
+            if self.point_maps && self.open_only {
+                // Pixel and payload, endpoint contact, cosine sky proposal axis.
+                return 4 + 5 * 16 + 20 + 12;
+            }
             // One pixel ID and five uint4 planes, then eight instance IDs,
             // four float3 derivatives and the source face + departure.
             return 4 + 5 * 16 + 8 * 4 + 4 * 12 + 20;
@@ -563,6 +585,7 @@ pub(super) fn kernel(
         layers,
         nee_feedback,
         sky_patches,
+        flat_sky,
         nee_segment_footprint,
         tile_record,
         film_single,
@@ -592,6 +615,10 @@ pub(super) fn kernel(
         standard,
         base_map_only,
         linear_maps,
+        point_maps,
+        point_color,
+        point_dielectric,
+        directional_analytics,
         core_maps,
         core_repeat,
         simple_lobes,
@@ -717,6 +744,17 @@ pub(super) fn kernel(
     }
     if hit {
         specialization.push_str("#define TI_HIT_QUEUE 1\n");
+        if matches!(pass, Pass::Integrate | Pass::LocalResume) {
+            if point_dielectric {
+                specialization.push_str("#define TI_ATLAS_DIELECTRIC 1\n");
+            }
+            if directional_analytics {
+                specialization.push_str("#define TI_DIRECTIONAL_ANALYTICS 1\n");
+            }
+        }
+        if point_maps && open_only {
+            specialization.push_str("#define TI_OPEN_HIT 1\n");
+        }
         use std::fmt::Write as _;
         writeln!(
             specialization,
@@ -824,7 +862,10 @@ pub(super) fn kernel(
     if masks == MaskSampling::CornerRepeat || masks.packed() {
         specialization.push_str("#define TI_PATTERNED_UV 1\n");
     }
-    if masks == MaskSampling::IndexedCutouts {
+    if matches!(
+        masks,
+        MaskSampling::IndexedCutouts | MaskSampling::IndexedPointCutouts
+    ) {
         specialization.push_str("#define TI_INDEXED_CUTOUTS 1\n");
     }
     if matches!(
@@ -832,6 +873,11 @@ pub(super) fn kernel(
         MaskSampling::BlockCutouts | MaskSampling::IndexedCutouts
     ) {
         specialization.push_str("#define TI_BLOCK_CUTOUTS 1\n");
+    } else if matches!(
+        masks,
+        MaskSampling::PointCutouts | MaskSampling::IndexedPointCutouts
+    ) {
+        specialization.push_str("#define TI_POINT_CUTOUTS 1\n");
     } else if masks != MaskSampling::General {
         specialization.push_str("#define TI_REPEAT_BILINEAR 1\n");
     }
@@ -852,6 +898,15 @@ pub(super) fn kernel(
     }
     if core_maps {
         specialization.push_str("#define TI_CORE_MAPS 1\n");
+    }
+    if point_maps {
+        specialization.push_str("#define TI_POINT_MAPS 1\n");
+    }
+    if flat_sky {
+        specialization.push_str("#define TI_FLAT_SKY 1\n");
+    }
+    if point_color {
+        specialization.push_str("#define TI_POINT_COLOR 1\n");
     }
     if linear_maps {
         specialization.push_str("#define TI_LINEAR_MAPS 1\n");
@@ -1114,6 +1169,7 @@ mod tests {
             layers: false,
             nee_feedback: false,
             sky_patches: false,
+            flat_sky: false,
             nee_segment_footprint: false,
             tile_record: false,
             film_single: false,
@@ -1145,6 +1201,10 @@ mod tests {
             standard: false,
             base_map_only: false,
             linear_maps: false,
+            point_maps: false,
+            point_color: false,
+            point_dielectric: false,
+            directional_analytics: false,
             core_maps: false,
             core_repeat: false,
             simple_lobes: false,
@@ -1261,6 +1321,41 @@ mod tests {
         };
         assert!(f.can_queue_rays(layout));
         assert_eq!(f.local_stride(layout), 184);
+        // A level-zero open interface needs neither a medium stack nor a
+        // texture footprint. Keep its exact contact and MIS direction.
+        let open = Features {
+            open_only: true,
+            point_maps: true,
+            sky_patches: false,
+            ..f
+        };
+        assert!(open.can_queue_rays(layout));
+        assert_eq!(open.local_stride(layout), 116);
+        for other in [
+            Features {
+                open_only: false,
+                ..open
+            },
+            Features {
+                point_maps: false,
+                ..open
+            },
+            Features {
+                local_single: false,
+                ..open
+            },
+            Features {
+                layers: true,
+                ..open
+            },
+            Features { nrc: true, ..open },
+            Features {
+                nee_segment_footprint: true,
+                ..open
+            },
+        ] {
+            assert!(!other.can_queue_rays(layout));
+        }
         assert_eq!(
             Features {
                 hit_resume: false,

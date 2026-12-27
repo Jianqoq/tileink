@@ -6,7 +6,11 @@ float3 ti_sky_rotate(float3 v,float3 axis){
 // uniformly in the texel. The small uniform sphere component retains
 // support even if adding a dim texel did not advance a float CDF.
 void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
+#if TI_FLAT_SKY
+    const uint w=1u,h=1u;
+#else
     uint w=settings.sky_extent.x,h=settings.sky_extent.y;
+#endif
     const float pi=3.141592654f,uniform_part=0.015625f;
     float total=TI_LOAD(sky,uint2(w,h-1u)).z;
     bool uniform_draw=u.x<uniform_part||total<=0.0f;
@@ -16,6 +20,7 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
         y=min(h-1u,uint(acos(1.0f-2.0f*u.y)*float(h)/pi));
     }else{
         uint hi=h;
+#if !TI_FLAT_SKY
         if(settings.sky_extent.z!=0u){
             uint b=min(min(h-2u,settings.sky_extent.z-1u),uint(u.y*float(settings.sky_extent.z)));
             uint span=TI_BITCAST(TI_LOAD(sky,uint2(w,b)).w);
@@ -27,6 +32,7 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
             if(TI_LOAD(sky,uint2(w,mid-1u)).z<=row_sample)y=mid;
             else hi=mid;
         }
+#endif
     }
     float4 row=TI_LOAD(sky,uint2(w,y));
     float prev_y=y>0u?TI_LOAD(sky,uint2(w,y-1u)).z:0.0f;
@@ -36,6 +42,7 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
     if(uniform_draw)x=min(w-1u,uint(longitude*float(w)));
     else{
         uint hi=w;
+#if !TI_FLAT_SKY
         if(settings.sky_extent.w!=0u){
             uint b=min(settings.sky_extent.w-1u,uint(column*float(settings.sky_extent.w)));
 #if TI_DISTANT_PATH
@@ -55,6 +62,7 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
             if(TI_LOAD(sky,uint2(mid-1u,y)).w<=col_sample)x=mid;
             else hi=mid;
         }
+#endif
     }
     float4 texel=TI_LOAD(sky,uint2(x,y));
     float prev_x=x>0u?TI_LOAD(sky,uint2(x-1u,y)).w:0.0f;
@@ -69,7 +77,13 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
     float angle=2.0f*pi*longitude;
     dir=ti_sky_rotate(float3(radial*cos(angle),clamp(cosine,-1.0f,1.0f),radial*sin(angle)),settings.sky_rotation.xyz);
     rgb=texel.xyz;
+#if TI_FLAT_SKY
+    // A single texel covers the sphere. Preserve the original draw and
+    // rotation, including rounding at the boundaries of the uniform mix.
+    const float importance=0.25f/pi;
+#else
     float importance=row.x>0.0f&&total>0.0f?(dy/total)*(dx/row.x)/solid_angle:0.0f;
+#endif
 #if TI_ORDERED_MATH
     pdf=total>0.0f?mad(uniform_part,0.25f/pi-importance,importance):0.25f/pi;
 #else
