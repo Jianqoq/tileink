@@ -66,6 +66,7 @@ def light(kind, energy, origin, toward):
     else:
         lamp.data.shape = "RECTANGLE"
         lamp.data.size, lamp.data.size_y = 2., 1.25
+    return lamp
 
 
 def wires():
@@ -477,6 +478,61 @@ def mirror_pan(*, luminous=False):
     light("SUN", 2., (-3., -6., 5.), (.3, -1., -.7))
 
 
+def glossy_pair(*, closeup=False, spherical=False):
+    """Two finite sources reflected first by a sphere and then by a rough ring."""
+    if closeup:
+        # Look up at the faint streak inside the upper arc. The bright
+        # reflection on the outside of the ring is a separate control.
+        camera((.826, -1.1975, 1.4815), (.2795834, -.43356794, 1.82477353))
+    else:
+        camera((2.3, -7.6, 3.45), (0., 0., 1.55))
+    scene = bpy.context.scene
+    scene.camera.data.sensor_fit = "VERTICAL"
+    scene.camera.data.lens = scene.camera.data.sensor_height / (2 * math.tan(.59 / 2))
+    bg = scene.world.node_tree.nodes["Background"]
+    bg.inputs["Color"].default_value = (.22, .24, .265, 1.)
+    for xyz, rgb, width, radius in (((-3, -2, 5.7), (175, 152, 129), 1.15, .65),
+                                    ((3, -1, 3.4), (24, 32, 43), .76, .43)):
+        if spherical:
+            lamp = link("Sphere", bpy.data.lights.new("Sphere", "POINT"))
+            lamp.location = xyz
+            lamp.data.shadow_soft_size = radius
+            lamp.data.color = tuple(v/max(rgb) for v in rgb)
+            lamp.data.energy = 4 * math.pi * max(rgb)
+            continue
+        lamp = link("Softbox", bpy.data.lights.new("Softbox", "AREA"))
+        lamp.location = xyz
+        lamp.rotation_euler = (Vector((.55, -.54, .88))-lamp.location).to_track_quat("-Z", "Y").to_euler()
+        lamp.data.shape, lamp.data.size = "SQUARE", width
+        lamp.data.color = tuple(v/max(rgb) for v in rgb)
+        lamp.data.energy = math.pi * max(rgb)
+    neutral = material("Studio", (.44, .48, .47), .4)
+    box(neutral, (0, 0, .315), (20, 20, .2))
+    box(neutral, (0, 3.7, 4), (20, .3, 8))
+    for i in range(42):
+        box(neutral, (-6 + .18*i, 3.475, 3.5), (.11, .2, 7))
+    # Fixed vertex and face order avoids changes in the smooth normals.
+    verts, faces = [], []
+    for i in range(120):
+        a = math.tau*i/120
+        for j in range(40):
+            b = math.tau*j/40
+            radius = 1.1 + .325*math.cos(b)
+            verts.append((.2 + radius*math.cos(a), .38 - .325*math.sin(b),
+                          1.839 + radius*math.sin(a)))
+            k, n = i*40, (i+1)%120*40
+            m = (j+1)%40
+            faces.append((k+j, n+j, n+m, k+m))
+    ring = mesh("Glossy ring", verts, faces, material("Jade", (.028, .28, .215), .2, .3))
+    for poly in ring.data.polygons:
+        poly.use_smooth = True
+    for mat, center, radius in ((material("Metal", (.98, .56, .215), .15, 1.), (.55, -.54, .88), .465),
+                                (material("Ivory", (.85, .79, .7), .34), (-.82, -.48, 1.045), .63)):
+        smooth_sphere(mat, 0.)
+        sphere = bpy.context.object
+        sphere.location, sphere.scale = center, (radius/1.1,)*3
+
+
 def covered():
     # The luminaires stay visible to the camera. A clear closed cover
     # intercepts the path from each luminous patch to the painted wall.
@@ -491,7 +547,10 @@ BUILD = dict(wires=wires, grove=grove, courtyard=courtyard, studio=studio, thick
              glass_gallery=glass_gallery, glass_distance=lambda: glass_gallery(True),
              sign=sign, glazing=glazing, covered=covered, housing=housing, fixture_side=fixture_side,
              fixture_normal=fixture_normal, relight=relight, mirror_pan=mirror_pan,
-             mirror_ink=lambda: mirror_pan(luminous=True))
+             mirror_ink=lambda: mirror_pan(luminous=True), glossy_pair=glossy_pair,
+             glossy_arc=lambda: glossy_pair(closeup=True),
+             point_pair=lambda: glossy_pair(spherical=True),
+             point_arc=lambda: glossy_pair(closeup=True, spherical=True))
 
 
 def create(name):

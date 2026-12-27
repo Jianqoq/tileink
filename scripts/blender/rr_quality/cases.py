@@ -36,6 +36,10 @@ FRAMES = {
     "glass_distance": (23, 24, RUN_FRAMES),
     "mirror_pan": (23, 24, RUN_FRAMES),
     "mirror_ink": (23, 24, RUN_FRAMES),
+    "glossy_pair": (8, 24, 29, RUN_FRAMES),
+    "glossy_arc": (8, 24, 29, RUN_FRAMES),
+    "point_pair": (8, 24, 29, RUN_FRAMES),
+    "point_arc": (8, 24, 29, RUN_FRAMES),
     "housing": (8, 24, RUN_FRAMES),
     "fixture_side": (8, 24, RUN_FRAMES),
     "fixture_normal": (8, 24, RUN_FRAMES),
@@ -82,6 +86,12 @@ REGIONS = {
                        deep_reflection=(380, 690, 1540, 850),
                        surface_marks=(682, 192, 1250, 347),
                        frame_edge=(96, 134, 180, 947)),
+    "glossy_pair": dict(double_reflection=(1130, 600, 1199, 648),
+                        adjacent_finish=(1161, 551, 1216, 589),
+                        direct_glints=(1011, 663, 1121, 709)),
+    "glossy_arc": dict(inner_streak=(790, 150, 924, 366),
+                       dark_finish=(684, 201, 756, 306),
+                       bright_edge=(634, 15, 739, 131)),
     "sign": dict(lamp=(942, 446, 978, 468), pool=(951, 494, 969, 510),
                  falloff=(912, 474, 1008, 544), unlit_side=(1028, 494, 1046, 510)),
     "fixture_side": dict(side=(967, 513, 975, 528), support=(978, 519, 988, 523),
@@ -99,11 +109,15 @@ REGIONS["covered"] = dict(REGIONS["sign"], cover=(943, 459, 977, 468))
 REGIONS["mirror_ink"] = dict(REGIONS["mirror_pan"], luminous_arcs=(648, 407, 1272, 725))
 REGIONS["relight"] = dict(REGIONS["sign"], distant_rails=(1152, 175, 1432, 322))
 REGIONS["fixture_normal"] = dict(REGIONS["fixture_side"])
+REGIONS["point_pair"] = dict(REGIONS["glossy_pair"])
+REGIONS["point_arc"] = dict(REGIONS["glossy_arc"],
+                            streak_falloff=(835, 202, 872, 242))
 LIGHT_CASES = ("sign", "covered", "housing", "fixture_side", "fixture_normal", "relight")
 
 REGIONS["window_drift"] = REGIONS["window_pan"].copy()
 LOCAL_CASES = (*LIGHT_CASES, "glazing", "window_pan", "window_drift", "glass_gallery", "glass_distance",
-               "mirror_pan", "mirror_ink")
+               "mirror_pan", "mirror_ink", "glossy_pair", "glossy_arc",
+               "point_pair", "point_arc")
 
 
 def ref_name(name, frame):

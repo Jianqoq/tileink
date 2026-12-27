@@ -45,7 +45,15 @@ Native 1920 × 1080, full Path, six bounces, RR F, 1 and 4 SPP, DX12 and Vulkan.
 | glass_distance | Same gallery at 38.8 m with matched projected frame velocity | 23, 24, 30 | 23, 24 |
 | mirror_pan | Lateral motion past a polished mirror, reflected bars at two distances, fixed marks and frame edge | 23, 24, 30 | 23, 24 |
 | mirror_ink | The same move with an emissive texture on the mirror itself, including black gaps and single-channel color | 23, 24, 30 | 23, 24 |
+| glossy_pair | Fixed camera, two softboxes reflected by a gold sphere into a glossy ring, adjacent finish and direct highlights | 8, 24, 29, 30 | 24 |
+| glossy_arc | Close view of the inside of the ring, faint reflected highlight, adjacent darker finish and bright edge | 8, 24, 29, 30 | 24 |
+| point_pair | Same two-reflection path as glossy_pair under finite-radius point lights | 8, 24, 29, 30 | 24 |
+| point_arc | Upper arc under the same two spherical emitters | 8, 24, 29, 30 | 24 |
 | automotive | Front and rear glass, reflected wall joints, neighboring flat glass, side window and mirror housing | 24, 30 | 24 |
+
+Run `--case point_arc point_pair glossy_arc glossy_pair --backend dx12 vulkan --check` for the two cameras and both emitter types. The point cases use radii of 0.65 and 0.43 scene units. Keep the four 4096 SPP Cycles images and their limits separate. A rectangular softbox and a sphere illuminate the same subject differently. See the [continuous Demo measurements](../../../docs/native/experiments/jade-scatter.md) for the full temporal comparison.
+
+The `point_arc` case includes `streak_falloff` on the dim side of the inner reflection. It measures the dark contour that can appear when a sampling proposal turns on abruptly. A lower frame difference in the bright center can coincide with a worse gradient here. Use the same Cycles reference for both regions. See the [cross-section measurements](../../../docs/native/experiments/jade-pulse.md).
 
 ### Window motion
 
@@ -73,6 +81,8 @@ The five trajectories include a lateral translation of 11.25 mm per frame and ax
 The 220 window limits retain the lower error for each entry from the original and revised guides. Neither run passes all entries. See [the motion experiment](../../../docs/native/experiments/bistro-window-motion.md) for the per-region tradeoffs and the separate car check.
 
 ### Mirror motion
+
+Run `--case glossy_pair --backend dx12 vulkan --check` for stationary curved reflections. Bake the local `glossy_pair-24.exr` at 4096 SPP with the reference command below, then verify its digest. The pose stays fixed. Inspect frames 29 and 30 together for short-term fluctuation. The 240 limits keep the lowest error per measurement across the 8-position, 32-position and revised reflection sampling runs. No version meets all of them. The [Jade Studio comparison](../../../docs/native/experiments/jade-glints.md) also measures continuous windows at the original resolution.
 
 Run `--case mirror_pan --backend dx12 vulkan --check`. The camera moves 35 mm per frame through frame 24, then stops. Only the reflection shows the rails behind the camera. The mirror uses the Surface and AutoLow guide settings. Check motion between frames 23 and 24 separately from the settled result at frame 30. The foreground marks are opaque geometry. The [Bistro diagnosis](../../../docs/native/experiments/bistro-mirror-motion.md) also checks emissive ink sharing a material with a reflection.
 
@@ -125,3 +135,21 @@ The separate valley metric uses the cosine similarity of gradients. It has diffe
 3. Inspect new EXRs and their settings. Use Cycles OptiX, a box pixel filter, six bounces, no adaptive termination, clamping, denoising, compositing or motion blur. The defaults are seed 17 and 4096 SPP. Record any higher-sample fixtures in `REFERENCE_OVERRIDES` and the manifest. Keep the reference files locally and version their SHA-256 digests. Do not upload models or images. Preserve the existing reference set. Changes to a previously scored view require a distinct case.
 4. Render affected cases on both backends with `--check --save-images`. Missing keys intentionally fail after writing the measurements. Confirm that the original issue is detected and the fix reproduces in a fresh process. Add only the new keys from the accepted, reproducible measurements. Run the same check again and inspect the diff.
 5. For scoring or metadata changes, run `python -B -m unittest discover -s scripts/blender/rr_quality -p test_metrics.py` with NumPy installed.
+
+## Local Riverbend foliage
+
+Use the two original local scene bundles and their separate linear Cycles 4096 SPP captures. The runner checks SHA-256 for every bundle and reference. It needs Python 3.11 or newer with NumPy, hard-link support in the scene directory and the native workers in `TILEINK_BLENDER_DX12` and `TILEINK_BLENDER_VULKAN`. Set `TILEINK_DLSS_RR` to the RR bridge and place its runtime dependencies on the search path.
+
+```sh
+python scripts/blender/rr_quality/riverbend.py artifacts/Tileink-Riverbend-Report/scenes artifacts/Tileink-RR-Quality --output target/riverbend-run.csv
+```
+
+The check uses a fixed 1080p camera, full-resolution RR F, 1 and 4 SPP, six bounces, roulette at 0.25, original geometry, and no radiance cache. Frames 30 and 61 are separate checkpoints. There is no adjacent-frame score. The 96 rows cover two scenes, both backends and six regions at each checkpoint and sample count. Every measured RGB, gradient and 99th-percentile luminance error must satisfy [the saved minimum](riverbend.csv). A failure returns a nonzero status. For isolation use `--scene Classic` or `--backend vulkan`. Keep raw scene data and references local. See [the acquisition notes and current exceptions](../../../docs/native/experiments/riverbend-recovery.md).
+
+The static material exporter produces different input textures and a different scene digest. Keep the frozen-bundle check above and additionally check the converted bundles against [their own minima](riverbend_converted.csv). Both checks use the same per-scene Cycles files and the same poses, regions, sample counts and scoring code. The converted limits cannot substitute for the frozen limits.
+
+```sh
+python scripts/blender/rr_quality/riverbend.py artifacts/Tileink-Riverbend-Report/converted artifacts/Tileink-RR-Quality --converted --output target/riverbend-converted-check.csv
+```
+
+The local bundles are static, with no wind or water simulation. Keep output paths distinct and use a new file for each measurement.
