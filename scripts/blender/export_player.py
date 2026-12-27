@@ -158,6 +158,46 @@ def prepare_props(scene_file):
     return lights
 
 
+def capture_render_graph(scene, cache, size):
+    """Let Blender evaluate the active layer with final visibility and modifiers."""
+    frames = []
+    errors = []
+
+    class PlayerExport(bpy.types.RenderEngine):
+        bl_idname = "TILEINK_PLAYER_EXPORT"
+        bl_label = "Tileink scene export"
+        bl_use_preview = False
+        bl_use_shading_nodes_custom = False
+
+        def render(self, depsgraph):
+            try:
+                if depsgraph.mode != 'RENDER':
+                    raise ValueError("Expected a final render dependency graph")
+                camera = tileink.camera_for(depsgraph.scene_eval, depsgraph, size)
+                frames.append(cache.export(depsgraph, camera, size))
+            except Exception as exc:
+                # Blender normally logs callback exceptions without making
+                # the calling Python script fail.
+                errors.append(exc)
+
+    render = scene.render
+    old = render.engine, render.use_compositing, render.use_sequencer
+    layer = bpy.context.view_layer.name
+    bpy.utils.register_class(PlayerExport)
+    try:
+        render.engine = PlayerExport.bl_idname
+        render.use_compositing = render.use_sequencer = False
+        bpy.ops.render.render(layer=layer, write_still=False)
+        if errors:
+            raise errors[0]
+        if len(frames) != 1:
+            raise ValueError("Expected exactly one rendered scene layer")
+        return frames[0]
+    finally:
+        render.engine, render.use_compositing, render.use_sequencer = old
+        bpy.utils.unregister_class(PlayerExport)
+
+
 def export(args):
     dst = args.folder.resolve()
     if args.max_texture_edge < 0:
@@ -193,6 +233,8 @@ def export(args):
     size = [scene.render.resolution_x, scene.render.resolution_y]
 
     def capture(cache):
+        if args.render_graph:
+            return capture_render_graph(scene, cache, size)
         graph = bpy.context.evaluated_depsgraph_get()
         return cache.export(graph, tileink.camera_for(graph.scene_eval, graph, size), size)
 
@@ -210,6 +252,11 @@ def export(args):
             import_scene(frame, stage, args.rtxpt_scene)
             for path in list(package_files(stage, frame)):
                 path.rename(dst / path.name)
+    elif args.render_graph and not args.rtxpt_materials and getattr(args, "static_materials", True):
+        from tileink.static_materials import StaticCache, baked_fields
+        cache = StaticCache(dst)
+        with baked_fields(scene, args.max_texture_edge, cache.warnings):
+            frame = capture(cache)
     else:
         cache = tileink.SceneCache(dst)
         frame = capture(cache)
@@ -221,14 +268,33 @@ def export(args):
         raise ValueError("Bake simulation geometry before exporting a static scene")
     for warning in sorted(cache.warnings):
         print(warning)
+    # The player reads one evaluated pose. Keep indexed topology, without
+    # allocating live deformation streams for meshes that cannot change.
+    if args.render_graph:
+        for obj in frame["objects"]:
+            obj.pop("pose", None)
+    del cache
     manifest = dst / 'scene.json'
-    manifest.write_text(json.dumps(frame, allow_nan=False, separators=(',', ':')), encoding='utf-8')
-    print(f"Saved {manifest} ({len(frame['objects'])} instances, {len(frame['images'])} textures, {len(frame['lights'])} lights)")
+    # Do not hold a second copy of a large instance list as a single string.
+    objects = frame.pop("objects")
+    encode = json.JSONEncoder(allow_nan=False, separators=(',', ':')).encode
+    with manifest.open("w", encoding="utf-8") as stream:
+        stream.write(encode(frame)[:-1] + ',"objects":[')
+        for start in range(0, len(objects), 2048):
+            if start:
+                stream.write(",")
+            stream.write(encode(objects[start:start + 2048])[1:-1])
+        stream.write("]}")
+    print(f"Saved {manifest} ({len(objects)} instances, {len(frame['images'])} textures, {len(frame['lights'])} lights)")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
+    parser.add_argument("--render-graph", action="store_true",
+                        help="Evaluate render visibility and modifiers for a static snapshot")
+    parser.add_argument("--static-materials", action=argparse.BooleanOptionalAction, default=True,
+                        help="Recover procedural base colors for local render-graph snapshots")
     parser.add_argument("--tone-map", choices=("Aces", "Hable"), default="Aces",
                         help="SDR display curve for the native viewport")
     parser.add_argument("--auto-exposure", type=float, nargs=2, metavar=("MIN", "MAX"),

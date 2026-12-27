@@ -1,5 +1,7 @@
 # Tileink for Blender
 
+The exporter preserves the Radius of Blender point lights. A positive radius gives the light a finite extent for shadows and glossy reflections. Set Radius to zero for an ideal point source.
+
 The Windows x64 extension supplies a Blender render engine with F12 output and a perspective Rendered viewport. It was tested with Blender 5.3.1 on an RTX 4090. The manifest targets Blender 5.0 and later. The example worker is built locally from this repository for each graphics API.
 
 For a generated wind test with fully modeled leaves, attached branches and animated grass, see the [Blender tree study](wind_trees/README.md). Its files stay independent of the extension and can also be rendered in Cycles.
@@ -18,15 +20,25 @@ The worker requires a supported hardware ray query device and Tileink's normal s
 
 ### Standalone scene player on Windows
 
-Check out the private [tileink_demo](https://github.com/Jianqoq/tileink_demo) repository beside Tileink. Export one evaluated frame from a trusted Blender scene with an active perspective camera. Run these commands from the repository root. Use an empty output directory and keep the binary assets beside `scene.json`.
+Check out the private [tileink_demo](https://github.com/Jianqoq/tileink_demo) repository beside Tileink. In the Demo choose **F12 → Rendering → Scene → Open scene** and select a trusted local `.blend` or `scene.json`. **Add folder** lists projects without opening each one. For a direct launch from the Tileink root, run
 
 ```powershell
-& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
+cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- "D:/Scenes/Demo.blend" --size 1920x1080
+```
+
+Direct import runs the installed Blender in the background with factory settings and automatic script execution disabled. For a portable setup, set `TILEINK_BLENDER` to the absolute path of `blender.exe` and `TILEINK_BLENDER_EXPORTER` to the absolute path of `scripts/blender/export_player.py`. Keep the Python package next to the script. The Demo also checks the Windows file association, PATH and Blender Foundation install folders for Blender, and checks the executable's `blender` subfolder and the sibling Tileink checkout for the exporter.
+
+Save a centered perspective camera and bake simulations first. The imported frame uses the active view layer's render visibility and final modifiers. Camera movement remains interactive. Geometry and simulations stay at that pose. Only the bridge's supported material nodes are translated. For a world mixing a separate camera sky with the lighting sky using **Is Camera Ray**, the bridge uses the lighting sky for both. A large project may need several GiB of temporary storage. Switching away cancels pending conversion and releases temporary files when the scene is discarded.
+
+To avoid rerunning Blender for repeat launches, export a bridge v2 package into an empty folder. Keep the binary assets beside `scene.json`. Pass `--render-graph` for the same render evaluation as direct import. Omitting that flag retains the original viewport evaluation.
+
+```powershell
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo --render-graph
 cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo --size 1280x720
 cargo run --release --no-default-features --features vulkan --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo
 ```
 
-The Rust app loads a bridge v2 package locally. Without a path, click the empty viewport to open a scene or press F12 to add a folder. It uses the original mesh detail, Path, 1 SPP and six bounces. RAW is the default export. To use RR F, configure `TILEINK_DLSS_RR` with the absolute path to your local bridge and pass `--rr` at export or launch. Use `--raw` at launch to override the package. Bake plugin simulation geometry first. The demo can replay exported emissive keyframes. It does not run Blender or re-evaluate simulations.
+Package playback runs without Blender and can replay exported emissive keyframes. The default export uses original mesh detail, Path, 1 SPP, six bounces and RAW. Configure `TILEINK_DLSS_RR` with the absolute path to your local bridge and pass `--rr` at export or `--rr-f` at launch for RR F. Use `--raw` to override reconstruction. On supported hardware `--mg` selects cluster acceleration. `--lod-error 0` keeps original geometry and `--lod-error 1` requests continuous detail at a one-pixel tolerance. These controls are independent.
 
 For a Blender import retaining the original glTF UVs and source names, add `--rtxpt-scene "D:/Assets/demo.scene.json"` to the export command. Set `RTXPTModel` on the material and use `RTXPTMaterial` if the name changed. The importer checks `Materials/demo.scene/` before `Materials/` next to the JSON. It reads original 2D DX10 BC7 mip chains, restores the original V coordinate before tangent generation, and converts the specular/gloss maps at shading time. Keep the local asset tree intact during export. Materials without a match keep Blender inputs. The LDR resize option does not shrink the original DDS data. Use this option separately from `--rtxpt-materials`.
 

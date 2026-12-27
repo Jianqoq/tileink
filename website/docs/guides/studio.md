@@ -101,12 +101,18 @@ cargo run --locked --release --manifest-path ../tileink_runtime/games/breakwater
 
 ## 用 Rust 窗口漫游 Blender 场景
 
+在 Windows 的 [tileink_demo](https://github.com/Jianqoq/tileink_demo) 中按 **F12 → Rendering → Scene → Open scene**，直接选择本机可信的 `.blend` 或 `scene.json`。也可用 **Add folder** 添加文件夹。选择工程后，Demo 在后台启动本机 Blender，禁用脚本自动运行，按渲染可见性和最终修改器导入保存时的当前帧。请设置居中的透视相机并提前烘焙模拟。可以自由移动相机，几何和流体停留在导入的姿态。
+
 在 Demo 的 **F12 → Rendering → Reference** 启用 **Progressive** 后，停下相机即可逐步生成参考图。点击 **Select region** 拖框，拖动 **Wipe** 分界或切换 **Error heatmap** 检查差异。用 **Noise heatmap** 或 **Confidence** 判断参考图是否稳定，点选 **Pixel Inspector** 可查看并导出单像素数据。详见[交互式参考渲染](../architecture/sampling.md#交互式-reference)。
 
-Windows 上可先把当前帧导出到空目录，之后独立运行 [tileink_demo](https://github.com/Jianqoq/tileink_demo)。保留 `scene.json` 同目录中的网格和贴图。运行时无需启动 Blender。
+Demo 会查找 Windows 文件关联和常用安装目录。也可以把 `TILEINK_BLENDER` 设为 `blender.exe` 的绝对路径，把 `TILEINK_BLENDER_EXPORTER` 设为 `scripts/blender/export_player.py` 的绝对路径。大型工程需要数 GiB 临时空间。仅转换桥接支持的材质节点。相机射线单独使用天空时，导入器使用照明分支作为背景。
+
+本地静态导入支持为无 UV 的规则四边形网格烘焙程序底色。部分不支持的调色节点下也可以保留唯一的 UV 底色贴图。烘焙只在 Blender 导入时执行，额外贴图会增加载入时间和显存用量。已有场景包需要重新导出。导出命令加上 `--no-static-materials` 可使用原来的材质转换方式。
+
+经常打开的场景可以先导出到空目录，之后无需启动 Blender。保留 `scene.json` 同目录中的网格和贴图。
 
 ```powershell
-& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo --render-graph
 cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo
 ```
 

@@ -91,12 +91,18 @@ Scene weather controls time of day, clouds, wind and fog. The optional asynchron
 
 ## Explore a Blender scene in a Rust window
 
+On Windows, use **F12 → Rendering → Scene → Open scene** in the Demo to open a trusted local `.blend` or `scene.json`. Use **Add folder** to list projects. Selecting a Blender file starts a background Blender process with automatic script execution disabled. The saved frame uses render visibility and final modifiers. Save a centered perspective camera and bake simulations first. You can move the camera while geometry and fluids stay at the imported pose.
+
 Enable **Progressive** under **F12 → Rendering → Reference** in the Demo. Hold the camera still, drag a rectangle with **Select region**, then slide the **Wipe** divider or switch to **Error heatmap**. Check **Noise heatmap** or **Confidence**, then use **Pixel Inspector** to inspect and export one pixel. See [interactive reference rendering](../architecture/sampling.md#interactive-reference-rendering).
 
-On Windows, export the current frame into an empty folder. Keep the meshes and textures beside `scene.json`. The standalone player runs without Blender.
+The Demo checks the Windows file association and common install locations. You can also set `TILEINK_BLENDER` to the absolute path of `blender.exe` and `TILEINK_BLENDER_EXPORTER` to the absolute path of `scripts/blender/export_player.py`. Large projects can require several GiB of temporary space. Only supported material nodes transfer. Worlds using a separate camera sky use the lighting sky for the background.
+
+For local static snapshots, the exporter can bake procedural base colors on regular quad grids without UVs and retain the unique UV color texture under some unsupported tint operations. Blender evaluates the color during import. Additional textures can increase load time and VRAM. Previously exported bundles need a fresh export. To use the previous material conversion, add `--no-static-materials` to the export command.
+
+For repeat launches, export the current frame into an empty folder. Keep the meshes and textures beside `scene.json`. Package playback runs without Blender.
 
 ```powershell
-& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo
+& "F:/Blender/blender.exe" -b --factory-startup --disable-autoexec "D:/Scenes/Demo.blend" --python-exit-code 1 -P scripts/blender/export_player.py -- target/scene-player/Demo --render-graph
 cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo
 ```
 

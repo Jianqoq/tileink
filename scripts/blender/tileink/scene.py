@@ -387,7 +387,7 @@ def lamp(obj, matrix):
         kind = {"Spot": dict(position=position, direction=direction,
                            inner=angle * (1 - max(data.spot_blend, 0.0001)), outer=angle)}
     else:
-        kind = {"Point": dict(position=position)}
+        kind = {"Point": dict(position=position, radius=data.shadow_soft_size)}
     return kind, [v / (4 * math.pi) for v in rgb]
 
 
@@ -622,9 +622,21 @@ class SceneCache:
         if not bg or bg.type != "BACKGROUND":
             return dict(default, sky=list(world.color))
         strength = bg.inputs["Strength"].default_value
-        source = incoming(bg.inputs["Color"])
+        color = bg.inputs["Color"]
+        source = incoming(color)
+        # A single environment drives both lighting and the visible sky.
+        # For Light Path -> Is Camera Ray, the zero branch lights the scene.
+        if (source and source.type == "MIX" and source.data_type == "RGBA"
+                and source.blend_type == "MIX" and not source.mute):
+            factor = source.inputs[0]
+            control = incoming(factor)
+            if (control and control.type == "LIGHT_PATH" and not control.mute
+                    and factor.links[0].from_socket == control.outputs["Is Camera Ray"]):
+                color = next(pin for pin in source.inputs if pin.enabled and pin.name == "A")
+                source = incoming(color)
+                self.warnings.add("World: using the lighting environment for the camera background")
         if not source:
-            return dict(default, sky=[x * strength for x in bg.inputs["Color"].default_value[:3]])
+            return dict(default, sky=[x * strength for x in color.default_value[:3]])
         if source.type == "VECT_MATH" and source.operation == "MAXIMUM":
             source = incoming(source.inputs[0])
         if not source or source.type != "TEX_ENVIRONMENT" or not source.image:
