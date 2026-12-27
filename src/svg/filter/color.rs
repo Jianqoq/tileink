@@ -5,21 +5,13 @@ use crate::{
         COMPONENT_TRANSFER_TABLE_LEN, COMPONENT_TRANSFER_TABLE_SIZE, ComponentTransferTable,
     },
 };
+use usvg::filtra_types as ft;
 
-#[allow(
-    clippy::expect_used,
-    reason = "usvg normalizes color matrices to exactly twenty coefficients before lowering"
-)]
-pub(super) fn color_matrix_to_filter(matrix: &usvg::filter::ColorMatrixKind) -> Option<Filter> {
+pub(super) fn color_matrix_to_filter(matrix: &ft::ColorMatrix) -> Option<Filter> {
     match matrix {
-        usvg::filter::ColorMatrixKind::Saturate(amount) => Some(Filter::Saturate(amount.get())),
-        usvg::filter::ColorMatrixKind::HueRotate(angle) => Some(Filter::HueRotate(*angle)),
-        usvg::filter::ColorMatrixKind::Matrix(values) => {
-            // usvg normalizes every matrix to twenty coefficients. Capture that
-            // contract once; recognition and copying cannot encounter short rows.
-            let values: &[f32; 20] = values.as_slice().try_into().expect(
-                "usvg normalizes color matrices to exactly twenty coefficients before lowering",
-            );
+        ft::ColorMatrix::Saturate(amount) => Some(Filter::Saturate(amount.clamp(0.0, 1.0))),
+        ft::ColorMatrix::HueRotate(angle) => Some(Filter::HueRotate(*angle)),
+        ft::ColorMatrix::Matrix(values) => {
             if matrix_is_identity(values) {
                 None
             } else if let Some(amount) = standard_grayscale_amount(values) {
@@ -30,20 +22,18 @@ pub(super) fn color_matrix_to_filter(matrix: &usvg::filter::ColorMatrixKind) -> 
                 Some(Filter::ColorMatrix(*values))
             }
         }
-        usvg::filter::ColorMatrixKind::LuminanceToAlpha => Some(Filter::ColorMatrix([
+        ft::ColorMatrix::LuminanceToAlpha => Some(Filter::ColorMatrix([
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2126,
             0.7152, 0.0722, 0.0, 0.0,
         ])),
     }
 }
 
-pub(super) fn component_transfer_to_filter(
-    transfer: &usvg::filter::ComponentTransfer,
-) -> Option<Filter> {
-    let r = transfer.func_r();
-    let g = transfer.func_g();
-    let b = transfer.func_b();
-    let a = transfer.func_a();
+pub(super) fn component_transfer_to_filter(transfer: &ft::ComponentTransfer) -> Option<Filter> {
+    let r = &transfer.red;
+    let g = &transfer.green;
+    let b = &transfer.blue;
+    let a = &transfer.alpha;
 
     if transfer_is_identity(r)
         && transfer_is_identity(g)
@@ -81,7 +71,7 @@ pub(super) fn component_transfer_to_filter(
     )))
 }
 
-fn transfer_opacity_amount(transfer: &usvg::filter::TransferFunction) -> Option<f32> {
+fn transfer_opacity_amount(transfer: &ft::TransferFunction) -> Option<f32> {
     if let Some([start, amount]) = transfer_table_pair(transfer) {
         return nearly_eq(start, 0.0).then_some(amount);
     }
@@ -90,9 +80,9 @@ fn transfer_opacity_amount(transfer: &usvg::filter::TransferFunction) -> Option<
 }
 
 fn same_invert_table_rgb(
-    r: &usvg::filter::TransferFunction,
-    g: &usvg::filter::TransferFunction,
-    b: &usvg::filter::TransferFunction,
+    r: &ft::TransferFunction,
+    g: &ft::TransferFunction,
+    b: &ft::TransferFunction,
 ) -> Option<f32> {
     let [r0, r1] = transfer_table_pair(r)?;
     let [g0, g1] = transfer_table_pair(g)?;
@@ -106,9 +96,9 @@ fn same_invert_table_rgb(
 }
 
 fn same_linear_rgb(
-    r: &usvg::filter::TransferFunction,
-    g: &usvg::filter::TransferFunction,
-    b: &usvg::filter::TransferFunction,
+    r: &ft::TransferFunction,
+    g: &ft::TransferFunction,
+    b: &ft::TransferFunction,
 ) -> Option<(f32, f32)> {
     let (rs, ri) = transfer_linear(r)?;
     let (gs, gi) = transfer_linear(g)?;
@@ -117,36 +107,33 @@ fn same_linear_rgb(
         .then_some((rs, ri))
 }
 
-const fn transfer_linear(transfer: &usvg::filter::TransferFunction) -> Option<(f32, f32)> {
+const fn transfer_linear(transfer: &ft::TransferFunction) -> Option<(f32, f32)> {
     match transfer {
-        usvg::filter::TransferFunction::Linear { slope, intercept } => Some((*slope, *intercept)),
+        ft::TransferFunction::Linear { slope, intercept } => Some((*slope, *intercept)),
         _ => None,
     }
 }
 
-fn transfer_table_pair(transfer: &usvg::filter::TransferFunction) -> Option<[f32; 2]> {
+fn transfer_table_pair(transfer: &ft::TransferFunction) -> Option<[f32; 2]> {
     match transfer {
-        usvg::filter::TransferFunction::Table(values) if values.len() == 2 => {
-            Some([values[0], values[1]])
-        }
+        ft::TransferFunction::Table(values) if values.len() == 2 => Some([values[0], values[1]]),
         _ => None,
     }
 }
 
-fn transfer_is_identity(transfer: &usvg::filter::TransferFunction) -> bool {
+fn transfer_is_identity(transfer: &ft::TransferFunction) -> bool {
     match transfer {
-        usvg::filter::TransferFunction::Identity => true,
+        ft::TransferFunction::Identity => true,
         // usvg uses empty vectors for missing or invalid tableValues; treat them as no-op.
-        usvg::filter::TransferFunction::Table(values)
-        | usvg::filter::TransferFunction::Discrete(values)
+        ft::TransferFunction::Table(values) | ft::TransferFunction::Discrete(values)
             if values.is_empty() =>
         {
             true
         }
-        usvg::filter::TransferFunction::Linear { slope, intercept } => {
+        ft::TransferFunction::Linear { slope, intercept } => {
             nearly_eq(*slope, 1.0) && nearly_eq(*intercept, 0.0)
         }
-        usvg::filter::TransferFunction::Table(values) if values.len() == 2 => {
+        ft::TransferFunction::Table(values) if values.len() == 2 => {
             nearly_eq(values[0], 0.0) && nearly_eq(values[1], 1.0)
         }
         _ => false,
@@ -154,10 +141,10 @@ fn transfer_is_identity(transfer: &usvg::filter::TransferFunction) -> bool {
 }
 
 fn component_transfer_table(
-    r: &usvg::filter::TransferFunction,
-    g: &usvg::filter::TransferFunction,
-    b: &usvg::filter::TransferFunction,
-    a: &usvg::filter::TransferFunction,
+    r: &ft::TransferFunction,
+    g: &ft::TransferFunction,
+    b: &ft::TransferFunction,
+    a: &ft::TransferFunction,
 ) -> Box<ComponentTransferTable> {
     let mut table = Box::new([0; COMPONENT_TRANSFER_TABLE_LEN]);
     fill_component_transfer_channel(&mut table, 0, r);
@@ -170,7 +157,7 @@ fn component_transfer_table(
 fn fill_component_transfer_channel(
     table: &mut ComponentTransferTable,
     channel: usize,
-    transfer: &usvg::filter::TransferFunction,
+    transfer: &ft::TransferFunction,
 ) {
     let base = channel * COMPONENT_TRANSFER_TABLE_SIZE;
     for i in 0..COMPONENT_TRANSFER_TABLE_SIZE {
@@ -179,13 +166,13 @@ fn fill_component_transfer_channel(
     }
 }
 
-fn transfer_function_value(transfer: &usvg::filter::TransferFunction, value: f32) -> f32 {
+fn transfer_function_value(transfer: &ft::TransferFunction, value: f32) -> f32 {
     match transfer {
-        usvg::filter::TransferFunction::Identity => value,
-        usvg::filter::TransferFunction::Table(values) => table_transfer_value(values, value),
-        usvg::filter::TransferFunction::Discrete(values) => discrete_transfer_value(values, value),
-        usvg::filter::TransferFunction::Linear { slope, intercept } => slope * value + intercept,
-        usvg::filter::TransferFunction::Gamma {
+        ft::TransferFunction::Identity => value,
+        ft::TransferFunction::Table(values) => table_transfer_value(values, value),
+        ft::TransferFunction::Discrete(values) => discrete_transfer_value(values, value),
+        ft::TransferFunction::Linear { slope, intercept } => slope * value + intercept,
+        ft::TransferFunction::Gamma {
             amplitude,
             exponent,
             offset,

@@ -3,7 +3,8 @@ use crate::{Canvas, shared::image_resource::ImageSource};
 use std::rc::Rc;
 
 fn lower(svg: &str) -> Canvas {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).unwrap();
+    let tree =
+        usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap();
     let mut canvas = Canvas::new(35, 19, 1.0);
     canvas.push_svg(&tree).unwrap();
     canvas

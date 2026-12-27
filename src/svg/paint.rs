@@ -298,14 +298,6 @@ pub(super) const fn color_opacity_to_brush(color: usvg::Color, opacity: f32) -> 
     Brush::Solid(Color::from_rgb8(color.red, color.green, color.blue).multiply_alpha(opacity))
 }
 
-pub(super) fn color_to_rgb(color: usvg::Color) -> [f32; 3] {
-    [
-        f32::from(color.red) / 255.0,
-        f32::from(color.green) / 255.0,
-        f32::from(color.blue) / 255.0,
-    ]
-}
-
 fn opacity_to_u8(opacity: f32) -> u8 {
     (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }

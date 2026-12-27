@@ -10,11 +10,10 @@ use self::{
 use super::{
     SvgBuilder, SvgError,
     geometry::{
-        blend_mode_to_mix, filter_axis_scale, nonzero_rect_to_kurbo, transform_filter_radii,
+        filter_axis_scale, nonzero_rect_to_kurbo, transform_filter_radii,
         transform_filter_radius_x, transform_filter_radius_y, transform_filter_vector,
         transform_rect_to_bounds,
     },
-    paint::color_opacity_to_brush,
 };
 use crate::BlurSampling;
 use crate::{
@@ -24,8 +23,11 @@ use crate::{
         layer::filter::{FilterInput, FilterPrimitive, FilterPrimitiveKind, blur_outset},
     },
 };
-use peniko::kurbo::Affine;
-use std::collections::HashMap;
+use peniko::{
+    Color, Mix,
+    kurbo::{Affine, Rect},
+};
+use usvg::filtra_types as ft;
 
 mod color;
 mod primitives;
@@ -75,9 +77,7 @@ fn svg_filter_layer(
         content_transform,
         filter_bounds,
     );
-    for primitive in filter.primitives() {
-        graph.push_primitive(primitive)?;
-    }
+    graph.push_nodes(filter)?;
     let primitives = graph.into_primitives();
 
     if primitives.is_empty() {
@@ -105,7 +105,6 @@ struct SvgFilterGraphBuilder<'a> {
     filter_bounds: Bounds,
     primitives: Vec<FilterPrimitive>,
     source_regions: Vec<Bounds>,
-    results: HashMap<String, usize>,
 }
 
 struct LoweredSvgFilterPrimitive {
@@ -130,16 +129,17 @@ impl<'a> SvgFilterGraphBuilder<'a> {
             filter_bounds,
             primitives: Vec::new(),
             source_regions: Vec::new(),
-            results: HashMap::new(),
         }
     }
 
-    fn push_primitive(&mut self, primitive: &usvg::filter::Primitive) -> Result<(), SvgError> {
-        let index = self.primitives.len();
-        let lowered = self.lower_primitive(primitive)?;
-        self.primitives.push(lowered.primitive);
-        self.source_regions.push(lowered.source_region);
-        self.results.insert(primitive.result().to_owned(), index);
+    fn push_nodes(&mut self, filter: &usvg::filter::Filter) -> Result<(), SvgError> {
+        // Filtra resolves implicit regions from earlier nodes. Preserve their order:
+        // Input::Result indexes this exact sequence, including identity operations.
+        for (node, rect) in filter.nodes().iter().zip(filter.subregions()) {
+            let lowered = self.lower_primitive(node, rect)?;
+            self.primitives.push(lowered.primitive);
+            self.source_regions.push(lowered.source_region);
+        }
         Ok(())
     }
 
@@ -149,16 +149,22 @@ impl<'a> SvgFilterGraphBuilder<'a> {
 
     fn lower_primitive(
         &mut self,
-        primitive: &usvg::filter::Primitive,
+        node: &ft::Node<usvg::Group>,
+        rect: ft::Rect,
     ) -> Result<LoweredSvgFilterPrimitive, SvgError> {
-        let primitive_rect = nonzero_rect_to_kurbo(primitive.rect());
+        let primitive_rect = Rect::new(
+            f64::from(rect.x),
+            f64::from(rect.y),
+            f64::from(rect.x + rect.width),
+            f64::from(rect.y + rect.height),
+        );
         let region = transform_rect_to_bounds(primitive_rect, self.region_transform);
-        let (input, input2, kind) = match primitive.kind() {
-            usvg::filter::Kind::GaussianBlur(blur) => {
+        let (input, input2, kind) = match &node.primitive {
+            ft::Primitive::GaussianBlur(blur) => {
                 let (std_dev_x, std_dev_y) = transform_filter_radii(
                     self.value_transform,
-                    blur.std_dev_x().get(),
-                    blur.std_dev_y().get(),
+                    blur.std_dev_x.max(0.0),
+                    blur.std_dev_y.max(0.0),
                 );
                 let filter = Filter::Blur {
                     std_dev_x,
@@ -166,87 +172,83 @@ impl<'a> SvgFilterGraphBuilder<'a> {
                     sampling: BlurSampling::default(),
                 };
                 (
-                    self.input(blur.input(), "feGaussianBlur")?,
+                    self.node_input(node, 0, "feGaussianBlur")?,
                     None,
                     FilterPrimitiveKind::Filter(Box::new(filter)),
                 )
             }
-            usvg::filter::Kind::DropShadow(shadow) => {
+            ft::Primitive::DropShadow(shadow) => {
                 let (offset_x, offset_y) =
-                    transform_filter_vector(self.value_transform, shadow.dx(), shadow.dy());
+                    transform_filter_vector(self.value_transform, shadow.dx, shadow.dy);
                 let (std_dev_x, std_dev_y) = transform_filter_radii(
                     self.value_transform,
-                    shadow.std_dev_x().get(),
-                    shadow.std_dev_y().get(),
+                    shadow.std_dev_x.max(0.0),
+                    shadow.std_dev_y.max(0.0),
                 );
                 let filter = Filter::DropShadow {
                     offset_x,
                     offset_y,
                     std_dev: equal_std_dev(std_dev_x, std_dev_y, "anisotropic feDropShadow")?,
-                    brush: color_opacity_to_brush(shadow.color(), shadow.opacity().get()),
+                    brush: filter_brush(shadow.color, shadow.opacity),
                 };
                 (
-                    self.input(shadow.input(), "feDropShadow")?,
+                    self.node_input(node, 0, "feDropShadow")?,
                     None,
                     FilterPrimitiveKind::Filter(Box::new(filter)),
                 )
             }
-            usvg::filter::Kind::ColorMatrix(matrix) => {
-                let kind = filter_to_primitive_kind(color_matrix_to_filter(matrix.kind()));
-                (self.input(matrix.input(), "feColorMatrix")?, None, kind)
+            ft::Primitive::ColorMatrix(matrix) => {
+                let kind = filter_to_primitive_kind(color_matrix_to_filter(matrix));
+                (self.node_input(node, 0, "feColorMatrix")?, None, kind)
             }
-            usvg::filter::Kind::ComponentTransfer(transfer) => {
+            ft::Primitive::ComponentTransfer(transfer) => {
                 let kind = filter_to_primitive_kind(component_transfer_to_filter(transfer));
-                (
-                    self.input(transfer.input(), "feComponentTransfer")?,
-                    None,
-                    kind,
-                )
+                (self.node_input(node, 0, "feComponentTransfer")?, None, kind)
             }
-            usvg::filter::Kind::Blend(blend) => (
-                self.input(blend.input1(), "feBlend")?,
-                Some(self.input(blend.input2(), "feBlend")?),
+            ft::Primitive::Blend(blend) => (
+                self.node_input(node, 0, "feBlend")?,
+                Some(self.node_input(node, 1, "feBlend")?),
                 FilterPrimitiveKind::Blend {
-                    mode: blend_mode_to_mix(blend.mode()),
+                    mode: filter_mix(blend.mode),
                 },
             ),
-            usvg::filter::Kind::Composite(composite) => (
-                self.input(composite.input1(), "feComposite")?,
-                Some(self.input(composite.input2(), "feComposite")?),
+            ft::Primitive::Composite(composite) => (
+                self.node_input(node, 0, "feComposite")?,
+                Some(self.node_input(node, 1, "feComposite")?),
                 FilterPrimitiveKind::Composite {
-                    operator: composite_operator(composite.operator()),
+                    operator: composite_operator(composite.operator),
                 },
             ),
-            usvg::filter::Kind::ConvolveMatrix(convolve) => (
-                self.input(convolve.input(), "feConvolveMatrix")?,
+            ft::Primitive::ConvolveMatrix(convolve) => (
+                self.node_input(node, 0, "feConvolveMatrix")?,
                 None,
-                FilterPrimitiveKind::Filter(Box::new(convolve_matrix_to_filter(convolve))),
+                FilterPrimitiveKind::Filter(Box::new(convolve_matrix_to_filter(convolve)?)),
             ),
-            usvg::filter::Kind::DiffuseLighting(lighting) => (
-                self.input(lighting.input(), "feDiffuseLighting")?,
+            ft::Primitive::DiffuseLighting(lighting) => (
+                self.node_input(node, 0, "feDiffuseLighting")?,
                 None,
                 FilterPrimitiveKind::Filter(Box::new(diffuse_lighting_to_filter(
                     lighting,
                     self.region_transform,
                 ))),
             ),
-            usvg::filter::Kind::DisplacementMap(displacement) => (
-                self.input(displacement.input1(), "feDisplacementMap")?,
-                Some(self.input(displacement.input2(), "feDisplacementMap")?),
+            ft::Primitive::DisplacementMap(displacement) => (
+                self.node_input(node, 0, "feDisplacementMap")?,
+                Some(self.node_input(node, 1, "feDisplacementMap")?),
                 FilterPrimitiveKind::DisplacementMap(displacement_map_to_filter(
-                    displacement,
-                    primitive.color_interpolation(),
+                    *displacement,
+                    node.color_interpolation,
                     self.value_transform,
                 )),
             ),
-            usvg::filter::Kind::Flood(flood) => (
+            ft::Primitive::Flood(flood) => (
                 FilterInput::SourceGraphic,
                 None,
                 FilterPrimitiveKind::Filter(Box::new(Filter::Flood {
-                    brush: color_opacity_to_brush(flood.color(), flood.opacity().get()),
+                    brush: filter_brush(flood.color, flood.opacity),
                 })),
             ),
-            usvg::filter::Kind::Image(image) => (
+            ft::Primitive::Image(image) => (
                 FilterInput::SourceGraphic,
                 None,
                 FilterPrimitiveKind::Image {
@@ -260,47 +262,51 @@ impl<'a> SvgFilterGraphBuilder<'a> {
                     )?,
                 },
             ),
-            usvg::filter::Kind::Merge(merge) => (
+            ft::Primitive::Merge(_) => (
                 FilterInput::SourceGraphic,
                 None,
                 FilterPrimitiveKind::Merge {
-                    inputs: self.inputs(merge.inputs(), "feMerge")?,
+                    inputs: self.inputs(&node.inputs, "feMerge")?,
                 },
             ),
-            usvg::filter::Kind::Morphology(morphology) => (
-                self.input(morphology.input(), "feMorphology")?,
-                None,
-                FilterPrimitiveKind::Filter(Box::new(Filter::Morphology {
-                    radius_x: transform_filter_radius_x(
-                        self.value_transform,
-                        morphology.radius_x().get(),
-                    ),
-                    radius_y: transform_filter_radius_y(
-                        self.value_transform,
-                        morphology.radius_y().get(),
-                    ),
-                    operator: morphology_operator(morphology.operator()),
-                })),
-            ),
-            usvg::filter::Kind::Offset(offset) => {
-                let (dx, dy) =
-                    transform_filter_vector(self.value_transform, offset.dx(), offset.dy());
+            ft::Primitive::Morphology(morphology) => {
+                // Preserve the parser's previous one-unit fallback on each
+                // invalid axis before mapping primitive coordinates to pixels.
+                let radius = |r: f32| if r > 0.0 { r } else { 1.0 };
                 (
-                    self.input(offset.input(), "feOffset")?,
+                    self.node_input(node, 0, "feMorphology")?,
+                    None,
+                    FilterPrimitiveKind::Filter(Box::new(Filter::Morphology {
+                        radius_x: transform_filter_radius_x(
+                            self.value_transform,
+                            radius(morphology.radius_x),
+                        ),
+                        radius_y: transform_filter_radius_y(
+                            self.value_transform,
+                            radius(morphology.radius_y),
+                        ),
+                        operator: morphology_operator(morphology.operator),
+                    })),
+                )
+            }
+            ft::Primitive::Offset(offset) => {
+                let (dx, dy) = transform_filter_vector(self.value_transform, offset.dx, offset.dy);
+                (
+                    self.node_input(node, 0, "feOffset")?,
                     None,
                     FilterPrimitiveKind::Filter(Box::new(Filter::Offset { dx, dy })),
                 )
             }
-            usvg::filter::Kind::SpecularLighting(lighting) => (
-                self.input(lighting.input(), "feSpecularLighting")?,
+            ft::Primitive::SpecularLighting(lighting) => (
+                self.node_input(node, 0, "feSpecularLighting")?,
                 None,
                 FilterPrimitiveKind::Filter(Box::new(specular_lighting_to_filter(
                     lighting,
                     self.region_transform,
                 ))),
             ),
-            usvg::filter::Kind::Tile(tile) => {
-                let input = self.input(tile.input(), "feTile")?;
+            ft::Primitive::Tile(_) => {
+                let input = self.node_input(node, 0, "feTile")?;
                 (
                     input,
                     None,
@@ -309,12 +315,12 @@ impl<'a> SvgFilterGraphBuilder<'a> {
                     },
                 )
             }
-            usvg::filter::Kind::Turbulence(turbulence) => (
+            ft::Primitive::Turbulence(turbulence) => (
                 FilterInput::SourceGraphic,
                 None,
                 FilterPrimitiveKind::Turbulence(turbulence_to_filter(
                     turbulence,
-                    primitive.color_interpolation(),
+                    node.color_interpolation,
                     self.region_transform,
                     self.filter_bounds,
                 )),
@@ -326,8 +332,7 @@ impl<'a> SvgFilterGraphBuilder<'a> {
                 input,
                 input2,
                 region,
-                linear_rgb: primitive.color_interpolation()
-                    == usvg::filter::ColorInterpolation::LinearRGB,
+                linear_rgb: node.color_interpolation == ft::ColorInterpolation::LinearRgb,
                 kind,
             },
             source_region,
@@ -422,28 +427,60 @@ impl<'a> SvgFilterGraphBuilder<'a> {
         }
     }
 
-    fn input(&self, input: &usvg::filter::Input, primitive: &str) -> Result<FilterInput, SvgError> {
-        match input {
-            usvg::filter::Input::SourceGraphic => Ok(FilterInput::SourceGraphic),
-            usvg::filter::Input::SourceAlpha => Ok(FilterInput::SourceAlpha),
-            usvg::filter::Input::Reference(reference) => self
-                .results
-                .get(reference)
-                .copied()
-                .map(FilterInput::Primitive)
-                .ok_or_else(|| SvgError::unsupported(format!("{primitive} input graph"))),
+    fn node_input(
+        &self,
+        node: &ft::Node<usvg::Group>,
+        index: usize,
+        primitive: &str,
+    ) -> Result<FilterInput, SvgError> {
+        let input = node
+            .inputs
+            .get(index)
+            .ok_or_else(|| SvgError::unsupported(format!("{primitive} missing input")))?;
+        self.input(input, primitive)
+    }
+
+    fn input(&self, input: &ft::Input, primitive: &str) -> Result<FilterInput, SvgError> {
+        match *input {
+            ft::Input::SourceGraphic => Ok(FilterInput::SourceGraphic),
+            ft::Input::SourceAlpha => Ok(FilterInput::SourceAlpha),
+            ft::Input::Result(index) if index < self.primitives.len() => {
+                Ok(FilterInput::Primitive(index))
+            }
+            ft::Input::Result(_) => Err(SvgError::unsupported(format!("{primitive} input graph"))),
         }
     }
 
-    fn inputs(
-        &self,
-        inputs: &[usvg::filter::Input],
-        primitive: &str,
-    ) -> Result<Vec<FilterInput>, SvgError> {
+    fn inputs(&self, inputs: &[ft::Input], primitive: &str) -> Result<Vec<FilterInput>, SvgError> {
         inputs
             .iter()
             .map(|input| self.input(input, primitive))
             .collect()
+    }
+}
+
+fn filter_brush(color: ft::Color, opacity: f32) -> crate::Brush {
+    crate::Brush::Solid(Color::new([color.r, color.g, color.b, color.a * opacity]))
+}
+
+const fn filter_mix(mode: ft::BlendMode) -> Mix {
+    match mode {
+        ft::BlendMode::Normal => Mix::Normal,
+        ft::BlendMode::Multiply => Mix::Multiply,
+        ft::BlendMode::Screen => Mix::Screen,
+        ft::BlendMode::Overlay => Mix::Overlay,
+        ft::BlendMode::Darken => Mix::Darken,
+        ft::BlendMode::Lighten => Mix::Lighten,
+        ft::BlendMode::ColorDodge => Mix::ColorDodge,
+        ft::BlendMode::ColorBurn => Mix::ColorBurn,
+        ft::BlendMode::HardLight => Mix::HardLight,
+        ft::BlendMode::SoftLight => Mix::SoftLight,
+        ft::BlendMode::Difference => Mix::Difference,
+        ft::BlendMode::Exclusion => Mix::Exclusion,
+        ft::BlendMode::Hue => Mix::Hue,
+        ft::BlendMode::Saturation => Mix::Saturation,
+        ft::BlendMode::Color => Mix::Color,
+        ft::BlendMode::Luminosity => Mix::Luminosity,
     }
 }
 

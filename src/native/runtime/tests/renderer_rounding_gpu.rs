@@ -21,7 +21,11 @@ fn assert_svg_pixel(
         },
     )?;
     let data = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative_path))?;
-    let tree = usvg::Tree::from_data(&data, &usvg::Options::default())?;
+    let tree = usvg::Tree::from_data(
+        &data,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )?;
     let mut canvas = crate::Canvas::new(width, width, 1.0);
     canvas.push_svg_with_options(
         &tree,

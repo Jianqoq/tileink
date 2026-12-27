@@ -60,7 +60,7 @@ fn miter_clip_stroke_keeps_dash_gaps() -> Result<(), Box<dyn std::error::Error>>
         <path d="M 20 50 H 180" fill="none" stroke="green" stroke-width="10"
               stroke-linejoin="miter-clip" stroke-dasharray="20 20"/>
     </svg>"#;
-    let tree = usvg::Tree::from_data(svg, &common::svg_options())?;
+    let tree = common::parse_svg(svg, None)?;
     let (scene, width, height) = common::svg_tree_to_scene(&tree, 200)?;
     let context = NativeContext::new(backend(), &NativeContextOptions::default())?;
     let mut renderer = NativeRenderer::with_context(&context, width, height)?;

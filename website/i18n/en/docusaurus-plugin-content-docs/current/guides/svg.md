@@ -24,3 +24,5 @@ fits a closed polygon, `stroke_line([Point; 2], &Stroke, transform)` fits line e
 width, and `stroke_width` fits only the width of curved/SDF primitives. Fixed vertices use stack
 storage without creating and reconstructing a path; transform and edge semantics match
 `fill_path` / `stroke_path`.
+
+Pass `&usvg::Resolvers::default()` as the third argument to `usvg::Tree::from_data`. Filter inputs follow document order. Blur and dilation inherit their input subregion by default. Set `x`, `y`, `width` and `height` explicitly to allow the effect to extend beyond it.

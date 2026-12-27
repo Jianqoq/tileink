@@ -2,7 +2,7 @@ use super::*;
 use peniko::{Color, kurbo::Rect};
 
 fn parse(svg: &str) -> usvg::Tree {
-    usvg::Tree::from_str(svg, &usvg::Options::default()).unwrap()
+    usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap()
 }
 
 fn rejected_gradient_scene() -> (Canvas, Canvas) {
