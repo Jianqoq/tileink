@@ -570,6 +570,11 @@ float3 ti_reference(
 #endif
             beta*=v.albedo;
             hit.position=origin-view*free_path;
+#if TI_PIXEL_PROBE
+            path_layers[uint2(0,bounce+1u)]=float4(2,0,0,0);
+            path_layers[uint2(2,bounce+1u)]=float4(hit.position,free_path);
+            path_layers[uint2(4,bounce+1u)]=float4(v.albedo,0);
+#endif
             hit.normal=view;
             face=uint2(~0u,~0u);
 #if TI_NEE_FEEDBACK
@@ -581,6 +586,9 @@ float3 ti_reference(
                 float3 direct=beta*x.pdf*ti_incident(c,x.pdf,v);
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
                 ti_at_offer(p,2u*bounce,c.key,direct);
+#endif
+#if TI_PIXEL_PROBE
+                path_layers[uint2(5,bounce+1u)]=float4(direct,1);
 #endif
                 radiance+=direct;
             }
@@ -601,6 +609,15 @@ float3 ti_reference(
                 valid=false;
                 break;
             }
+#if TI_PIXEL_PROBE
+            // Encode IDs as two exact 16-bit integers, even on GPUs that
+            // flush denormals. Record evaluated material, not RR proxies.
+            path_layers[uint2(0,bounce+1u)]=float4(1,hit.obj&65535u,hit.obj>>16u,m[1].x);
+            path_layers[uint2(1,bounce+1u)]=float4(hit.prim&65535u,hit.prim>>16u,m[8].z,m[3].z);
+            path_layers[uint2(2,bounce+1u)]=float4(hit.position,hit.t);
+            path_layers[uint2(3,bounce+1u)]=float4(hit.normal,m[1].y);
+            path_layers[uint2(4,bounce+1u)]=float4(m[0].rgb,1);
+#endif
 #if TI_NEE_FEEDBACK && TI_INLINE_PATH && !TI_LOCAL_RESUME
             // The inline camera returns only barycentrics. Reprojection and
             // spatial light selection need the position resolved above.
@@ -906,6 +923,9 @@ float3 ti_reference(
 #if TI_LAYERS
                 if(bounce==0u)ti_layer_light(p,contribution,beta*li*matte,dot(d,hit.normal)<0);
 #endif
+#if TI_PIXEL_PROBE
+                path_layers[uint2(5,bounce+1u)]=float4(contribution,1);
+#endif
                 radiance+=contribution;
 #endif
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;
@@ -1041,6 +1061,9 @@ float3 ti_reference(
 #if TI_LAYERS
             if(bounce==0u)ti_layer_light(p,nee+layerSky,nee*layerDiffuse,any(nee>0) && dot(c.ray.direction,hit.normal)<0);
 #endif
+#if TI_PIXEL_PROBE
+            path_layers[uint2(5,bounce+1u)]=float4(nee,1);
+#endif
             radiance+=nee;
             if(x.pdf<=0)break;
 #else
@@ -1080,6 +1103,9 @@ float3 ti_reference(
             }
             eta=x.through!=0u && l.thin==0u?l.eta:1;
         }
+#if TI_PIXEL_PROBE
+        if(any(beta>0))path_layers[uint2(6,bounce+1u)]=float4(x.dir,1u+x.through+2u*x.delta);
+#endif
 #if TI_SHARC && TI_FRAME_SEED
         ti_rc_contribute(update,radiance);
         ti_rc_advance(update,beta);

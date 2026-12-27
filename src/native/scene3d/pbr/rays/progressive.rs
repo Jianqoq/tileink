@@ -1,14 +1,16 @@
 //! Explicit, single-frame reference films. A film borrows the resident scene at
 //! submission time and owns only its cropped estimator, moments and comparison.
 //! No optional resources or work are attached to the live viewport.
+mod inspect;
 use super::{
     NativeTexture, RayDisplay, ReferenceWindow, Renderer3D, Result, SamplingDevice, View, Viewport,
     invalid, output,
 };
 use crate::{
-    NativeShaderBatch, ShaderBindingKind as B, ShaderPipeline, ShaderResource,
+    NativeShaderBatch, NativeSubmission, ShaderBindingKind as B, ShaderPipeline, ShaderResource,
     ShaderResourceKind as R, ShaderTextureFormat as F,
 };
+pub use inspect::{ReconstructionPixel, ReferenceEvent, ReferencePixel, ReferenceReplay};
 
 /// How to display the reference inside its half-open pixel rectangle.
 /// Pixels outside the rectangle always show the frozen live beauty.
@@ -21,6 +23,11 @@ pub enum ReferencePreview {
     /// Mean absolute difference of display RGB in [0, 1], after the same
     /// exposure, tone mapping and sRGB transfer. Red at or above this value.
     Error(f32),
+    /// Relative standard error of scene-linear luminance. Red at the given fraction.
+    Noise(f32),
+    /// Stability score based on precision vs. the requested relative noise,
+    /// with a low-sample penalty. This is not a probability of correctness.
+    Confidence(f32),
 }
 
 impl ReferencePreview {
@@ -31,6 +38,8 @@ impl ReferencePreview {
             }
             Self::Reference => (1, 0, 1.0),
             Self::Error(scale) if scale > 0. && scale <= 1. => (2, 0, scale),
+            Self::Noise(scale) if scale > 0. && scale <= 1. => (3, 0, scale),
+            Self::Confidence(goal) if goal > 0. && goal <= 1. => (4, 0, goal),
             _ => return Err(invalid("invalid comparison scale or split")),
         };
         Ok([x, y, w, h, mode, divider, ceiling.to_bits(), 0])
@@ -115,10 +124,53 @@ impl ProgressiveReference {
     /// # Errors
     /// Stale live frame, exhausted FP32 sample counter, or device failure.
     pub fn advance(&mut self, renderer: &Renderer3D) -> Result<()> {
+        self.advance_batch(renderer, 1).map(|_| ())
+    }
+
+    /// Submit up to eight samples per pixel before the next presentation.
+    /// Film updates retain their original order. Returns the number completed,
+    /// limited by the precision of the FP32 sample count.
+    /// # Errors
+    /// Invalid batch size, stale film or failed submission. A failed batch
+    /// discards its accumulation because both ping-pong targets may be dirty.
+    pub fn advance_batch(&mut self, renderer: &Renderer3D, steps: u32) -> Result<u32> {
+        if !(1..=8).contains(&steps) {
+            return Err(invalid("reference batch must be 1..=8 steps"));
+        }
         let v = live(renderer)?;
+        self.window.validate(&v.hits)?;
         if self.samples >= 1 << 24 {
             return Err(invalid("reference sample limit reached"));
         }
+        let steps = steps.min((1 << 24) - self.samples);
+        let result = self.run_batch(renderer, v, steps);
+        if result.is_err() {
+            self.restart();
+        }
+        result
+    }
+
+    fn run_batch(&mut self, renderer: &Renderer3D, v: &Viewport, steps: u32) -> Result<u32> {
+        // Submissions share a single ordered queue. Keep every receipt
+        // alive until the corresponding trace and film update complete.
+        let mut pending = Vec::with_capacity(steps as usize);
+        for i in 0..steps {
+            pending.push(self.submit_step(renderer, v, self.samples + i)?);
+        }
+        for (trace, blend) in pending {
+            trace.wait()?;
+            blend.wait()?;
+        }
+        self.samples += steps;
+        Ok(steps)
+    }
+
+    fn submit_step(
+        &mut self,
+        renderer: &Renderer3D,
+        v: &Viewport,
+        index: u32,
+    ) -> Result<(NativeSubmission, NativeSubmission)> {
         let (trace, path) = self.window.sample(
             renderer
                 .ray_scene()
@@ -126,28 +178,20 @@ impl ProgressiveReference {
             &v.hits,
             &v.lights,
             v.settings.bounces,
-            self.samples,
+            index,
         )?;
         let mut b = NativeShaderBatch::new(&renderer.context);
-        let last = (self.samples & 1) as usize;
+        let last = (index & 1) as usize;
         // No read of uninitialized VRAM for the first path.
-        let previous = if self.samples == 0 {
-            path
-        } else {
-            &self.films[last]
-        };
+        let previous = if index == 0 { path } else { &self.films[last] };
         let args = [
-            b.buffer(bytemuck::bytes_of(&[self.samples + 1, 0, 0, 0]).to_vec())?,
+            b.buffer(bytemuck::bytes_of(&[index + 1, 0, 0, 0]).to_vec())?,
             b.import_texture(previous)?,
             b.import_texture(path)?,
             b.overwrite_texture(&self.films[1 - last])?,
         ];
         b.record(&self.accumulate, &args)?;
-        let blend = b.submit()?;
-        trace.wait()?;
-        blend.wait()?;
-        self.samples += 1;
-        Ok(())
+        Ok((trace, b.submit()?))
     }
 
     fn mean(&self) -> Result<&NativeTexture> {
@@ -175,7 +219,8 @@ impl ProgressiveReference {
         let raw = renderer
             .ray_output()
             .ok_or_else(|| invalid("missing live beauty"))?;
-        let params = preview.params(self.origin, self.size)?;
+        let mut params = preview.params(self.origin, self.size)?;
+        params[7] = self.samples;
         let mut b = NativeShaderBatch::new(&renderer.context);
         let args = [
             b.buffer(v.display.parameters(raw, v.settings.exposure))?,
@@ -300,6 +345,10 @@ mod tests {
         assert!(rect(ReferencePreview::Split(f32::NAN)).is_err());
         assert!(rect(ReferencePreview::Error(0.)).is_err());
         assert!(rect(ReferencePreview::Error(f32::INFINITY)).is_err());
+        assert!(rect(ReferencePreview::Noise(1.1)).is_err());
+        assert!(rect(ReferencePreview::Confidence(f32::NAN)).is_err());
+        assert_eq!(rect(ReferencePreview::Noise(0.1)).unwrap()[4], 3);
+        assert_eq!(rect(ReferencePreview::Confidence(0.05)).unwrap()[4], 4);
     }
 
     #[test]

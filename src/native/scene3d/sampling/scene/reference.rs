@@ -316,7 +316,7 @@ impl GpuReferenceTracer {
         primary: &GpuVisibility,
         lights: &GpuLights,
         input: super::transport::Inputs,
-        window: Option<(&GpuVisibility, [u32; 2])>,
+        window: Option<window::WindowInput<'_>>,
     ) -> Result<NativeSubmission> {
         if let Some(chunks) = &mut self.chunks {
             chunks.clear();
@@ -369,7 +369,7 @@ impl GpuReferenceTracer {
             .map_err(|e| invalid(&e.to_string()))?;
         // A progressive film owns an unjittered camera, but borrows the exact
         // resident material table (including texture pages) of the live frame.
-        let palette = window.map_or(primary, |(live, _)| live).palette()?;
+        let palette = window.map_or(primary, |w| w.live).palette()?;
         let mut layout = scene.descriptors();
         layout.pages = palette.pages_count();
 
@@ -505,7 +505,14 @@ impl GpuReferenceTracer {
             size,
             scene,
         );
-        if self.layers_requested {
+        let probe = window.is_some_and(|w| w.probe);
+        if probe {
+            // A dedicated 1x1 tracer owns the entire record. Header and
+            // up to 34 events including terminal visibility.
+            if self.layers.is_none() {
+                self.layers = Some(resident::texture(device, [7, 35])?);
+            }
+        } else if self.layers_requested {
             if input.settings.mode != super::TransportMode::Path
                 || self.caustics != 1
                 || self.guiding
@@ -531,7 +538,8 @@ impl GpuReferenceTracer {
         }
         let mut features = Features {
             reference_window: window.is_some(),
-            layers: self.layers_requested,
+            layers: self.layers_requested || probe,
+            reference_probe: probe,
             nrc: use_nrc,
             surface_hits: primary.layout == super::PrimaryLayout::Surface,
             inline_path,
@@ -811,7 +819,8 @@ impl GpuReferenceTracer {
         };
         let mut raw = vec![[0u32; 4]; 23];
         raw[4][0] = u32::from(self.subpixel);
-        if let Some((_, [x, y])) = window {
+        if let Some(window) = window {
+            let [x, y] = window.origin;
             // Camera-only reference has no reprojection. Reuse the first
             // previous-projection row for global pixel addresses.
             raw[13] = [x, y, film_size[0], film_size[1]];

@@ -26,6 +26,13 @@ else if(any(p>=settings.region.xy))return;
 #else
 if(any(p>=settings.region.xy))return;
 #endif
+#if TI_PIXEL_PROBE && !TI_LOCAL_RESUME
+// Dedicated 1x1 Reference replay. The continuation appends to its prefix. Clear unwritten events, including the
+// primary-miss case, without adding a clear pass to any other variant.
+[loop]for(uint row=0;row<35u;++row){
+    [unroll]for(uint col=0;col<7u;++col)path_layers[uint2(col,row)]=0;
+}
+#endif
 #if TI_NRC && !TI_LOCAL_RESUME && !TI_PREPARE_GUIDES
 nrc_records[p]=0;
 #endif
@@ -77,6 +84,9 @@ ti_layer_end(p,sampleIndex,result);
 // ping-pong image, never the target that was used as camera scratch.
 if(sampleIndex!=0u)result+=TI_LOAD(previous,p);
 if(sampleIndex+1u==settings.features.z)result/=float(settings.features.z);
+#endif
+#if TI_PIXEL_PROBE
+path_layers[uint2(0,0)]=result;
 #endif
 TI_STORE(p,result);
 #endif
@@ -222,6 +232,9 @@ if(first+count==limit){
 }
 feedback_out[p]=diffuse;
 feedback_out[p+step_y]=gloss;
+#endif
+#if TI_PIXEL_PROBE
+path_layers[uint2(0,0)]=sum;
 #endif
 TI_STORE(p,sum);
 #endif

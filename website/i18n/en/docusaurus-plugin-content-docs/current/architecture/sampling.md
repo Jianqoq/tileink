@@ -170,9 +170,15 @@ Below 100%, use RR with Path, one stratified sample and joint MIS. Disable radia
 
 Enable **F12 → Rendering → Reference → Progressive** in the Demo. Moving the camera shows live frames. Once still, Tileink holds the pose and animation time and accumulates independent scene-linear paths with the current bounce limit. The reference bypasses live denoising and radiance caches. **Select region** restricts sampling to the dragged rectangle while preserving full-frame projection, texture filtering and sample addresses. Choose **Full frame** to clear the region.
 
-In **Wipe**, the frozen live frame is on the left and the reference is on the right. Drag in the viewport or adjust **Divider**. **Error heatmap** shows the mean absolute sRGB channel difference per pixel under shared exposure and tone mapping. Black indicates agreement, red marks the selected **Error scale** or higher, and magenta flags invalid paths. Noise in an unfinished reference affects this difference.
+In **Wipe**, the frozen live frame is on the left and the reference is on the right. Drag in the viewport or adjust **Divider**. **Error heatmap** shows the mean absolute sRGB channel difference per pixel under shared exposure and tone mapping. Black indicates agreement, red marks the selected **Heat scale** or higher, and magenta flags invalid paths. Noise in an unfinished reference affects this difference.
 
-**Target SPP** defaults to 4096. Increase it to continue sampling and use the adjacent download icon to export the linear region as EXR. **Noise limit** allows early stopping based on estimated relative standard error in luminance. Hiding the panel keeps sampling. Turn off **Progressive** to release the film. Rust applications use `Renderer3D::begin_ray_reference`, then `advance` to accumulate and `present` to compare. Recreate the session after a new live frame.
+**Target SPP** defaults to 4096. Raise it to continue sampling. The adjacent download icon exports the linear region as EXR. **Noise limit** allows early stopping based on estimated relative standard error in luminance. Hiding the panel keeps sampling. Turn off **Progressive** to release the film. Rust applications use `Renderer3D::begin_ray_reference`, then `advance` to accumulate and `present` to compare. Recreate the session after a new live frame.
+
+- **Noise heatmap** shows the standard error of linear luminance relative to its mean. **Heat scale** sets the red endpoint.
+- **Confidence** scores stability from sample count and noise relative to **Noise at 50%**. The scale only affects scoring. Black indicates high stability. Red indicates low or unknown stability. The score cannot measure systematic error.
+- Select **Pixel Inspector → Pick pixel** and click in the region for linear RGB, noise, sample count and first-hit material values. The adjacent icon exports JSON including available RR guides and a separate replay of the first reference path. Esc ends picking.
+
+Use `advance_batch` to advance all pixels by up to eight samples between previews. Use `ReferencePreview::Noise` or `ReferencePreview::Confidence` for the maps and `inspect_pixel` for a snapshot.
 
 ## Render layers and linear EXR
 

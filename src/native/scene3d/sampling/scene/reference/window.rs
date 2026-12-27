@@ -7,9 +7,18 @@ use super::{
 };
 use std::rc::{Rc, Weak};
 
+/// One reference film or one explicitly requested path replay.
+#[derive(Clone, Copy)]
+pub(in super::super) struct WindowInput<'a> {
+    pub live: &'a GpuVisibility,
+    pub origin: [u32; 2],
+    pub probe: bool,
+}
+
 pub(in crate::native::scene3d) struct ReferenceWindow {
     camera: GpuVisibility,
     tracer: GpuReferenceTracer,
+    probe: Option<GpuReferenceTracer>,
     origin: [u32; 2],
     owner: Weak<()>,
     serial: u64,
@@ -39,6 +48,7 @@ impl ReferenceWindow {
         Ok(Self {
             camera,
             tracer: GpuReferenceTracer::with_extent(device, size)?,
+            probe: None,
             origin,
             owner: Rc::downgrade(&live.stream),
             serial: live.serial,
@@ -81,13 +91,67 @@ impl ReferenceWindow {
                     },
                 },
             },
-            Some((live, self.origin)),
+            Some(WindowInput {
+                live,
+                origin: self.origin,
+                probe: false,
+            }),
         )?;
         let image = self
             .tracer
             .output()
             .ok_or_else(|| invalid("reference produced no image"))?;
         Ok((job, image))
+    }
+
+    pub(in crate::native::scene3d) fn probe(
+        &mut self,
+        scene: &QueryView,
+        live: &GpuVisibility,
+        lights: &GpuLights,
+        bounces: u32,
+        origin: [u32; 2],
+    ) -> Result<&NativeTexture> {
+        self.validate(live)?;
+        let (device, film) = live.extent();
+        if !contains(film, origin, [1, 1]) {
+            return Err(invalid("probe outside submitted frame"));
+        }
+        if self.probe.is_none() {
+            self.probe = Some(GpuReferenceTracer::with_extent(device, [1, 1])?);
+        }
+        let tracer = self
+            .probe
+            .as_mut()
+            .ok_or_else(|| invalid("missing pixel tracer"))?;
+        tracer
+            .integrate(
+                scene,
+                &self.camera,
+                lights,
+                transport::Inputs {
+                    frame_seeds: None,
+                    settings: TransportSettings {
+                        mode: TransportMode::Reference,
+                        frame: 0,
+                        rays: ReferenceSettings {
+                            samples: 1,
+                            max_bounces: bounces,
+                            ..Default::default()
+                        },
+                    },
+                },
+                Some(WindowInput {
+                    live,
+                    origin,
+                    probe: true,
+                }),
+            )?
+            .wait()?;
+        tracer
+            .layers
+            .as_ref()
+            .ok_or_else(|| invalid("missing path record"))
     }
 }
 

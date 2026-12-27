@@ -26,11 +26,15 @@ Demo 默认关闭此功能。打开 **F12 → Rendering → Reference → Progre
 
 - **Select region** 后在画面拖框，可反向拖动，Esc 取消。只给框内像素发射参考路径。**Full frame** 恢复全图。选区保留原投影、全图采样地址和纹理导数。
 - **Wipe** 中左侧是冻结的实时图，右侧是参考图。拖画面或调 **Divider** 可移动分界。**Live frame**、**Reference** 和 **Error heatmap** 共享同一次累积。
-- 热力图使用同一曝光和色调映射后的 sRGB，逐像素计算三个通道绝对差的均值。黑色代表相同，红色代表达到或超过 **Error scale**，洋红色代表无效路径。参考噪声也会影响颜色。
+- **Error heatmap** 使用同一曝光和色调映射后的 sRGB，逐像素计算三个通道绝对差的均值。黑色代表相同，红色代表达到或超过 **Heat scale**，洋红色代表无效路径。参考噪声也会影响颜色。
 - **Target SPP** 默认 4096。提高目标会续算，降低目标保留已有样本，**Restart** 从零开始。可暂停和继续。**Noise limit** 默认关闭，开启后从 32 SPP 起每 16 个样本估计区域线性亮度的相对标准误。它可以提前停止，无法判断系统性偏差。
-- 目标旁的下载图标保存框内线性 RGBA32F EXR。**Save PNG** 保存比较画面，不含面板和拖动手柄。隐藏面板继续累积，关闭 **Progressive** 释放参考缓冲并恢复实时计时。
+- **Noise heatmap** 显示参考图线性亮度的标准误除以平均亮度。黑色趋近 0，达到 **Heat scale** 或无法估计时为红。**Confidence** 从黑到红表示可信度从高到低。分数为 `min(1, n / 32) / (1 + (相对标准误 / 基准)^2)`。**Noise at 50%** 只调整可信度的显示基准，不改变采样。样本不足 2 个或亮度非正时取 0。该分数衡量采样波动，不能识别偏色、系统性偏差或尚未采到的稀有高光。
+- **Pixel Inspector → Pick pixel** 点选框内像素。读数为点击时的快照，暂停和结束时刷新。重复点击可手动刷新，Esc 退出。旁边的下载图标输出 JSON，含原始光照、可用的 RR 输入输出和引导、Beauty、参考均值、样本数和独立回放的第 1 条参考路径。回放额外追踪这一个像素，不写入参考图，也不代表实时图中的路径。坐标从全图左上角的 (0, 0) 开始。
+- **Target SPP** 旁的下载图标保存框内线性 RGBA32F EXR。**Save PNG** 保存比较画面，不含面板和拖动手柄。隐藏面板继续累积，关闭 **Progressive** 释放参考缓冲并恢复实时计时。
 
-Rust 调用方在实时帧提交后调用 `Renderer3D::begin_ray_reference(view, origin, size)`。传入同一未抖动视图，像素坐标从左上角开始，选区为非空半开矩形。每次 `advance(&renderer)` 每像素追踪一条完整路径。用 `present(&renderer, ReferencePreview::Split(0.5))` 或 `ReferencePreview::Error(0.1)` 显示。用 `read_linear()` 取回场景线性均值，`relative_error()` 至少需要两个样本。新的实时帧会使旧会话失效，须重新创建。普通实时路径不创建参考会话，也不记录比较或误差归约。见 [Bistro 双后端验证](experiments/bistro-interactive-reference.md)。
+Rust 调用方在实时帧提交后调用 `Renderer3D::begin_ray_reference(view, origin, size)`。传入同一未抖动视图，像素坐标从左上角开始，选区为非空半开矩形。每次 `advance(&renderer)` 为选区内每个像素追踪一条路径。`advance_batch(&renderer, steps)` 一次提交 1–8 步，返回实际完成步数。Demo 根据上次耗时调整批量，目标约 24 ms。用 `present(&renderer, ReferencePreview::Split(0.5))` 或 `ReferencePreview::Error(0.1)` 显示。用 `read_linear()` 取回场景线性均值，`relative_error()` 至少需要两个样本。新的实时帧会使旧会话失效，须重新创建。普通实时路径不创建参考会话，也不记录比较或误差归约。见 [Bistro 选区验证](experiments/bistro-interactive-reference.md)和[参考图诊断与收敛对比](experiments/bistro-reference-tools.md)。
+
+使用 `ReferencePreview::Noise(0.1)` 或 `ReferencePreview::Confidence(0.05)` 可直接检查参考图的噪声和稳定性。`inspect_pixel(&renderer, [x, y], 0.05)` 按需读取一个像素，返回可序列化的 `ReferencePixel`。
 
 ## 接入
 

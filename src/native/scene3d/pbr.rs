@@ -66,7 +66,7 @@ pub(super) mod rays;
 pub use super::sampling::scene::{PathEntry, RayGeometry, TlasMode, TlasPolicy};
 pub use rays::{
     ProgressiveReference, RayDisplay, RayLightingRate, RaySettings, RayToneMap, RayView,
-    ReferencePreview,
+    ReconstructionPixel, ReferenceEvent, ReferencePixel, ReferencePreview, ReferenceReplay,
 };
 mod transparency;
 pub use atlas::{Atlas, AtlasImage, reduce_rgba8};

@@ -33,7 +33,7 @@ float3 display_color(float3 rgb){
 
 #ifdef REFERENCE_PREVIEW
 Texture2D<float4> referenceFilm:register(t3);
-cbuffer Comparison:register(b4){uint4 roi;uint mode;uint divider;float ceiling;uint unused;};
+cbuffer Comparison:register(b4){uint4 roi;uint mode;uint divider;float ceiling;uint sampleCount;};
 // Display-referred RGB MAE, linear scale. Black, blue, cyan, yellow, red.
 float3 heat_color(float t){
     float3 blue=float3(0.12,0.27,0.95), cyan=float3(0.01,0.87,0.88);
@@ -55,6 +55,15 @@ void main(uint2 p:SV_DispatchThreadID){
         float4 film=referenceFilm[q];
         float3 refColor=display_color(film.rgb);
         color=mode==2u ? heat_color(dot(abs(color-refColor),float3(1,1,1))/(3*ceiling)) : refColor;
+        if(mode>=3u){
+            uint n=sampleCount;
+            float y=dot(film.rgb,float3(0.2126,0.7152,0.0722));
+            float sem=sqrt(max(0,film.a)/max(1.0,float(n)*(float(n)-1)));
+            bool known=n>=2u && y>0;
+            float ratio=sem/max(y*ceiling,1e-30);
+            float confidence=known?saturate(n/32.0)/(1+ratio*ratio):0;
+            color=heat_color(mode==3u?(known?ratio:1.0):1-confidence);
+        }
         // Invalid paths must remain conspicuous and cannot converge.
         if(film.a<0)color=float3(1,0,1);
     }

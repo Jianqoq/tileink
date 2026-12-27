@@ -74,6 +74,7 @@ pub(super) enum GuideDraw {
 )]
 pub(super) struct Features {
     pub reference_window: bool,
+    pub reference_probe: bool,
     pub surface_hits: bool,
     pub inline_path: bool,
     pub frame_cache: Option<super::radiance::SeedGrid>,
@@ -554,6 +555,7 @@ pub(super) fn kernel(
     };
     let Features {
         reference_window,
+        reference_probe,
         surface_hits,
         inline_path,
         frame_cache,
@@ -701,7 +703,9 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
-    if layers {
+    if reference_probe {
+        specialization.push_str("#define TI_PIXEL_PROBE 1\n");
+    } else if layers {
         specialization.push_str("#define TI_LAYERS 1\n");
     }
     if nrc {
@@ -1102,6 +1106,7 @@ mod tests {
     fn full_features() -> Features {
         Features {
             reference_window: false,
+            reference_probe: false,
             surface_hits: false,
             inline_path: false,
             frame_cache: None,

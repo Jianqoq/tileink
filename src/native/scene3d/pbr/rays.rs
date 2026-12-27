@@ -15,7 +15,10 @@ mod progressive;
 use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
 pub use layers::RayView;
 pub use output::{RayDisplay, RayToneMap};
-pub use progressive::{ProgressiveReference, ReferencePreview};
+pub use progressive::{
+    ProgressiveReference, ReconstructionPixel, ReferenceEvent, ReferencePixel, ReferencePreview,
+    ReferenceReplay,
+};
 type Result<T> = std::result::Result<T, NativeError>;
 
 /// Fraction of pixels receiving a stochastic lighting path per frame.

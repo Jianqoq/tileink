@@ -170,9 +170,15 @@ PBR 的自发光贴图在所有模式下都进入直接光采样。三角形内�
 
 在 Demo 打开 **F12 → Rendering → Reference → Progressive**。移动时显示实时画面，停稳后锁定同一机位和动画时刻，独立累积 Tileink 的场景线性路径样本。参考沿用当前场景和反弹上限，跳过实时降噪和辐射缓存。用 **Select region** 拖框可只采样局部，投影、纹理过滤和采样地址仍使用原画幅。点击 **Full frame** 恢复全图。
 
-**Wipe** 左边显示冻结的实时图，右边显示参考图。直接拖动画面或调整 **Divider**。切换 **Error heatmap** 查看同一曝光与色调映射下的 sRGB 通道平均绝对差。黑色表示一致，红色表示达到 **Error scale** 上限，洋红表示无效。低样本参考仍含噪声。
+**Wipe** 左边显示冻结的实时图，右边显示参考图。直接拖动画面或调整 **Divider**。切换 **Error heatmap** 查看同一曝光与色调映射下的 sRGB 通道平均绝对差。黑色表示一致，红色表示达到 **Heat scale** 上限，洋红表示无效。低样本参考仍含噪声。
 
 **Target SPP** 默认 4096，旁边的下载图标导出选区线性 EXR。增加样本目标可以续算。**Noise limit** 可按区域亮度的估计标准误提前停止。隐藏面板继续渲染，关闭 **Progressive** 释放参考缓冲。Rust 调用方用 `Renderer3D::begin_ray_reference` 创建会话，调用 `advance` 累积，调用 `present` 比较。提交下一帧后重新创建会话。
+
+- **Noise heatmap** 显示线性亮度标准误与均值的比值。**Heat scale** 决定红色上限。
+- **Confidence** 用样本数和噪声相对 **Noise at 50%** 的大小估计稳定性，此项只改变评分。黑色表示高，红色表示低或未知。分数不能反映系统性误差。
+- **Pixel Inspector → Pick pixel** 点击选区内的像素查看线性 RGB、噪声、样本数和首交材质。点旁边的导出图标保存 JSON，内含可用的 RR 引导和第 1 条参考路径的独立回放。Esc 退出拾取。
+
+使用 `advance_batch` 时，每次预览之间可为选区内所有像素统一累积 1–8 个样本。用 `ReferencePreview::Noise` 或 `ReferencePreview::Confidence` 查看热力图，按需调用 `inspect_pixel`。
 
 ## 渲染分层和线性 EXR
 

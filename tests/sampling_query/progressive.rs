@@ -82,13 +82,23 @@ fn reference_crop_uses_the_full_film_and_does_not_feed_back() -> Result<()> {
     );
     crop.advance(&renderer)?;
     let one = crop.read_linear()?;
+    let probe = crop.inspect_pixel(&renderer, [30, 18], 0.05)?;
+    assert_eq!(probe.sample_count, 1);
+    assert_eq!(probe.mean, probe.replay.radiance);
+    assert_eq!(probe.mean, one[(18 - 7) * 29 + 30 - 16][..3]);
+    assert_eq!(probe.beauty, before[18 * 61 + 30][..3]);
+    assert_eq!(probe.replay.events.len(), 1);
+    assert_eq!(probe.replay.events[0].bounce, 0);
+    assert!(probe.rr.is_none() && probe.relative_noise.is_none());
+    assert_eq!(probe.confidence, 0.);
+    assert!(crop.inspect_pixel(&renderer, [45, 12], 0.05).is_err());
+    assert!(crop.inspect_pixel(&renderer, [30, 18], 0.).is_err());
     assert!(crop.relative_error().is_err());
     for _ in 1..8 {
         crop.advance(&renderer)?;
     }
-    for _ in 0..8 {
-        full.advance(&renderer)?;
-    }
+    assert!(full.advance_batch(&renderer, 9).is_err());
+    assert_eq!(full.advance_batch(&renderer, 8)?, 8);
     let small = crop.read_linear()?;
     let large = full.read_linear()?;
     assert!(
@@ -108,6 +118,9 @@ fn reference_crop_uses_the_full_film_and_does_not_feed_back() -> Result<()> {
     let right = show(crop.present(&renderer, ReferencePreview::Split(1.))?)?;
     let split = show(crop.present(&renderer, ReferencePreview::Split(0.5))?)?;
     let heat = show(crop.present(&renderer, ReferencePreview::Error(0.1))?)?;
+    let noise = show(crop.present(&renderer, ReferencePreview::Noise(0.02))?)?;
+    let confidence = show(crop.present(&renderer, ReferencePreview::Confidence(0.02))?)?;
+    assert_ne!(noise, confidence);
     assert_eq!(reference, left);
     assert_eq!(live, right);
     let mut changed = 0;
@@ -122,12 +135,21 @@ fn reference_crop_uses_the_full_film_and_does_not_feed_back() -> Result<()> {
             assert_eq!(reference[i], pixel);
             assert_eq!(split[i], pixel);
             assert_eq!(heat[i], pixel);
+            assert_eq!(noise[i], pixel);
+            assert_eq!(confidence[i], pixel);
         }
     }
     assert!(changed > 0);
     assert_eq!(crop.samples(), 8);
     assert_eq!(small, crop.read_linear()?);
     assert_eq!(before, d.read_f32(renderer.ray_output().unwrap())?);
+    // A point readback and replay must preserve the film even on a sky miss.
+    let sky = full.inspect_pixel(&renderer, [0, 0], 0.01)?;
+    assert_eq!(sky.sample_count, 8);
+    assert!(sky.replay.events.is_empty());
+    assert_eq!(sky.relative_noise, Some(0.));
+    assert_eq!(sky.confidence, 0.25);
+    assert_eq!(large, full.read_linear()?);
     crop.restart();
     crop.advance(&renderer)?;
     assert_eq!(one, crop.read_linear()?);
@@ -135,6 +157,7 @@ fn reference_crop_uses_the_full_film_and_does_not_feed_back() -> Result<()> {
         .render_rays(&mut renderer, &target, size, view, settings, &[])?
         .wait()?;
     assert!(crop.advance(&renderer).is_err());
+    assert!(full.inspect_pixel(&renderer, [0, 0], 0.1).is_err());
     assert!(
         full.present(&renderer, ReferencePreview::Reference)
             .is_err()
