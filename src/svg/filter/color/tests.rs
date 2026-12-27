@@ -2,14 +2,14 @@ use super::*;
 
 #[test]
 fn color_matrices_preserve_identity_alpha_and_arbitrary_coefficients() {
-    use usvg::filter::ColorMatrixKind;
+    use usvg::filtra_types::ColorMatrix;
     let identity = [
         1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         1.0, 0.0,
     ];
-    assert!(color_matrix_to_filter(&ColorMatrixKind::Matrix(identity.to_vec())).is_none());
+    assert!(color_matrix_to_filter(&ColorMatrix::Matrix(identity)).is_none());
     let Filter::ColorMatrix(alpha) =
-        color_matrix_to_filter(&ColorMatrixKind::LuminanceToAlpha).unwrap()
+        color_matrix_to_filter(&ColorMatrix::LuminanceToAlpha).unwrap()
     else {
         panic!("luminance-to-alpha must remain a full matrix");
     };
@@ -17,8 +17,7 @@ fn color_matrices_preserve_identity_alpha_and_arbitrary_coefficients() {
     let mut values = identity;
     values[3] = -2.5;
     values[14] = 3.25;
-    let Some(Filter::ColorMatrix(actual)) =
-        color_matrix_to_filter(&ColorMatrixKind::Matrix(values.to_vec()))
+    let Some(Filter::ColorMatrix(actual)) = color_matrix_to_filter(&ColorMatrix::Matrix(values))
     else {
         panic!("an arbitrary matrix must preserve every coefficient");
     };
@@ -27,7 +26,7 @@ fn color_matrices_preserve_identity_alpha_and_arbitrary_coefficients() {
 
 #[test]
 fn standard_matrices_keep_their_specialized_filters() {
-    use usvg::filter::ColorMatrixKind;
+    use usvg::filtra_types::ColorMatrix;
     for (values, grayscale) in [
         (
             [
@@ -44,7 +43,7 @@ fn standard_matrices_keep_their_specialized_filters() {
             false,
         ),
     ] {
-        let lowered = color_matrix_to_filter(&ColorMatrixKind::Matrix(values.to_vec())).unwrap();
+        let lowered = color_matrix_to_filter(&ColorMatrix::Matrix(values)).unwrap();
         match lowered {
             Filter::Grayscale(amount) if grayscale => assert!((amount - 1.0).abs() < 1.0e-5),
             Filter::Sepia(amount) if !grayscale => assert!((amount - 1.0).abs() < 1.0e-5),
@@ -55,7 +54,7 @@ fn standard_matrices_keep_their_specialized_filters() {
 
 #[test]
 fn transfer_tables_keep_empty_singleton_and_endpoint_semantics() {
-    use usvg::filter::TransferFunction;
+    use usvg::filtra_types::TransferFunction;
     for value in [0.0, 0.375, 1.0] {
         for transfer in [
             TransferFunction::Table(vec![]),
@@ -75,7 +74,7 @@ fn transfer_tables_keep_empty_singleton_and_endpoint_semantics() {
 
 #[test]
 fn component_transfer_quantizes_channels_independently() {
-    use usvg::filter::TransferFunction;
+    use usvg::filtra_types::TransferFunction;
     let table = component_transfer_table(
         &TransferFunction::Linear {
             slope: 2.0,
@@ -98,5 +97,17 @@ fn component_transfer_quantizes_channels_independently() {
         assert_eq!(table[256 + i], (x * x * 255.0 + 0.5) as u32);
         assert_eq!(table[512 + i], if i < 128 { 255 } else { 0 });
         assert_eq!(table[768 + i], i as u32);
+    }
+}
+
+#[test]
+fn saturation_keeps_css_amplification_and_rejects_negative_amounts() {
+    for (amount, expected) in [(-0.5, 0.0), (0.5, 0.5), (2.0, 2.0)] {
+        let Some(Filter::Saturate(actual)) =
+            color_matrix_to_filter(&ft::ColorMatrix::Saturate(amount))
+        else {
+            panic!("expected saturation");
+        };
+        assert_eq!(actual, expected);
     }
 }

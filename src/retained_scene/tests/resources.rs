@@ -9,7 +9,8 @@ fn vector_leaf(tile_width: u32) -> (Rc<Canvas>, ImageKey) {
         </pattern></defs><rect width="16" height="16" fill="url(#p)"/>
         </svg>"#
     );
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+    let tree =
+        usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap();
     let mut canvas = Canvas::new(16, 16, 1.0);
     canvas.push_svg(&tree).unwrap();
     let (key, source) = canvas.scene_images.iter().next().unwrap();

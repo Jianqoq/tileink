@@ -1,11 +1,10 @@
 # Check exported functions too: an infallible operation should expose an
 # infallible return type rather than retain a redundant Result or Option.
 avoid-breaking-exported-api = false
-# usvg and cosmic-text currently require distinct font-stack versions. Keep the
-# exception limited to these upstream overlaps so new duplicate crates are caught.
-# meshopt and strict-num require different float-cmp versions. The thiserror
-# derive dependency of meshopt uses syn 3 while bytemuck still uses syn 2.
-allowed-duplicate-crates = ["float-cmp", "syn", "font-types", "fontdb", "harfrust", "read-fonts", "roxmltree", "skrifa"]
+# usvg and cosmic-text require different font stacks. png and flate2 use
+# distinct miniz_oxide versions. windows and bytemuck use different syn majors.
+# meshopt and strict-num pull separate float-cmp versions.
+allowed-duplicate-crates = ["float-cmp", "font-types", "fontdb", "harfrust", "miniz_oxide", "read-fonts", "roxmltree", "skrifa", "syn"]
 
 # Tests deliberately abort on failed setup and assertions. Production code is
 # checked for unwrap, expect and explicit panic.

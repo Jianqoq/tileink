@@ -314,8 +314,7 @@ impl<'a> ImageResourceUploadBuilder<'a> {
                     entry
                         .image
                         .raster()
-                        .map(|image| image.pixels.clone())
-                        .unwrap_or_default(),
+                        .map_or_default(|image| image.pixels.clone()),
                 )
             };
             placements.insert(

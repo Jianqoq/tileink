@@ -51,32 +51,6 @@ impl Resource {
         }
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn float_texture_byte_extent_and_transfer_alignment_include_precision() {
-        use crate::ShaderTextureFormat as F;
-        for (format, size) in [
-            (F::Rgba8Unorm, 4),
-            (F::Rgba16Float, 8),
-            (F::Rgb10a2Unorm, 4),
-            (F::R32Float, 4),
-            (F::Rg16Float, 4),
-            (F::Rgba32Float, 16),
-        ] {
-            let texture = Resource::Texture(
-                Texture::with_format([3, 2], 1, false, format, vec![0; 6 * size].into()).unwrap(),
-            );
-            assert_eq!(texture.byte_len(), 6 * size);
-            assert_eq!(texture.transfer_alignment(), size);
-            assert!(
-                Texture::with_format([3, 2], 1, false, format, vec![0; 6 * size - 1].into())
-                    .is_err()
-            );
-        }
-    }
-}
 
 pub struct Texture {
     pub format: crate::ShaderTextureFormat,
@@ -164,6 +138,33 @@ impl std::ops::Deref for UploadBytes {
         match self {
             Self::Raw(bytes) => bytes,
             Self::Words(pixels) => bytemuck::cast_slice(pixels),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn float_texture_byte_extent_and_transfer_alignment_include_precision() {
+        use crate::ShaderTextureFormat as F;
+        for (format, size) in [
+            (F::Rgba8Unorm, 4),
+            (F::Rgba16Float, 8),
+            (F::Rgb10a2Unorm, 4),
+            (F::R32Float, 4),
+            (F::Rg16Float, 4),
+            (F::Rgba32Float, 16),
+        ] {
+            let texture = Resource::Texture(
+                Texture::with_format([3, 2], 1, false, format, vec![0; 6 * size].into()).unwrap(),
+            );
+            assert_eq!(texture.byte_len(), 6 * size);
+            assert_eq!(texture.transfer_alignment(), size);
+            assert!(
+                Texture::with_format([3, 2], 1, false, format, vec![0; 6 * size - 1].into())
+                    .is_err()
+            );
         }
     }
 }

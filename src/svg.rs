@@ -123,6 +123,9 @@ impl SvgBuilder {
     }
 
     fn push_group(&self, canvas: &mut Canvas, group: &usvg::Group) -> Result<(), SvgError> {
+        let Some(layer_bounds) = group.abs_layer_bounding_box() else {
+            return Ok(());
+        };
         let group_transform = self.base_transform * transform_to_affine(group.abs_transform());
         let filter_layers = if group.filters().is_empty() {
             Vec::new()
@@ -156,9 +159,7 @@ impl SvgBuilder {
             pushed_layers += self.push_clip_path_layers(canvas, clip, clip_transform)?;
         }
 
-        let layer_path = || {
-            self.base_transform * rect_path(nonzero_rect_to_kurbo(group.abs_layer_bounding_box()))
-        };
+        let layer_path = || self.base_transform * rect_path(nonzero_rect_to_kurbo(layer_bounds));
         if group.isolate()
             && group.opacity().get() >= 1.0
             && group.blend_mode() == usvg::BlendMode::Normal
@@ -174,7 +175,11 @@ impl SvgBuilder {
                 Affine::IDENTITY,
                 self.options.tolerance,
                 blend_mode_to_mix(group.blend_mode()),
-                Compose::SrcOver,
+                if group.blend_mode() == usvg::BlendMode::PlusLighter {
+                    Compose::PlusLighter
+                } else {
+                    Compose::SrcOver
+                },
             );
             pushed_layers += 1;
         }

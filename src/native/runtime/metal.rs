@@ -177,7 +177,7 @@ impl Metal {
     pub const fn unconfirmed(&self) -> bool {
         self.failed
     }
-    pub fn pending_count(&self) -> usize {
+    pub const fn pending_count(&self) -> usize {
         self.pending.len()
     }
     pub fn assert_valid(&self) -> Result<()> {

@@ -14,6 +14,17 @@
 - Fixed a retained blur group losing its contents after translation. The cached plan now includes the geometry-derived sampling bounds and patches them after synchronizing the new draw records.
 - Reduced retained scene scan time for thin geometry. Draws smaller than a tile in either dimension cannot fully occlude one, so they skip the detailed opacity proof. See the [chart measurements](docs/native/texture-exchange.md#windows-chart-results).
 
+- Preserve the closing join of SVG strokes with zero-length gaps and butt
+  caps. CSS saturation values above 100% retain their full strength.
+
+- Updated the Rust toolchain, renderer dependencies and documentation site.
+  SVG trees now use usvg 0.51 with explicit resolvers. Filter inputs retain
+  their document indices and implicit primitive regions inherit input bounds.
+  This can clip blur, offset and dilation after a smaller primitive. Use an
+  explicit subregion when the effect should extend beyond those bounds.
+  Invalid convolution kernels yield transparent black and negative turbulence
+  frequencies reset the pair before native command recording.
+
 - Prepared text rows can supply an independent line height and baseline offset. Mixed inline leading needs both values, while visibility still uses the shaped glyph extents and the caller keeps the original glyphs and decorations.
 - CPU tile memberships and GPU draw references use compact contiguous arenas with local dirty-range uploads. Retained geometry scan/cumsum reuses accepted unchanged paths and dispatches complete changed paths, rebuilding after version gaps, abandoned batches or output-buffer growth.
 - Retained version gaps refresh draw/paint/text/layer uploads and derived spatial metadata together, fixing stale colors, placements and geometry after a materialized frame was skipped.

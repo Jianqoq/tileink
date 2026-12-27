@@ -180,7 +180,7 @@ impl ChildList {
         self.order.values()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub(crate) const fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
 

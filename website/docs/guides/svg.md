@@ -11,7 +11,7 @@ Tileink 接收已经由 `usvg` 解析的 tree：
 use tileink::{Canvas, SvgOptions};
 
 let svg = std::fs::read("icon.svg")?;
-let tree = usvg::Tree::from_data(&svg, &usvg::Options::default())?;
+let tree = usvg::Tree::from_data(&svg, &usvg::Options::default(), &usvg::Resolvers::default())?;
 let size = tree.size();
 let mut canvas = Canvas::new(size.width().ceil() as u32, size.height().ceil() as u32, 1.0);
 canvas.push_svg_with_options(&tree, SvgOptions::default())?;
@@ -32,3 +32,5 @@ Pattern tile、嵌入图像和 filter image buffer 保留各自的坐标系统�
 多边形，`stroke_line([Point; 2], &Stroke, transform)` 对齐线段及描边宽度，`stroke_width`
 只拟合曲线或 SDF 图元的宽度。固定顶点在栈上处理，无需创建路径再拆回顶点；变换和边缘语义与
 `fill_path` / `stroke_path` 一致。
+
+滤镜图按 SVG 节点顺序解析输入。省略滤镜原语的区域属性时，模糊和膨胀会继承输入的子区域。如需向外扩展，请显式设置 `x`、`y`、`width` 和 `height`。
