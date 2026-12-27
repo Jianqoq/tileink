@@ -155,7 +155,7 @@ impl Detail {
     }
 }
 pub(super) fn plan(v: &Vulkan, data: &Build, prior: Option<&Storage>) -> Result<Option<Rc<Plan>>> {
-    if !data.meshes[0].clustered {
+    if !data.meshes.iter().any(|m| m.clustered) {
         return Ok(None);
     }
     if let Some(old) = prior
@@ -197,7 +197,7 @@ pub(super) struct Ops {
     plan: Rc<Plan>,
     packet: Arena,
     base: u64,
-    vertices: Option<Rc<Arena>>,
+    vertices: std::cell::RefCell<Option<Rc<Arena>>>,
     run: Execute,
 }
 impl Ops {
@@ -281,7 +281,7 @@ impl Ops {
             plan,
             packet,
             base,
-            vertices,
+            vertices: std::cell::RefCell::new(vertices),
             run,
         }))
     }
@@ -336,11 +336,27 @@ impl Ops {
 impl Storage {
     pub(in crate::native) fn cluster_positions(&self) -> Option<(&Plan, Option<Allocation>)> {
         let ops = self.clusters.as_ref()?;
-        Some((&ops.plan, ops.vertices.clone().map(Allocation::Vulkan)))
+        Some((
+            &ops.plan,
+            ops.vertices.borrow().clone().map(Allocation::Vulkan),
+        ))
+    }
+    pub(super) fn release_cluster_positions(&self) {
+        // Only immutable indexed builds use this temporary gather. Pose
+        // history and the direct-build descriptors live on the bottom
+        // structure. The calling submission's fence has retired.
+        if let Some(ops) = &self.clusters {
+            ops.vertices.borrow_mut().take();
+        }
     }
     pub(super) fn cluster_work(&self) -> u64 {
         self.clusters.as_ref().map_or(0, |o| {
-            o.packet.capacities[0] + u64::from(o.plan.vertex_bytes)
+            o.packet.capacities[0]
+                + if o.vertices.borrow().is_some() {
+                    u64::from(o.plan.vertex_bytes)
+                } else {
+                    0
+                }
         }) + self
             .bottom
             .iter()

@@ -218,7 +218,7 @@ impl Decoded {
         let mut mesh = self.layout.finish(context, Geometry::Fixed(Rc::new(g)));
         // A page owns its BLAS lease. Evicting it also releases the reusable
         // acceleration storage, independently of the global geometry library.
-        mesh.lod = Some(Lod::default().rigid_page());
+        mesh.lod = Some(Lod::default().rigid_cut(1));
         Ok(mesh)
     }
 }

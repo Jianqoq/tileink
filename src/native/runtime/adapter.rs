@@ -275,12 +275,17 @@ impl Adapter {
         &self,
         vertices: &[u8],
         indices: &[u8],
+        streams: Option<&[super::graphics::GeometryPool; 2]>,
     ) -> Result<super::graphics::Geometry> {
         match &*self.0.device.borrow() {
             #[cfg(feature = "dx12")]
-            Device::Dx12(d) => super::graphics::Geometry::split(d.as_ref(), vertices, indices),
+            Device::Dx12(d) => {
+                super::graphics::Geometry::split(d.as_ref(), vertices, indices, streams)
+            }
             #[cfg(feature = "vulkan")]
-            Device::Vulkan(d) => super::graphics::Geometry::split(d.as_ref(), vertices, indices),
+            Device::Vulkan(d) => {
+                super::graphics::Geometry::split(d.as_ref(), vertices, indices, streams)
+            }
         }
     }
     /// The exact mesh already owns all vertices referenced by the simplifier.

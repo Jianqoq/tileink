@@ -4,7 +4,7 @@
 use super::{FxHashMap, Result, Vec3, invalid, pool};
 use crate::native::scene3d::deform::PoseView;
 use crate::native::scene3d::{
-    LodChain, Renderer3D, SceneFrame, View,
+    LodChain, Renderer3D, SceneFrame, SceneStats, View,
     pbr::{Instance, Material, RayGeometry, Scene},
 };
 use std::{cell::Cell, rc::Rc};
@@ -13,39 +13,51 @@ mod travel;
 use crate::native::scene3d::sampling::scene::{PoseSlot, QueryView};
 type Envelope = Rc<Cell<Option<[Vec3; 2]>>>;
 
-/// A GPU provider can animate inside a fixed envelope. In that case a
-/// stationary view can keep the selected BLAS references across frames.
+struct RigidPages {
+    count: usize,
+    bytes: u64,
+    acceleration: u64,
+}
+
+/// A stationary view can retain rigid cuts and GPU pose levels bounded
+/// by a fixed envelope. Host-tracked cuts must reevaluate their motion.
 pub(in crate::native::scene3d) struct Selection {
     camera: View,
     travel: Option<travel::Travel>,
     bounds: Vec<(Envelope, [Vec3; 2])>,
-    pub(in crate::native::scene3d) simplified: usize,
+    rigid: Option<RigidPages>,
+    simplified: usize,
 }
 impl Selection {
     pub(in crate::native::scene3d) fn new(
         scene: &Scene<'_>,
         camera: View,
-        simplified: usize,
+        stats: &SceneStats,
         size: [u32; 2],
         query: Option<&QueryView>,
     ) -> Option<Self> {
         let mut seen = rustc_hash::FxHashSet::default();
         let mut bounds = Vec::new();
+        let mut has_rigid = false;
         for i in scene.instances {
             let chain = i.geometry;
-            if chain.original.lod_source().is_some() || !chain.levels.is_empty() {
-                // Rigid and host-tracked cuts have independent selection.
+            if !chain.levels.is_empty() {
                 return None;
+            }
+            if chain.original.lod_source().is_some() {
+                if chain.stream.is_some() {
+                    return None;
+                }
+                has_rigid = true;
             }
             let Some(stream) = chain.stream else { continue };
             if chain.original.pose_levels.is_some() && seen.insert(Rc::as_ptr(&stream.bounds)) {
                 bounds.push((Rc::clone(&stream.bounds), stream.bounds.get()?));
             }
         }
-        // A positive tolerance can still leave only exact packets resident.
-        // Rigid/host LODs were rejected above, so with no selectable streams
-        // no camera move can change a cut until the caller rebinds a mesh.
-        let travel = if bounds.is_empty() {
+        // Even when no page was simplified, moving the camera can change
+        // the rigid cut. Only pose-only scenes support incremental travel.
+        let travel = if has_rigid || bounds.is_empty() {
             None
         } else {
             query.and_then(|q| travel::Travel::capture(scene, camera, size, q))
@@ -54,10 +66,26 @@ impl Selection {
             camera,
             travel,
             bounds,
-            simplified,
+            rigid: has_rigid.then_some(RigidPages {
+                count: stats.virtual_pages,
+                bytes: stats.resident_bytes,
+                acceleration: stats.lod_acceleration_bytes,
+            }),
+            simplified: stats.simplified,
         })
     }
+    pub(in crate::native::scene3d) const fn report(&self, stats: &mut SceneStats) {
+        stats.simplified = self.simplified;
+        if let Some(pages) = &self.rigid {
+            stats.virtual_pages = pages.count;
+            stats.resident_bytes = pages.bytes;
+            stats.lod_acceleration_bytes = pages.acceleration;
+        }
+    }
     pub(in crate::native::scene3d) fn valid(&self, view: View) -> bool {
+        if self.rigid.is_some() && !travel::same_view(view, self.camera) {
+            return false;
+        }
         self.bounds.is_empty()
             || (self.bounds.iter().all(|(state, b)| state.get() == Some(*b))
                 && (travel::same_view(view, self.camera)

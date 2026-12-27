@@ -89,6 +89,7 @@ impl Storage {
         }
     }
     pub(in crate::native::runtime::dx12) fn retire(&self) -> Result<()> {
+        self.release_cluster_positions();
         self.compact.borrow_mut().clear();
         if let Some(r) = self.report.take() {
             let bytes = buffer::read(&r.readback, r.slots.len() * 8)?;

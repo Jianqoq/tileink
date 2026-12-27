@@ -250,7 +250,9 @@ impl Vulkan {
                         // the full geometry list of a compound BLAS.
                         max_scratch = max_scratch.max(old.bottom[slot].scratch);
                     }
-                    build_meshes.push(i);
+                    if !m.clustered {
+                        build_meshes.push(i);
+                    }
                 }
                 if let Some(n) = m.compact {
                     let src = &old.bottom[slot];
@@ -274,7 +276,9 @@ impl Vulkan {
                 bottom.push(Rc::clone(cached));
                 continue;
             }
-            build_meshes.push(i);
+            if !m.clustered {
+                build_meshes.push(i);
+            }
             let count = m.indices / 3;
             if u64::from(count) > properties.max_primitive_count {
                 return Err("native ray triangle count exceeds device limit".into());
@@ -627,7 +631,7 @@ impl Storage {
             .iter()
             .filter(|&&slot| {
                 let key = Rc::as_ptr(&self.bottom[slot]);
-                self.clusters.is_none() && last.replace(key) != Some(key)
+                last.replace(key) != Some(key)
             })
             .map(|&slot| {
                 let l = &self.bottom[slot].handle;

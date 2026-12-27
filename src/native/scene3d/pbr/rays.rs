@@ -164,6 +164,23 @@ impl RaySettings {
     pub fn uses_path_roulette(self) -> bool {
         self.path_roulette && self.bounces >= 2 && self.mode == TransportMode::Path
     }
+
+    // The instance histogram already used for frame statistics is a
+    // conservative estimate, not a visibility test. Extend the film only
+    // when there are more triangles than positions in a native jitter cycle.
+    // RR uses one guide position per frame even for multiple lighting paths.
+    fn dense_film(self, triangles: u64, pixels: u64) -> bool {
+        self.filter == Some(RayFilter::Rtxpt(RayModel::F))
+            && self.mode == TransportMode::Path
+            && self.lighting_rate == RayLightingRate::Full
+            && !self.single_frame
+            && self.cache == RadianceCache::Native
+            && !self.path_guiding
+            && !self.caustics
+            && self.sampling == PathSampling::Stratified
+            && triangles > pixels.saturating_mul(u64::from(aa::NATIVE_PHASES))
+    }
+
     fn primary_layout(self, plan: RayPlan, plugins: &[Box<dyn RayPlugin>]) -> PrimaryLayout {
         // RTXPT reconstructs motion from the actual path hit and retained
         // poses. The public hit atlas remains necessary for independent
@@ -264,6 +281,7 @@ pub(in crate::native::scene3d) struct Viewport {
     display: output::Display,
     view: RayView,
     probe: Option<layers::Probe>,
+    film_phases: u32,
     index: u32,
     generation: u64,
     ready: bool,
@@ -333,6 +351,7 @@ impl Viewport {
             settings,
             transport,
             hits,
+            film_phases: aa::NATIVE_PHASES,
             index: 0,
             generation: 0,
             ready: false,
@@ -409,17 +428,6 @@ impl Viewport {
         let vp = view.matrices(self.size)?;
         let config = self.settings;
         self.transport.set_subpixel(self.plan.subpixel_visibility);
-        let (matrix, jitter) = if self.plan.jitter {
-            aa::jittered(vp, self.size, self.size, self.index)
-        } else {
-            (vp, [0.; 2])
-        };
-        let camera = FilterCamera {
-            view: view.camera,
-            projection: vp * view.camera.inverse(),
-            jitter: jitter.map(|x| -x),
-            generation: self.generation,
-        };
         let start = Instant::now();
         let screen_planes = if self.screen_materials { 13 } else { 0 };
         let query = match input {
@@ -442,6 +450,28 @@ impl Viewport {
                 #[cfg(feature = "metal")]
                 self.queries.fixed_poses()?
             }
+        };
+        let pixels = u64::from(self.size[0]) * u64::from(self.size[1]);
+        let triangles = query.triangle_count();
+        // Choose once at the start of a sequence. A change of LOD during a
+        // camera move must not switch the sample pattern under the filter.
+        if self.index == 0 {
+            self.film_phases = if config.dense_film(triangles, pixels) {
+                aa::DENSE_PHASES
+            } else {
+                aa::NATIVE_PHASES
+            };
+        }
+        let (matrix, jitter) = if self.plan.jitter {
+            aa::film_jitter(vp, self.size, self.index, self.film_phases)
+        } else {
+            (vp, [0.; 2])
+        };
+        let camera = FilterCamera {
+            view: view.camera,
+            projection: vp * view.camera.inverse(),
+            jitter: jitter.map(|x| -x),
+            generation: self.generation,
         };
         let mut receiver_bytes = 0;
         let submissions = record_passes(|jobs| {
@@ -527,9 +557,8 @@ impl Viewport {
         })?;
         self.index = self.index.wrapping_add(1);
         self.ready = true;
-        let pixels = u64::from(self.size[0]) * u64::from(self.size[1]);
         let stats = SceneStats {
-            triangles: query.triangle_count(),
+            triangles,
             ray_clusters: query.ray_clusters(),
             surface_bytes: self.transport.accumulation_bytes()
                 + u64::from(self.probe.is_some()) * pixels * 16
@@ -602,7 +631,8 @@ impl Renderer3D {
     /// Pose streams and analytic lights may change. The previous
     /// placements, materials, mesh lights and ray settings remain in force.
     /// Call [`Scene::render_rays`] again for edits to those, a resize, or
-    /// a change of deformation bounds. For a moving camera, check
+    /// a change of deformation bounds. Rigid continuous LOD can be reused
+    /// at an identical view and projection. For a moving camera, check
     /// [`Self::can_render_ray_poses`] before submission. A missing level
     /// or a different compound BLAS layout needs a scene submission.
     /// A history reset does not discard the scene.
@@ -718,7 +748,7 @@ impl Renderer3D {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let frame = frame.map(|mut frame| {
             if let Some(s) = &viewport.selection {
-                frame.stats.simplified = s.simplified;
+                s.report(&mut frame.stats);
             }
             frame
         });
@@ -845,7 +875,7 @@ impl Scene<'_> {
                         super::virtual_geometry::shared::Selection::new(
                             self,
                             view,
-                            frame.stats.simplified,
+                            &frame.stats,
                             size,
                             v.queries
                                 .current_view()
@@ -946,6 +976,54 @@ impl Scene<'_> {
             viewport.reset();
         }
         viewport.render(SceneInput::Full(self), target, view, lights)
+    }
+}
+
+#[test]
+fn dense_film_is_limited_to_full_rate_native_rr_guides() {
+    let settings = RaySettings {
+        filter: Some(RayFilter::Rtxpt(RayModel::F)),
+        ..Default::default()
+    };
+    let pixels = 1280 * 720;
+    let capacity = pixels * u64::from(aa::NATIVE_PHASES);
+    assert!(!settings.dense_film(capacity, pixels));
+    assert!(settings.dense_film(capacity + 1, pixels));
+    assert!(
+        RaySettings {
+            samples: 4,
+            ..settings
+        }
+        .dense_film(capacity + 1, pixels)
+    );
+    assert!(!settings.dense_film(capacity + 1, pixels * 4));
+    for other in [
+        RaySettings {
+            filter: None,
+            ..settings
+        },
+        RaySettings {
+            filter: Some(RayFilter::Rtxpt(RayModel::Default)),
+            ..settings
+        },
+        RaySettings {
+            lighting_rate: RayLightingRate::Half,
+            ..settings
+        },
+        RaySettings {
+            single_frame: true,
+            ..settings
+        },
+        RaySettings {
+            path_guiding: true,
+            ..settings
+        },
+        RaySettings {
+            caustics: true,
+            ..settings
+        },
+    ] {
+        assert!(!other.dense_film(u64::MAX, pixels));
     }
 }
 

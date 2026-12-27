@@ -49,6 +49,43 @@ pub(super) fn ordered<'a>(
         .collect()
 }
 
+// A page entering at the front of a scene must not renumber a shared
+// mesh in every subsequent object row. Keep all in-range survivors in
+// their previous slots. Fill holes with newcomers and displaced tails.
+// The returned permutation maps discovery order to the final mesh table.
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) fn keep_mesh_slots<T>(
+    meshes: &mut [T],
+    previous: impl Fn(&T) -> Option<usize>,
+) -> Vec<usize> {
+    let count = meshes.len();
+    let mut taken = vec![false; count];
+    let mut destination = vec![usize::MAX; count];
+    for (mesh, slot) in meshes.iter().zip(&mut destination) {
+        if let Some(old) = previous(mesh)
+            && old < count
+            && !taken[old]
+        {
+            *slot = old;
+            taken[old] = true;
+        }
+    }
+    let holes = (0..count).filter(|&i| !taken[i]);
+    let unassigned = destination.iter_mut().filter(|d| **d == usize::MAX);
+    for (slot, free) in unassigned.zip(holes) {
+        *slot = free;
+    }
+    let mut remaining = destination.clone();
+    for i in 0..count {
+        while remaining[i] != i {
+            let next = remaining[i];
+            meshes.swap(i, next);
+            remaining.swap(i, next);
+        }
+    }
+    destination
+}
+
 pub(super) fn padding(keys: &[InstanceKey], capacity: usize) -> impl Iterator<Item = Placement> {
     let mesh = keys[0].slot;
     (keys.len()..capacity).map(move |index| spare(index, mesh))
@@ -66,7 +103,7 @@ pub(super) fn prepare(
     reuse: Option<&QueryView>,
     keys: &[InstanceKey],
     build: &mut Build,
-    mut data: Vec<[f32; 4]>,
+    endpoints: u32,
     policy: BuildPolicy,
     opacity: &super::opacity::Opacity,
 ) -> Result<Table> {
@@ -79,8 +116,24 @@ pub(super) fn prepare(
     build.instances.extend(padding(keys, cap));
     let revision = reuse.map_or(1, |v| v.revision.wrapping_add(1));
     let start = 1 + 5 * cap;
-    data[0][2] = f32::from_bits((start - 1) as u32);
+    let header = [
+        n as f32,
+        endpoints as f32,
+        f32::from_bits((start - 1) as u32),
+        0.,
+    ];
     let Some(old) = reuse.filter(|v| v.capacity() == cap && v.opacity.same_storage(opacity)) else {
+        let mut data = Vec::with_capacity(start);
+        data.push(header);
+        for (i, key) in keys.iter().enumerate() {
+            data.extend(key.object_rows(
+                &build.meshes[key.slot],
+                build.groups.as_deref(),
+                i,
+                0,
+                opacity,
+            ));
+        }
         data.resize(start, [0.; 4]);
         opacity.append(&mut data);
         let bytes = bytemuck::cast_slice(&data).to_vec();
@@ -89,21 +142,28 @@ pub(super) fn prepare(
         return Ok((buffer, vec![(0, bytes)], 0, revision));
     };
     let mut patches = vec![];
-    if n != old.keys.len() || data[0][1] != old.endpoints as f32 {
-        patches.push((0, bytemuck::bytes_of(&data[0]).to_vec()));
+    if n != old.keys.len() || endpoints != old.endpoints {
+        patches.push((0, bytemuck::bytes_of(&header).to_vec()));
     }
+    // Page aliases sit after the source objects. Inserting or evicting
+    // a page can shift unrelated bounds into existing TLAS leaves. A
+    // refit would preserve that obsolete spatial grouping. Keep the
+    // instance patches and bottom structures, rebuild just the top.
+    let alias = |k: &InstanceKey| k.anchor.map(|owner| (owner, k.id));
+    let mut aliases_changed = false;
     build.instances.retain(|p| {
         let last = old.keys.get(p.index);
         let m = &build.meshes[p.mesh];
         let Some(key) = keys.get(p.index) else {
+            aliases_changed |= last.and_then(alias).is_some();
             return last.is_some() || m.previous != Some(old.keys[0].slot);
         };
         if last == Some(key) && m.previous == Some(key.slot) && !m.refresh {
             return false;
         }
-        let i = 1 + p.index * 5;
-        data[i + 4][0] = f32::from_bits(revision);
-        super::update::append(&mut patches, i * 16, &data[i..i + 5]);
+        aliases_changed |= last.and_then(alias) != alias(key);
+        let row = key.object_rows(m, build.groups.as_deref(), p.index, revision, opacity);
+        super::update::append(&mut patches, (1 + p.index * 5) * 16, &row);
         last.is_none_or(|k| {
             // A refitted BLAS can change bounds without changing its address.
             m.refresh
@@ -113,7 +173,8 @@ pub(super) fn prepare(
                 || m.previous != Some(k.slot)
         })
     });
-    build.refit = policy.permits(old.refits, old.turnover, build.instances.len(), n);
+    build.refit = !(aliases_changed && policy.tlas.mode == super::TlasMode::Standard)
+        && policy.permits(old.refits, old.turnover, build.instances.len(), n);
     Ok((
         old.objects.clone(),
         patches,
@@ -167,6 +228,29 @@ impl InstanceKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    #[test]
+    fn mesh_slots_handle_growth_eviction_and_displaced_tails() {
+        for prior in [
+            vec![],
+            vec![None, Some(0), Some(1)],
+            vec![Some(4), Some(2), None, Some(0)],
+            vec![Some(1), Some(1), Some(3), Some(0)],
+        ] {
+            let mut indices = (0..prior.len()).collect::<Vec<_>>();
+            let mapping = keep_mesh_slots(&mut indices, |&i| prior[i]);
+            for (i, &slot) in mapping.iter().enumerate() {
+                assert_eq!(indices[slot], i);
+                if let Some(old) = prior[i]
+                    && old < prior.len()
+                    && !prior[..i].contains(&Some(old))
+                {
+                    assert_eq!(slot, old);
+                }
+            }
+        }
+    }
+
     #[test]
     fn growth_rounding_hysteresis_and_hardware_limit() {
         use std::num::NonZeroUsize;

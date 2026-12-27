@@ -9,15 +9,14 @@ use super::{
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 use crate::native::runtime::ray::opacity::{Corners, Cutout, charts::Indexed};
 use crate::native::runtime::ray::{Build, MeshInput, PoseInput};
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use rustc_hash::FxHashMap;
+use std::{collections::HashSet, rc::Rc};
 
 pub(super) fn compile<'a>(
     cache: &QueryCache,
-    entries: impl Iterator<Item = (Entry<'a>, &'a super::super::super::Mesh, QueryFlags)>,
+    entries: impl Iterator<Item = (Entry<'a>, &'a super::super::super::Mesh, QueryFlags)> + Clone,
     active: usize,
+    paged: bool,
     opacity: Opacity,
 ) -> Result<QueryView> {
     let d = &cache.device;
@@ -35,7 +34,7 @@ pub(super) fn compile<'a>(
     let prior = history
         .into_iter()
         .flat_map(|v| v.inputs.iter().enumerate().map(|(i, g)| (g.identity(), i)))
-        .collect::<HashMap<_, _>>();
+        .collect::<FxHashMap<_, _>>();
     let mut build = Build {
         groups: None,
         resident: false,
@@ -47,7 +46,7 @@ pub(super) fn compile<'a>(
         count: active,
         refit: false,
     };
-    let mut slots = HashMap::new();
+    let mut slots = FxHashMap::default();
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let mut uv_slots = opacity.block_cutouts.then(std::collections::BTreeMap::new);
     // An index buffer shared by several LODs can be a member of different
@@ -61,26 +60,37 @@ pub(super) fn compile<'a>(
     let mut tangent_pose = false;
     let mut keys = Vec::with_capacity(active);
     let mut seen = HashSet::with_capacity(active);
-    let mut data = Vec::with_capacity(1 + 5 * active);
-    data.push([0.; 4]);
     let mut endpoints = 0u32;
     let mut order = vec![0; active];
-    let mut ordered = super::slots::ordered(reuse, entries, active)?;
-    let paged = ordered
-        .iter()
-        .any(|(_, ((_, c, _, _), _, _))| c.motion_anchor.is_some());
-    if paged {
-        // The renderer keeps original slots first and appends additional
-        // rigid pages. Keep this order even if the page population changes.
-        ordered.sort_unstable_by_key(|(i, _)| *i);
-    }
+    // Page aliases use the source ordinal as their motion anchor. Their input
+    // is already in the required order, even when pages are added or evicted.
+    let ordered = if paged {
+        Vec::new()
+    } else {
+        super::slots::ordered(reuse, entries.clone(), active)?
+    };
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let siblings = if group_cuts && !paged && policy.tlas.mode == super::TlasMode::Standard {
         super::pose_groups::overlap::anchors(&ordered)
     } else {
         Vec::new()
     };
-    for (ordinal, ((id, chain, model, material), mesh, policy)) in ordered {
+    // Full-resolution sources and packed rigid cuts are immutable
+    // units. Their pages cannot be refreshed separately, so let the
+    // driver optimize one triangle BLAS across the whole unit. Geometry
+    // index zero preserves the CLAS primitive-base convention.
+    // A fixed cluster input or pose guarantees at least one native CLAS
+    // across LOD changes. Never depend on a transient page being visible:
+    // doing so would rebuild the same full mesh on each LOD transition.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let mixed = clustered
+        && entries
+            .clone()
+            .any(|((_, chain, _, _), m, _)| m.lod.is_none() || chain.stream.is_some());
+    // Avoid staging a second full copy of the placements for a paged scene.
+    let direct = paged.then(|| entries.enumerate()).into_iter().flatten();
+    for (ordinal, ((id, chain, model, material), mesh, policy)) in ordered.into_iter().chain(direct)
+    {
         order[ordinal] = keys.len();
         if !seen.insert(id) {
             return Err(invalid("duplicate query instance ID"));
@@ -107,7 +117,6 @@ pub(super) fn compile<'a>(
             return Err(invalid("foreign scene geometry"));
         }
         super::update::validate(model)?;
-        let [a, b, c, _] = model.transpose().to_cols_array_2d();
         let count = mesh.count / 3;
         if count as usize > EXACT {
             return Err(invalid("query ID exceeds exact range"));
@@ -124,6 +133,12 @@ pub(super) fn compile<'a>(
             } else {
                 0
             }) as u32;
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        let clustered = clustered
+            && !(mixed
+                && pose.is_none()
+                && (mesh.lod_source().is_some()
+                    || mesh.lod.as_ref().is_some_and(|lod| lod.packed)));
         let geometry = mesh.exact_for(clustered)?;
         let key = (
             Rc::as_ptr(&geometry),
@@ -211,7 +226,12 @@ pub(super) fn compile<'a>(
                 lod: mesh.lod.clone(),
                 clustered,
                 stride,
-                previous: reuse.and_then(|_| prior.get(&key).copied()),
+                previous: reuse.and_then(|old| {
+                    prior
+                        .get(&key)
+                        .copied()
+                        .filter(|&n| old.inputs[n].clustered == clustered)
+                }),
                 cached: if pose.is_none() {
                     // A new set of compound posed BLAS needs a new top
                     // layout. Keep the unchanged static BLAS, even when
@@ -272,7 +292,6 @@ pub(super) fn compile<'a>(
         {
             build.meshes[slot].cutout = None;
         }
-        let index = keys.len();
         if let Some(parent) = chain.motion_anchor {
             let key: &InstanceKey = keys
                 .get(parent as usize)
@@ -297,20 +316,21 @@ pub(super) fn compile<'a>(
             model,
             policy,
         });
-        build.instances.push(keys[index].placement(index));
-        data.extend([
-            [
-                slot as f32,
-                count as f32,
-                keys[index].endpoint_or_anchor(),
-                build.meshes[slot].layout(),
-            ],
-            a,
-            b,
-            c,
-            [0.; 4],
-        ]);
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let mesh_slots = (reuse.is_some() && !has_pose && build.meshes.iter().any(|m| m.lod.is_some()))
+        .then(|| {
+            // BLAS addresses can survive a new cut. Keep the mesh index used
+            // by the object and opacity tables stable as well.
+            let slots = super::slots::keep_mesh_slots(&mut build.meshes, |m| m.previous);
+            if let Some(uv) = &mut uv_slots {
+                *uv = std::mem::take(uv)
+                    .into_iter()
+                    .map(|(i, v)| (slots[i], v))
+                    .collect();
+            }
+            slots
+        });
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let opacity = {
         invalidate_changed_cutouts(&mut build, reuse);
@@ -320,8 +340,12 @@ pub(super) fn compile<'a>(
         }
         opacity
     };
-    for (key, row) in keys.iter().zip(data[1..].as_chunks_mut::<5>().0) {
-        row[4] = key.metadata(0, &opacity);
+    for (index, key) in keys.iter_mut().enumerate() {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if let Some(slots) = &mesh_slots {
+            key.slot = slots[key.slot];
+        }
+        build.instances.push(key.placement(index));
     }
     // Build the physical placement map before serializing the object table.
     // Compound runs exclude endpoint proposals and virtual page aliases.
@@ -333,15 +357,9 @@ pub(super) fn compile<'a>(
         && policy.tlas.mode == super::TlasMode::Standard
     {
         build.groups = super::pose_groups::plan(&build, &keys);
-        if let Some(groups) = &build.groups {
-            for (index, row) in data[1..].as_chunks_mut::<5>().0.iter_mut().enumerate() {
-                row[0][2] = groups.motion_alias(index);
-            }
-        }
     }
-    data[0] = [active as f32, endpoints as f32, 0., 0.];
     let (objects, patches, refits, revision) =
-        super::slots::prepare(d, reuse, &keys, &mut build, data, policy, &opacity)?;
+        super::slots::prepare(d, reuse, &keys, &mut build, endpoints, policy, &opacity)?;
     super::top::plan(d, policy.tlas, &mut build, &keys, reuse)?;
     let map = d
         .context
@@ -402,7 +420,9 @@ pub(super) fn compile<'a>(
         .meshes
         .iter()
         .any(|m| m.stride as usize > size_of::<Vertex>());
+    debug_assert_eq!(clustered, build.meshes.iter().any(|m| m.clustered));
     Ok(QueryView {
+        geometry: cache.geometry,
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         maintenance: super::maintenance::Maintenance::new(
             &build,

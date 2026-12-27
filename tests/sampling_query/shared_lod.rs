@@ -33,6 +33,115 @@ fn sheet(n: u32) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 #[test]
+fn fixed_clusters_and_exact_continuous_sources_share_one_tlas() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mut cache = QueryCache::new(&d);
+    if !supported(&d, &mut cache) {
+        return Ok(());
+    }
+    let (v, indices) = sheet(64);
+    let full = Mesh::with_continuous_lod(&ctx, &v, &indices, None)?;
+    let native = Mesh::with_spatial_ray_clusters(&ctx, &v, &indices, None)?;
+    let first = LodChain::new(&full);
+    let second = LodChain::new(&native);
+    let tex = ctx.create_texture(1, 1)?;
+    let mut scene = layers(&ctx, &first, &tex, &[1.])?;
+    let mut query = GpuQueries::new(&d, [1, 1])?;
+    let rays = d.upload([1, 2], &[[0.107, 0.213, 0., 0.], [0., 0., 1., 5.]])?;
+    cache.set_ray_geometry(RayGeometry::RtxMegaGeometry)?;
+    let one = scene.queries(&mut cache, |_| QueryFlags::default())?;
+    let count = one.ray_clusters();
+    assert!(count > 1);
+    let before = one.acceleration_bytes().scratch;
+    query.run(one, &rays, 255)?.wait()?;
+    let hit = d.read_f32(query.texture())?[0];
+    assert_eq!(hit[3], 1.);
+    assert!(
+        one.acceleration_bytes().scratch < before,
+        "static CLAS positions outlived the build"
+    );
+    scene.set(1, layer(&second, &tex, 2.))?;
+    let mixed = scene.queries(&mut cache, |id| QueryFlags {
+        mask: if id == 1 { 2 } else { 1 },
+        endpoints: false,
+    })?;
+    assert_eq!(mixed.ray_geometry(), RayGeometry::RtxMegaGeometry);
+    // The first placement is the ordinary full BLAS. Count only the
+    // spatial CLAS on the second one, even when the input order changes.
+    assert_eq!(mixed.ray_clusters(), count);
+    for (mask, instance, depth) in [(1, 1., 1.), (2, 2., 2.)] {
+        query.run(mixed, &rays, mask)?.wait()?;
+        assert_eq!(
+            d.read_f32(query.texture())?[0],
+            [instance, hit[1], depth, 1.]
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn changing_the_first_lod_does_not_reupload_other_instances() -> Result<()> {
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let mut cache = QueryCache::new(&device);
+    let make_mesh = |z| {
+        let (mut vertices, indices) = sheet(16);
+        for vertex in &mut vertices {
+            vertex.position[2] = z;
+        }
+        Mesh::with_continuous_lod(&ctx, &vertices, &indices, None)
+    };
+    let base = make_mesh(0.)?;
+    let alternate = make_mesh(0.25)?;
+    let end = make_mesh(0.5)?;
+    let base = LodChain::new(&base);
+    let alternate = LodChain::new(&alternate);
+    let end = LodChain::new(&end);
+    let tex = ctx.create_texture(1, 1)?;
+    let mut scene = layers(&ctx, &base, &tex, &[2.; 32])?;
+    scene.set(0, layer(&base, &tex, 1.))?;
+    scene.set(31, layer(&end, &tex, 3.))?;
+    let rays = device.upload([1, 2], &[[0.107, 0.213, 0., 0.], [0., 0., 1., 5.]])?;
+    let mut query = GpuQueries::new(&device, [1, 1])?;
+    // The first occurrence of each mesh changes. Only placement 0 needs
+    // a new mesh, even when a slot disappears on the return trip.
+    for (step, (geometry, z)) in [(&base, 1.), (&alternate, 1.25), (&base, 1.)]
+        .into_iter()
+        .enumerate()
+    {
+        scene.set(0, layer(geometry, &tex, 1.))?;
+        let view = scene.queries(&mut cache, |id| QueryFlags {
+            mask: match id {
+                0 => 1,
+                31 => 4,
+                _ => 2,
+            },
+            endpoints: false,
+        })?;
+        if step > 0 {
+            let stats = view.stats();
+            // Unused TLAS slots carry a masked reference to the first
+            // placement's BLAS, so those references must also follow it.
+            let padding = view.capacity() - 32;
+            assert_eq!(stats.instance_writes, 1 + padding);
+            assert!(stats.upload_bytes < 256, "{stats:?}");
+        }
+        for (mask, depth) in [(1, z), (2, 2.), (4, 3.5)] {
+            query.run(view, &rays, mask)?.wait()?;
+            let hit = device.read_f32(query.texture())?[0];
+            assert_eq!(hit[3], 1.);
+            assert!((hit[2] - depth).abs() < 1e-5, "{hit:?}");
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn mega_geometry_pool_pressure_releases_only_idle_resources() -> Result<()> {
     use tileink::scene3d::MegaGeometrySettings;
     let Some((ctx, d)) = device()? else {
@@ -272,6 +381,29 @@ fn shared_detail_preserves_secondary_hits_and_obeys_residency() -> Result<()> {
                 assert!((hit[2] - 2.).abs() < 1e-5 && hit[3] == 1.);
             }
             assert_eq!(hits[3][3], 0.);
+            if step < 2 {
+                // Both a reduced cut and an all-exact choice depend on the view.
+                assert!(renderer.can_render_ray_poses(view));
+                assert!(!renderer.can_render_ray_poses(View::default()));
+                let zoom = View {
+                    vertical_fov: view.vertical_fov * 0.75,
+                    ..view
+                };
+                assert!(!renderer.can_render_ray_poses(zoom));
+                let retained = renderer.render_ray_poses(&target, view, &[])?.wait()?;
+                assert_eq!(retained.triangles, stats.triangles);
+                assert_eq!(retained.simplified, stats.simplified);
+                assert_eq!(retained.virtual_pages, stats.virtual_pages);
+                assert_eq!(retained.resident_bytes, stats.resident_bytes);
+                assert_eq!(
+                    retained.lod_acceleration_bytes,
+                    stats.lod_acceleration_bytes
+                );
+                assert_eq!(retained.page_upload_bytes, 0);
+                let cached = renderer.ray_scene().unwrap();
+                query.run(cached, &rays, 255)?.wait()?;
+                assert_eq!(d.read_f32(query.texture())?, hits);
+            }
         }
     }
     ctx.check_validation()?;
@@ -375,6 +507,93 @@ fn posed_lod_unions_instance_requirements_and_rejects_broken_welds() -> Result<(
         }
         if step == 2 {
             assert_eq!(snapshot.cluster_template_builds(), 0);
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn alias_membership_rebuilds_only_the_top_when_capacity_fits() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    if !supported(&d, &mut QueryCache::new(&d)) {
+        return Ok(());
+    }
+    let (v, ids) = sheet(192);
+    let mesh = Mesh::with_continuous_lod(&ctx, &v, &ids, None)?;
+    let chain = LodChain::new(&mesh);
+    let (v, ids) = sheet(1);
+    let fixed = Mesh::with_spatial_ray_clusters(&ctx, &v, &ids, None)?;
+    let fixed = LodChain::new(&fixed);
+    // Extra placements supply spare TLAS slots. Switching a cut should
+    // not re-upload their matrices or force their BLAS to be rebuilt.
+    let mut instances = vec![pbr::Instance {
+        geometry: &chain,
+        motion_id: u64::MAX,
+        model: Mat4::IDENTITY,
+        material: 0,
+    }];
+    instances.extend((0..256).map(|i| pbr::Instance {
+        geometry: &fixed,
+        motion_id: i,
+        model: Mat4::from_translation(Vec3::new(10. + 3. * i as f32, 0., 0.)),
+        material: 0,
+    }));
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mut renderer = Renderer3D::new(&ctx);
+    let target = ctx.create_texture(64, 64)?;
+    let settings = pbr::RaySettings {
+        geometry: RayGeometry::RtxMegaGeometry,
+        mode: TransportMode::Path,
+        bounces: 2,
+        ..Default::default()
+    };
+    let mut capacity = 0;
+    for (step, error) in [0., 0.08, 0.08, 0.].into_iter().enumerate() {
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            msaa: Msaa::Off,
+            max_error_pixels: error,
+            max_transparent_layers: 1,
+            materials: &[pbr::Material {
+                metallic: 0.,
+                double_sided: true,
+                ..Default::default()
+            }],
+            instances: &instances,
+        };
+        let frame = scene
+            .render_rays(
+                &mut renderer,
+                &target,
+                [64, 64],
+                distant_view(),
+                settings,
+                &[],
+            )?
+            .wait()?;
+        let view = renderer.ray_scene().unwrap();
+        if step == 0 {
+            capacity = view.capacity();
+            continue;
+        }
+        let stats = view.stats();
+        assert_eq!(view.capacity(), capacity);
+        if error > 0. {
+            assert!(view.mesh_count() > 2, "pages = {}", frame.virtual_pages);
+            assert_eq!(view.instance_id(instances.len() as u32 + 1), Some(u64::MAX));
+        }
+        if step == 2 {
+            assert_eq!(stats.update, Update::Unchanged);
+            assert_eq!(stats.instance_writes, 0);
+        } else {
+            assert_eq!(stats.update, Update::Rebuild);
+            assert!(stats.mesh_builds < view.mesh_count(), "{stats:?}");
+            assert!(stats.instance_writes < instances.len(), "{stats:?}");
+            assert!(stats.upload_bytes < instances.len() * 80, "{stats:?}");
         }
     }
     ctx.check_validation()?;

@@ -79,6 +79,8 @@ Run `python scripts/reference/run.py --blender blender` from the repository root
 
 Path uses a single jittered guide position per frame. Up to three surface layers contribute to one set of guides for a single RR evaluation.
 
+Continuous RR F at native resolution with full lighting coverage and stratified sampling uses scene density to choose the camera jitter period when radiance caches, path guiding and the caustic solver are off. If the instance-weighted triangle count exceeds eight times the pixel count when history starts, the camera cycles through 128 positions. The first eight match the regular cycle. This estimate includes offscreen geometry. The period stays fixed until history resets and the number of paths per frame stays the same.
+
 ## Address a draw
 
 Use a seed, frame, pixel, domain, bounce, dimension and index. Assign independent variables separate dimensions. A scalar is the first coordinate of a two-dimensional draw at the same address. Z++ uses a dedicated construction for three dimensions.
@@ -239,6 +241,10 @@ Rendering and queries share indexed geometry. Submit any skin or morph update be
 Use `Mesh::with_spatial_ray_clusters(ctx, vertices, indices, attributes)?` to group triangles spatially at upload. For authored groups, pass one `u32` per original triangle to `Mesh::with_ray_clusters(ctx, vertices, indices, attributes, ids)?`. Equal labels may span disjoint ranges. Each cluster can have up to 256 triangles and 256 distinct vertex indices. Ordinary uploads use contiguous ranges. Both backends retain original hit IDs. Grouping alone preserves detail and keeps offscreen geometry available to reflections, shadows and indirect lighting.
 
 Configure `scene3d::MegaGeometrySettings` via `ctx.set_mega_geometry_settings(settings)?` before upload. Context clones share settings. Automatic clusters default to at most 128 triangles and 128 vertices. Simplification targets 32 clusters per group and the shared traversal tree has a maximum fanout of 8. Re-upload meshes after changing these layout parameters. Authored face groups take precedence. For continuous LOD assign `ctx.mega_geometry_settings().lod_error_pixels` to the scene's `max_error_pixels`. The initial tolerance is 1 px.
+
+RTX MG supports original geometry and continuous LOD. Rigid instances can reuse selected pages at a fixed view and projection. Moving the camera or zooming triggers a new selection. If page expansion would exceed the 24-bit query ID capacity, each large repeated rigid mesh selects shared geometry by projected error. Each group satisfies its strictest member. Partly visible and offscreen copies of these meshes retain their original geometry and can share the top-level acceleration structure with selected pages. After sharing, the renderer checks the remaining ID capacity so other meshes can still replace individual pages when space permits.
+
+When a TLAS includes fixed clusters or a deformation stream, full-resolution static LOD sources and rigid cuts packed from multiple pages can use ordinary triangle BLASes. Independent pages and deformed meshes still use clusters. Both representations use the same selected triangles. If a packed cut is the only geometry, requesting RTX MG still builds clusters.
 
 `clas_pool_mib` and `geometry_pool_mib` each default to 2048 MiB and grow on demand. Zero disables idle retention in the respective pool. Current views and pending commands can exceed the target. `ctx.mega_geometry_usage()` reports managed cluster acceleration bytes and vertex/index bytes. Textures, atlases, scratch, TLAS and RR have separate allocations.
 

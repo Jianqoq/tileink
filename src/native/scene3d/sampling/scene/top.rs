@@ -8,7 +8,10 @@ pub enum RayGeometry {
     /// Tileink's existing mesh/virtual page selection and triangle BLAS.
     #[default]
     Tileink,
-    /// Require native NVIDIA triangle CLAS and cluster BLAS. No silent fallback.
+    /// Require native NVIDIA CLAS. A mixed TLAS can use ordinary BLAS for
+    /// immutable full-resolution sources and packed rigid cuts alongside
+    /// native cluster geometry.
+    /// Unsupported devices return a preparation error.
     RtxMegaGeometry,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,22 +88,19 @@ impl QueryView {
     #[must_use]
     pub fn ray_clusters(&self) -> u64 {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        if self.inputs[0].clustered {
+        if self.geometry == RayGeometry::RtxMegaGeometry {
             return self
                 .inputs
                 .iter()
+                .filter(|m| m.clustered)
                 .map(|m| u64::from(m.cluster_count()))
                 .sum();
         }
         0
     }
     #[must_use]
-    pub fn ray_geometry(&self) -> RayGeometry {
-        if self.inputs[0].clustered {
-            RayGeometry::RtxMegaGeometry
-        } else {
-            RayGeometry::Tileink
-        }
+    pub const fn ray_geometry(&self) -> RayGeometry {
+        self.geometry
     }
     #[must_use]
     pub const fn tlas_mode(&self) -> TlasMode {

@@ -52,6 +52,7 @@ Rust 调用方在实时帧提交后调用 `Renderer3D::begin_ray_reference(view,
 - Studio 的 Ray tracing 页分别设置 Scene 和 Game。项目保存到 `sampling.transport`，默认关闭。旧版 `sampling.rays` 预算不会开启新视口。Vulkan 必须在创建设备时请求射线查询能力。
 - 视口选择分层、独立或自适应采样。辐射缓存默认关闭。Path 可以独立开启当帧 ORCA 和跨帧 SHaRC，离线参考保留完整求积。
 - 视口可输出 Raw 或选择原生分辨率的 DLSS RR。RR 使用 RTXPT 引导，输入与输出尺寸相同。
+- 在原生全像素 Path、分层采样、RR F 连续重建、无辐射度缓存、路径引导和焦散求解时，若历史起始帧按实例展开的三角形数超过输出像素数的 8 倍，使用 128 个相机抖动位置。常规原生周期为 8，长周期保留相同的前 8 项。周期在这段历史内固定。总数只估计场景密度，包含离屏几何。每帧仍只有一个引导位置，一次重建，不增加光路或自建历史缓冲。
 
 ### 让变形数据常驻 GPU
 
@@ -64,6 +65,8 @@ Rust 调用方在实时帧提交后调用 `Renderer3D::begin_ray_reference(view,
 在 DX12 和 Vulkan 上，可用 `Mesh::with_pose_levels` 注册同一顶点流的多组索引及各级局部误差。也可以用 `deform::simplify_pose` 从绑定姿态生成层级。调用方必须给出覆盖整个动画的局部包围盒和误差放大上界。渲染器在提交光栅和光追前按每个实例的投影误差选级，同一级的实例复用 BLAS。相机外的投影物也要提交。支持不透明与薄片漫透射材质。裁剪、混合、实体透射、发光和自定义着色器保留原网格。像素误差控制几何偏差，不能保证阴影或镜面反射逐像素相同。影视输出用 `max_error_pixels = 0.` 并保留原始顶点。
 
 首次用 `Scene::render_rays` 提交场景。后续在同一设备更新姿态后，用 `Renderer3D::can_render_ray_poses(view)` 检查可否复用当前布局。返回真时可以调用 `render_ray_poses` 更新姿态、相机和解析光源。若需要未驻留的层级，或改变了形变实例的变换、材质、网格光、动画包围盒、分辨率或渲染设置，则重新提交完整场景。
+
+启用连续 LOD 的刚体场景可以在视图和投影都未变化时复用上次选中的页面。平移、旋转或变焦后需要用 `Scene::render_rays` 重新选级。即使上一帧没有实例减面，也应先检查复用条件。 多个刚体逐页展开会超出查询编号容量时，重复的大网格按保守投影上界选择共享几何。镜头外的高精度副本不再强制所有远处副本都用原模。详见 [MG 选级与内存](mega-geometry-settings.md)。
 
 `Renderer3D::render_ray_transforms(&target, view, &lights, &[(index, model)])` 可单独移动刚体。首次用 `Scene::render_rays` 提交无形变流、`max_error_pixels = 0.` 的场景。`index` 从零开始，按最近一次完整提交的 `Scene::instances` 顺序取值。`model` 是完整的局部到世界矩阵。未列出的实例保持上次位置。重复编号、越界、奇异或非仿射矩阵会让整批编辑失败。再次完整提交时以调用方的场景为准。
 

@@ -95,7 +95,7 @@ impl MeshInput {
             .map(|p| p.uv_order.as_slice())
     }
     const fn rebuild_clusters(&self) -> bool {
-        self.cached.is_none() && (self.previous.is_none() || self.refresh)
+        self.clustered && self.cached.is_none() && (self.previous.is_none() || self.refresh)
     }
 }
 
@@ -197,10 +197,13 @@ impl Plan {
     // Repeated pose updates have identical descriptors and addresses. A
     // different slot, topology, pose allocation or micromap forbids reuse.
     pub fn reusable(&self, data: &Build) -> bool {
-        if self
-            .slots
-            .iter()
-            .any(|s| s.animation.is_some_and(|a| a.initial))
+        // The scratch positions named in a static build packet are
+        // released at retirement. Only persistent pose packets can recur.
+        if self.vertex_bytes > 0
+            || self
+                .slots
+                .iter()
+                .any(|s| s.animation.is_some_and(|a| a.initial))
         {
             return false;
         }

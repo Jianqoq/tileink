@@ -351,7 +351,6 @@ impl QueryView {
             meshes[*slot] = input.clone();
         }
         for &(index, key) in rows {
-            let [a, b, c, _] = key.model.transpose().to_cols_array_2d();
             if replace || !retain || self.keys[index] != key {
                 if instances.is_empty() {
                     instances.reserve(edits.len());
@@ -360,21 +359,13 @@ impl QueryView {
             }
             let offset = 16 + index * 80;
             let input = &meshes[key.slot];
-            let row = [
-                [
-                    key.slot as f32,
-                    (input.indices / 3) as f32,
-                    self.map
-                        .groups
-                        .as_ref()
-                        .map_or_else(|| key.endpoint_or_anchor(), |g| g.motion_alias(index)),
-                    input.layout(),
-                ],
-                a,
-                b,
-                c,
-                key.metadata(revision, &self.opacity),
-            ];
+            let row = key.object_rows(
+                input,
+                self.map.groups.as_deref(),
+                index,
+                revision,
+                &self.opacity,
+            );
             append(&mut patches, offset, &row);
         }
         for index in n..self.keys.len() {

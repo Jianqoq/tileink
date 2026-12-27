@@ -3,7 +3,7 @@
 use super::super::super::{LodChain, Scene3D, pbr};
 use super::opacity::Opacity;
 use super::{EXACT, QueryView, Result, SamplingDevice, invalid};
-use crate::native::runtime::ray::PoseInput;
+use crate::native::runtime::ray::{MeshInput, PoseGroups, PoseInput};
 use glam::Mat4;
 use std::rc::Rc;
 
@@ -60,7 +60,31 @@ impl InstanceKey {
         }
     }
 
-    pub(super) fn metadata(&self, revision: u32, opacity: &Opacity) -> [f32; 4] {
+    // Serialize only the rows a submission actually needs. Topology edits and
+    // ordinary transform updates share the same shader layout and motion IDs.
+    pub(super) fn object_rows(
+        &self,
+        input: &MeshInput,
+        groups: Option<&PoseGroups>,
+        index: usize,
+        revision: u32,
+        opacity: &Opacity,
+    ) -> [[f32; 4]; 5] {
+        let [a, b, c, _] = self.model.transpose().to_cols_array_2d();
+        [
+            [
+                self.slot as f32,
+                (input.indices / 3) as f32,
+                groups.map_or_else(|| self.endpoint_or_anchor(), |g| g.motion_alias(index)),
+                input.layout(),
+            ],
+            a,
+            b,
+            c,
+            self.metadata(revision, opacity),
+        ]
+    }
+    fn metadata(&self, revision: u32, opacity: &Opacity) -> [f32; 4] {
         // The alpha record offset is bounded by the texture size. Reserve
         // its high bit for shadow queries without changing the OMM index.
         let skip = opacity
@@ -309,6 +333,7 @@ impl QueryCache {
         // single transform. Keep CPU edits proportional to real row changes.
         let mesh_dirty_flags = old.as_deref().is_some_and(|v| v.batch_poses(self.policy));
         let mut active = 0;
+        let mut paged = false;
         let mut batch = super::membership::Batch::default();
         for ((id, chain, model, material), mesh, policy) in entries.clone() {
             if material >= material_count {
@@ -322,6 +347,7 @@ impl QueryCache {
             if policy.mask == 0 {
                 continue;
             }
+            paged |= chain.motion_anchor.is_some();
             if stable && let Some(v) = old.as_deref() {
                 if let Some(index) = v.slot(active)
                     && let Some(key) = v.keys.get(index)
@@ -427,7 +453,9 @@ impl QueryCache {
                 let f = self.policies[i];
                 (f.mask != 0).then_some((e, m, f))
             });
-            self.view = Some(super::compile::compile(self, selected, active, opacity)?);
+            self.view = Some(super::compile::compile(
+                self, selected, active, paged, opacity,
+            )?);
         }
         let v = self
             .view

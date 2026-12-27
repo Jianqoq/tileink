@@ -140,7 +140,7 @@ pub(super) const QUERY: &str = concat!(
     "\n#undef TI_ALPHA_PAGE\n#endif\n",
     include_str!("../../../shaders/sampling/scene/query.hlsli")
 );
-const EXACT: usize = 1 << 24;
+pub(in crate::native::scene3d) const EXACT: usize = 1 << 24;
 
 // Fixed fetches require every bind vertex to have the basic layout.
 // A compact pose also occupies 32 bytes but its normal starts at byte 16.
@@ -157,6 +157,7 @@ pub struct QueryView {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     maintenance: maintenance::Maintenance,
     pub(super) map: Acceleration,
+    geometry: RayGeometry,
     pub(super) identity: Rc<()>,
     // Identifies the last revision that wrote affine rows. A Weak keeps
     // the identity unique without retaining a scene or allocating per pose.
@@ -269,7 +270,7 @@ impl QueryView {
             nee_exclusions: !self.opacity.excluded.is_empty()
                 && self.opacity.transport_masks.is_empty(),
             transport_masks: !self.opacity.transport_masks.is_empty(),
-            clustered: self.inputs[0].clustered,
+            clustered: self.geometry == RayGeometry::RtxMegaGeometry,
             grouped: self.map.groups.is_some(),
         }
     }

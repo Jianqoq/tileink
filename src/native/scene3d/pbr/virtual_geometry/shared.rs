@@ -196,7 +196,7 @@ impl Source {
             };
             let indices = bytemuck::cast_slice(indices);
             let upload = if self.tracked_pose.get() {
-                ctx.adapter.upload_page_geometry(bytes, indices)
+                ctx.adapter.upload_page_geometry(bytes, indices, None)
             } else {
                 ctx.adapter.upload_geometry(bytes, indices)
             };
@@ -226,6 +226,10 @@ impl Source {
         // have no camera error bound, so retain their exact occluders.
         self.traversal
             .refine(&self.nodes, clip, size, pixels, motion, open);
+        self.close_parents(open)
+    }
+
+    fn close_parents(&self, open: &mut [bool]) -> bool {
         let mut reduced = false;
         for (id, node) in self.nodes.iter().enumerate() {
             if !open[id] {
@@ -238,6 +242,20 @@ impl Source {
             }
         }
         reduced
+    }
+
+    fn cut_page_count(&self, open: &[bool]) -> usize {
+        self.nodes
+            .iter()
+            .zip(open)
+            .filter(|(node, active)| {
+                **active
+                    && node
+                        .clusters
+                        .iter()
+                        .any(|c| c.finer.is_none_or(|j| !open[j]))
+            })
+            .count()
     }
 
     fn cut(&self, open: &[bool]) -> Cut {
@@ -263,6 +281,7 @@ impl Source {
         posed: bool,
         clustered: bool,
         bind: Option<&graphics::Geometry>,
+        streams: &[graphics::GeometryPool; 2],
     ) -> Result<Mesh> {
         let mut indices = Vec::new();
         let mut labels = Vec::new();
@@ -282,7 +301,11 @@ impl Source {
             }
         }
         if posed {
-            let clusters = ClusterSource::SharedPage(clustered.then_some(&labels), bind);
+            let clusters = ClusterSource::SharedPage {
+                labels: clustered.then_some(&labels),
+                bind,
+                streams: None,
+            };
             // Pose streams use original vertex IDs on both sides of a cut.
             let mesh = Mesh::upload(
                 ctx,
@@ -296,11 +319,15 @@ impl Source {
         }
         // A rigid cut uploads only referenced vertices. No full-resolution
         // device allocation is needed just to display a coarse page.
-        let gather = compact_indices(&mut indices, self.leading);
+        let gather = compact_indices(&mut indices, self.leading, self.vertices.len());
         if clustered && self.leading {
             split_provoking(&indices, &mut labels, self.vertex_limit);
         }
-        let clusters = ClusterSource::SharedPage(clustered.then_some(&labels), bind);
+        let clusters = ClusterSource::SharedPage {
+            labels: clustered.then_some(&labels),
+            bind,
+            streams: Some(streams),
+        };
         let verts: Vec<_> = gather.iter().map(|&i| self.vertices[i as usize]).collect();
         let attrs = self
             .attributes
@@ -334,23 +361,48 @@ fn split_provoking(indices: &[u32], labels: &mut [u32], limit: usize) {
 // A camera pass chooses its primitive-ID shader for the whole draw list.
 // Preserve the source's provoking vertex convention even after welding and
 // re-clustering. Other corners can reuse any identical source vertex.
-fn compact_indices(indices: &mut [u32], leading: bool) -> Vec<u32> {
-    let mut remap = FxHashMap::default();
+fn compact_indices(indices: &mut [u32], leading: bool, vertices: usize) -> Vec<u32> {
+    // Keep the dense lookup bounded by the index buffer itself. A small
+    // page referencing a large source must still cost only O(page size).
+    if vertices <= indices.len() {
+        let mut remap = vec![u32::MAX; vertices];
+        compact_with(indices, leading, |vertex, next| {
+            let slot = &mut remap[vertex as usize];
+            if *slot == u32::MAX {
+                *slot = next;
+            }
+            *slot
+        })
+    } else {
+        let mut remap = FxHashMap::default();
+        compact_with(indices, leading, |vertex, next| {
+            *remap.entry(vertex).or_insert(next)
+        })
+    }
+}
+
+fn compact_with(
+    indices: &mut [u32],
+    leading: bool,
+    mut first: impl FnMut(u32, u32) -> u32,
+) -> Vec<u32> {
     let mut gather = Vec::new();
     if leading {
         for v in indices.iter_mut().step_by(3) {
             let id = gather.len() as u32;
             gather.push(*v);
-            remap.entry(*v).or_insert(id);
+            first(*v, id);
             *v = id;
         }
     }
     for tri in indices.as_chunks_mut::<3>().0 {
         for v in &mut tri[usize::from(leading)..] {
-            *v = *remap.entry(*v).or_insert_with(|| {
+            let next = gather.len() as u32;
+            let slot = first(*v, next);
+            if slot == next {
                 gather.push(*v);
-                gather.len() as u32 - 1
-            });
+            }
+            *v = slot;
         }
     }
     gather
@@ -446,7 +498,7 @@ mod tests {
     fn mega_geometry_provoking_vertex_splits_respect_the_configured_cap() {
         let mut ids = [0, 1, 2, 0, 1, 3, 0, 3, 2, 0, 2, 4];
         let mut labels = [7, 7, 7, 14];
-        compact_indices(&mut ids, true);
+        compact_indices(&mut ids, true, 5);
         split_provoking(&ids, &mut labels, 4);
         // The second span cannot merge with the next original cluster.
         assert_eq!(labels, [1, 2, 3, 4]);
@@ -454,15 +506,22 @@ mod tests {
 
     #[test]
     fn page_compaction_keeps_provoking_corners_and_winding() {
-        let original = [4, 8, 5, 4, 5, 2, 8, 4, 9];
+        let original = [4, 8, 5, 4, 5, 2, 8, 4, 9, 4, 8, 2];
         for leading in [true, false] {
             let mut indices = original;
-            let gather = compact_indices(&mut indices, leading);
+            let gather = compact_indices(&mut indices, leading, 10);
+            let mut sparse = original;
+            let remap = compact_indices(&mut sparse, leading, usize::MAX);
+            assert_eq!(indices, sparse);
+            assert_eq!(gather, remap);
             assert_eq!(indices.map(|i| gather[i as usize]), original);
             if leading {
-                assert_eq!([indices[0], indices[3], indices[6]], [0, 1, 2]);
+                assert_eq!(
+                    [indices[0], indices[3], indices[6], indices[9]],
+                    [0, 1, 2, 3]
+                );
             }
-            assert_eq!(gather.len(), 5 + usize::from(leading));
+            assert_eq!(gather.len(), 5 + 2 * usize::from(leading));
         }
     }
 
@@ -491,6 +550,9 @@ mod tests {
         let mut open = vec![false; src.nodes.len()];
         assert!(src.refine(far, [64; 2], 0.25, Motion::default(), &mut open));
         let cut = src.cut(&open);
+        let count_pages = |cut: &Cut| cut.0.chunk_by(|a, b| a.page == b.page).count();
+        assert_eq!(src.cut_page_count(&open), count_pages(&cut));
+        assert!(src.cut_page_count(&open) < src.nodes.len());
         let mut area = 0.;
         let mut count = 0;
         for span in &cut.0 {
@@ -511,5 +573,6 @@ mod tests {
         assert!(!src.refine(hidden, [64; 2], 0.25, Motion::default(), &mut occluder));
         assert!(!src.refine(near, [64; 2], 1e-12, Motion::default(), &mut open));
         assert!(open.iter().all(|&x| x));
+        assert_eq!(src.cut_page_count(&open), count_pages(&src.cut(&open)));
     }
 }

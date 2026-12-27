@@ -24,7 +24,11 @@ enum ClusterSource<'a> {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     Continuous,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    SharedPage(Option<&'a [u32]>, Option<&'a graphics::Geometry>),
+    SharedPage {
+        labels: Option<&'a [u32]>,
+        bind: Option<&'a graphics::Geometry>,
+        streams: Option<&'a [graphics::GeometryPool; 2]>,
+    },
     Labels(&'a [u32]),
 }
 pub mod curves;
@@ -303,9 +307,14 @@ impl Mesh {
         let custom = {
             use super::runtime::ray::cluster::Partition;
             match groups {
-                ClusterSource::Labels(ids) | ClusterSource::SharedPage(Some(ids), _) => Some(
-                    Partition::create(indices, ids, layout.opacity_faces.as_deref()),
-                ),
+                ClusterSource::Labels(ids)
+                | ClusterSource::SharedPage {
+                    labels: Some(ids), ..
+                } => Some(Partition::create(
+                    indices,
+                    ids,
+                    layout.opacity_faces.as_deref(),
+                )),
                 ClusterSource::Spatial | ClusterSource::Continuous
                     if indices.len() > settings.implicit_width() as usize * 3 =>
                 {
@@ -341,8 +350,8 @@ impl Mesh {
             };
             let data = bytemuck::cast_slice(stored);
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            let upload = if matches!(groups, ClusterSource::SharedPage(..)) {
-                context.adapter.upload_page_geometry(bytes, data)
+            let upload = if let ClusterSource::SharedPage { streams, .. } = groups {
+                context.adapter.upload_page_geometry(bytes, data, streams)
             } else {
                 context.adapter.upload_fixed_geometry(bytes, data)
             };
@@ -359,7 +368,9 @@ impl Mesh {
                     vertices, indices, attributes, stored, settings,
                 )?))
             }
-            ClusterSource::SharedPage(_, Some(bind)) => Geometry::Fixed(Rc::new(
+            ClusterSource::SharedPage {
+                bind: Some(bind), ..
+            } => Geometry::Fixed(Rc::new(
                 context
                     .adapter
                     .upload_indices(bind, bytemuck::cast_slice(stored))

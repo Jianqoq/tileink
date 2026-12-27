@@ -41,6 +41,11 @@ impl Renderer3D {
     }
 }
 
+pub(super) const NATIVE_PHASES: u32 = 8;
+// Same native footprint. Give subpixel geometry sixteen times as many
+// distinct camera positions before repeating the low-discrepancy sequence.
+pub(super) const DENSE_PHASES: u32 = NATIVE_PHASES * 16;
+
 /// A longer low-discrepancy cycle at reduced input sizes gives each output
 /// pixel the same number of observations. The offset passed to the SDK is
 /// in input pixels, with the opposite sign to the projected geometry.
@@ -50,11 +55,17 @@ pub(super) fn jittered(
     output: [u32; 2],
     index: u32,
 ) -> (Mat4, [f32; 2]) {
-    let phases = (8. * (output[0] as f32 / size[0] as f32).powi(2)).round() as u32;
-    halton_jitter(camera, size, index % phases.max(1) + 1)
+    let phases =
+        (NATIVE_PHASES as f32 * (output[0] as f32 / size[0] as f32).powi(2)).round() as u32;
+    film_jitter(camera, size, index, phases)
 }
 
-fn halton_jitter(camera: Mat4, size: [u32; 2], n: u32) -> (Mat4, [f32; 2]) {
+pub(super) fn film_jitter(
+    camera: Mat4,
+    size: [u32; 2],
+    index: u32,
+    phases: u32,
+) -> (Mat4, [f32; 2]) {
     fn halton(mut n: u32, base: u32) -> f32 {
         let mut value = 0.;
         let mut weight = 1.;
@@ -65,6 +76,7 @@ fn halton_jitter(camera: Mat4, size: [u32; 2], n: u32) -> (Mat4, [f32; 2]) {
         }
         value - 0.5
     }
+    let n = index % phases.max(1) + 1;
     let offset = [halton(n, 2), halton(n, 3)];
     (shifted(camera, size, offset), offset)
 }
@@ -75,6 +87,23 @@ pub(super) fn shifted(camera: Mat4, size: [u32; 2], [x, y]: [f32; 2]) -> Mat4 {
         -2. * y / size[1] as f32,
         0.,
     )) * camera
+}
+
+#[test]
+fn dense_film_preserves_the_prefix_and_stops_repeating_eight_subpixels() {
+    let size = [800, 600];
+    let sample = |i| film_jitter(Mat4::IDENTITY, size, i, DENSE_PHASES);
+    let mut positions = std::collections::BTreeSet::new();
+    for i in 0..128 {
+        let (matrix, offset) = sample(i);
+        if i < NATIVE_PHASES {
+            assert_eq!((matrix, offset), jittered(Mat4::IDENTITY, size, size, i));
+        }
+        assert!(positions.insert(offset.map(f32::to_bits)));
+        assert!(offset.iter().all(|v| v.abs() <= 0.5));
+        assert_eq!(matrix, shifted(Mat4::IDENTITY, size, offset));
+    }
+    assert_eq!(sample(0), sample(128));
 }
 
 #[test]

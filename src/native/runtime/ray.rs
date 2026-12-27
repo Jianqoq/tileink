@@ -44,6 +44,9 @@ impl PoseInput {
 #[derive(Default)]
 pub(in crate::native) struct Lod {
     pub origin: Rc<()>,
+    // Multiple pages packed into one rigid cut always change together.
+    // A separately streamed page or a pose never has this property.
+    pub packed: bool,
     page: Option<std::cell::RefCell<Option<Lease>>>,
 }
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -55,9 +58,10 @@ struct Lease {
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 impl Lod {
-    pub fn rigid_page(&self) -> Rc<Self> {
+    pub fn rigid_cut(&self, pages: usize) -> Rc<Self> {
         Rc::new(Self {
             origin: Rc::clone(&self.origin),
+            packed: pages > 1,
             page: Some(std::cell::RefCell::default()),
         })
     }

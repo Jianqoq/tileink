@@ -101,6 +101,31 @@ fn cancelled_upload_is_retryable_and_only_last_owner_releases_bytes() -> Result<
 }
 
 #[test]
+fn split_streams_share_uploads_but_reindex_releases_old_indices() -> Result<()> {
+    let d = Mock::default();
+    let streams = [Pool::default(), Pool::default()];
+    let a = Buffers::split(&d, &[1; 288], &[2; 12], Some(&streams))?;
+    let b = Buffers::split(&d, &[3; 64], &[4; 24], Some(&streams))?;
+    assert!(Rc::ptr_eq(&a.vertex.page, &b.vertex.page));
+    assert!(Rc::ptr_eq(&a.index.page, &b.index.page));
+    assert!(!Rc::ptr_eq(&a.index.page, &a.vertex.page));
+    assert_eq!(b.addresses(None, |_| 0), (512, 256));
+    let mut seen = BTreeSet::new();
+    assert_eq!(a.profile_bytes(&mut seen), (FIRST_PAGE * 2) as u64);
+    assert_eq!(b.profile_bytes(&mut seen), 0);
+
+    let old = Rc::downgrade(&a.index.page);
+    let next = b.reindex(&d, &[5; 36])?;
+    assert_eq!(b.vertex.key(), next.vertex.key());
+    drop(b);
+    assert!(old.upgrade().is_some());
+    drop(a);
+    assert!(old.upgrade().is_none());
+    assert_eq!(next.addresses(None, |_| 0), (512, 0));
+    Ok(())
+}
+
+#[test]
 fn tight_allocation_retries_only_allocation_failures_and_cuts_retire_separately() -> Result<()> {
     let d = Mock {
         limit: Some(268),
@@ -112,7 +137,7 @@ fn tight_allocation_retries_only_allocation_failures_and_cuts_retire_separately(
     assert!(pool.0.borrow().upgrade().is_none());
     let a = Buffers::packed(&d, Some(&pool), &[0; 64], &[1; 12])?;
     assert_eq!(a.vertex.page.capacity, 268);
-    let b = Buffers::split(&d, &[0; 64], &[1; 12])?;
+    let b = Buffers::split(&d, &[0; 64], &[1; 12], None)?;
     let old = Rc::downgrade(&b.index.page);
     let c = b.reindex(&d, &[2; 24])?;
     assert_eq!(b.vertex.key(), c.vertex.key());

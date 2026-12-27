@@ -7,6 +7,39 @@ use super::{
 use crate::native::runtime::buffer::{Buffer, State};
 use crate::{ShaderBindingKind as B, ShaderResourceKind as R, ShaderSources};
 use std::{cell::Cell, rc::Rc};
+
+// Static CLAS jobs share a destination and the same geometry descriptors.
+// One lookup per 64 vertices keeps all lanes of a group on a single mesh.
+// The first word is the group count, then one byte offset per group, then
+// the six-word mesh records (including the first group for each mesh).
+struct StaticGathers {
+    groups: u32,
+    next: u32,
+    words: Vec<u32>,
+}
+
+impl StaticGathers {
+    fn new(groups: u32) -> Self {
+        let mut words = vec![0; 1 + groups as usize];
+        words[0] = groups;
+        Self {
+            groups,
+            next: 0,
+            words,
+        }
+    }
+
+    fn append(&mut self, header: [u32; 5]) -> Option<Vec<u32>> {
+        let start = self.next;
+        self.next += header[1].div_ceil(64);
+        let offset = self.words.len() as u32 * 4;
+        self.words[1 + start as usize..=self.next as usize].fill(offset);
+        self.words.extend(header);
+        self.words.push(start);
+        (self.next == self.groups).then(|| std::mem::take(&mut self.words))
+    }
+}
+
 impl QueryView {
     /// Number of templates built for this preparation. Shared placements count once.
     #[must_use]
@@ -171,13 +204,20 @@ void cluster_counter(uint i : SV_GroupIndex) {
             None
         };
         let meshes = self.descriptors().meshes;
+        let mut gathers = StaticGathers::new(
+            plan.slots
+                .iter()
+                .filter(|job| job.animation.is_none() && job.position_offset.is_some())
+                .map(|job| job.clas.data[6].div_ceil(64))
+                .sum(),
+        );
         for job in &plan.slots {
             let Some(offset) = job.position_offset else {
                 continue;
             };
             let input = &self.inputs[job.index];
             let count = job.clas.data[6];
-            let mut info = vec![
+            let header = [
                 job.index as u32 * 3,
                 count,
                 input.vertex_stride(),
@@ -188,7 +228,8 @@ void cluster_counter(uint i : SV_GroupIndex) {
                     0
                 },
             ];
-            let (dst, groups) = if let Some(a) = job.animation {
+            let (dst, groups, info) = if let Some(a) = job.animation {
+                let mut info = header.to_vec();
                 let packed = self.map.native.bottom[job.index]
                     .animation
                     .as_ref()
@@ -230,11 +271,15 @@ void cluster_counter(uint i : SV_GroupIndex) {
                     a.template_stride,
                     a.records.unwrap_or(0),
                 ]);
-                (Res(id), job.clas.count)
+                (Res(id), job.clas.count, info)
             } else {
+                let Some(info) = gathers.append(header) else {
+                    continue;
+                };
                 (
                     shared.ok_or_else(|| invalid("missing static cluster positions"))?,
-                    count.div_ceil(64),
+                    gathers.groups,
+                    info,
                 )
             };
             let mut kinds = vec![R::Acceleration, R::Buffer, R::Buffer];
@@ -423,4 +468,28 @@ pub(super) fn with_writer(src: &str) -> String {
         "// TI_INSTANCE_WRITER",
         include_str!("../../../../shaders/sampling/scene/record.hlsli"),
     )
+}
+
+#[test]
+fn static_gathers_keep_page_boundaries_and_partial_groups() {
+    // A single mesh can span both dispatch dimensions. The last lane
+    // of its partial group must never fetch the next mesh's indices.
+    let groups = 65_536;
+    let first = [6, 64 * groups - 1, 32, 0, 0];
+    let second = [9, 65, 64, first[1] * 12, 192];
+    let mut batch = StaticGathers::new(groups + 2);
+    assert!(batch.append(first).is_none());
+    let words = batch.append(second).expect("single gather batch");
+    assert_eq!(words[0], groups + 2);
+    assert_eq!(words.len(), 1 + (groups + 2) as usize + 12);
+    for group in [0, 65_534, 65_535, 65_536, 65_537] {
+        let record = (words[1 + group as usize] / 4) as usize;
+        let (header, start) = if group < groups {
+            (first, 0)
+        } else {
+            (second, groups)
+        };
+        assert_eq!(words[record..record + 5], header);
+        assert_eq!(words[record + 5], start);
+    }
 }

@@ -320,20 +320,34 @@ impl<B> Buffers<B> {
             },
         })
     }
-    fn separate(d: &impl Device<Buffer = B>, bytes: &[u8]) -> Result<Span<B>> {
+    fn separate(
+        d: &impl Device<Buffer = B>,
+        bytes: &[u8],
+        pool: Option<&Pool<B>>,
+    ) -> Result<Span<B>> {
         let data = Payload::new(bytes, &[], 1)?;
+        let (page, offset) = if let Some(pool) = pool {
+            pool.reserve(d, &data)?
+        } else {
+            (allocate(d, &data, data.len)?, 0)
+        };
         Ok(Span {
-            page: allocate(d, &data, data.len)?,
-            offset: 0,
+            page,
+            offset: offset as u64,
             len: bytes.len() as u32,
         })
     }
     // Streamed indices need their own lifetime. Evicting a cut must not pin
     // its index buffer through the next cut's shared vertex reference.
-    pub fn split(d: &impl Device<Buffer = B>, vertices: &[u8], indices: &[u8]) -> Result<Self> {
+    pub fn split(
+        d: &impl Device<Buffer = B>,
+        vertices: &[u8],
+        indices: &[u8],
+        pools: Option<&[Pool<B>; 2]>,
+    ) -> Result<Self> {
         Ok(Self {
-            vertex: Self::separate(d, vertices)?,
-            index: Self::separate(d, indices)?,
+            vertex: Self::separate(d, vertices, pools.map(|p| &p[0]))?,
+            index: Self::separate(d, indices, pools.map(|p| &p[1]))?,
         })
     }
     pub fn reindex(&self, d: &impl Device<Buffer = B>, indices: &[u8]) -> Result<Self> {
@@ -343,7 +357,7 @@ impl<B> Buffers<B> {
                 offset: self.vertex.offset,
                 len: self.vertex.len,
             },
-            index: Self::separate(d, indices)?,
+            index: Self::separate(d, indices, None)?,
         })
     }
 

@@ -59,7 +59,11 @@ impl Mesh {
             vertices,
             indices,
             attributes,
-            ClusterSource::SharedPage(None, None),
+            ClusterSource::SharedPage {
+                labels: None,
+                bind: None,
+                streams: None,
+            },
         )?;
         if !levels.is_empty() || floor > 0. {
             let bind = original.exact()?;
@@ -72,7 +76,11 @@ impl Mesh {
                     vertices,
                     &level.indices,
                     attributes,
-                    ClusterSource::SharedPage(None, Some(&bind)),
+                    ClusterSource::SharedPage {
+                        labels: None,
+                        bind: Some(&bind),
+                        streams: None,
+                    },
                 )?;
                 if mesh.usable_faces == 0 {
                     return Err(invalid("empty posed LOD surface"));

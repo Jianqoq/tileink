@@ -90,6 +90,7 @@ impl Storage {
         }
     }
     pub(in crate::native::runtime::vulkan) fn retire(&self) -> Result<()> {
+        self.release_cluster_positions();
         self.compact.borrow_mut().clear();
         if let Some(r) = self.report.take() {
             let mut sizes = vec![0u64; r.slots.len()];

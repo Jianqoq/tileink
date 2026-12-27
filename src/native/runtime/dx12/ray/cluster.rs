@@ -92,7 +92,7 @@ pub(super) fn plan(
     data: &Build,
     prior: Option<&Storage>,
 ) -> Result<Option<Rc<Plan>>> {
-    if !data.meshes[0].clustered {
+    if !data.meshes.iter().any(|m| m.clustered) {
         return Ok(None);
     }
     if let Some(old) = prior
@@ -130,7 +130,7 @@ pub(super) const fn reserved(plan: &Plan) -> u64 {
 pub(super) struct Ops {
     pub(super) plan: Rc<Plan>,
     packet: ID3D12Resource,
-    vertices: Option<ID3D12Resource>,
+    vertices: std::cell::RefCell<Option<ID3D12Resource>>,
 }
 impl Ops {
     pub(super) fn new(
@@ -197,7 +197,7 @@ impl Ops {
         Ok(Rc::new(Self {
             plan,
             packet,
-            vertices,
+            vertices: std::cell::RefCell::new(vertices),
         }))
     }
     pub(super) fn start(&self, list: &ID3D12GraphicsCommandList, storage: &Storage) {
@@ -300,17 +300,32 @@ impl Storage {
     }
     pub(in crate::native) fn cluster_positions(&self) -> Option<(&Plan, Option<Allocation>)> {
         let ops = self.clusters.as_ref()?;
-        Some((&ops.plan, ops.vertices.clone().map(Allocation::Dx12)))
+        Some((
+            &ops.plan,
+            ops.vertices.borrow().clone().map(Allocation::Dx12),
+        ))
+    }
+    pub(super) fn release_cluster_positions(&self) {
+        // Only immutable indexed builds use this temporary gather. Pose
+        // history and the direct-build descriptors live on the bottom
+        // structure. The calling submission's fence has retired.
+        if let Some(ops) = &self.clusters {
+            ops.vertices.borrow_mut().take();
+        }
     }
     pub(super) fn cluster_work(&self) -> u64 {
-        self.clusters
-            .as_ref()
-            .map_or(0, |o| o.plan.input_bytes + u64::from(o.plan.vertex_bytes))
-            + self
-                .bottom
-                .iter()
-                .filter_map(|b| b.animation.as_ref())
-                .map(|a| u64::from(a.state.size))
-                .sum::<u64>()
+        self.clusters.as_ref().map_or(0, |o| {
+            o.plan.input_bytes
+                + if o.vertices.borrow().is_some() {
+                    u64::from(o.plan.vertex_bytes)
+                } else {
+                    0
+                }
+        }) + self
+            .bottom
+            .iter()
+            .filter_map(|b| b.animation.as_ref())
+            .map(|a| u64::from(a.state.size))
+            .sum::<u64>()
     }
 }
