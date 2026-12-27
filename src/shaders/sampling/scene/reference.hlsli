@@ -140,7 +140,12 @@ float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,fl
 
 #if TI_ROULETTE
 float ti_survival(float3 beta){
-    return clamp(asfloat(TI_RAW(17).z)*max(beta.x,max(beta.y,beta.z)),0.125f,1.0f);
+#if TI_TUNE_ROULETTE
+    const float minimum=asfloat(TI_RAW(23).x);
+#else
+    const float minimum=0.125f;
+#endif
+    return clamp(asfloat(TI_RAW(17).z)*max(beta.x,max(beta.y,beta.z)),minimum,1.0f);
 }
 // Zero denotes rejection. The random dimension and compensation are
 // the same whether we decide before or after tracing the first segment.
@@ -301,6 +306,9 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
 #endif
     uint flags=path.words[1].w;
     TiMedia media=ti_read_stack(addr,(flags>>8u)&15u);
+#if TI_POINT_PROGRAM
+    media.region=(flags>>16u)&255u;
+#endif
     float3 view=-incoming;
     uint bounce=flags&255u;
 #if TI_GUIDE_PAIR
@@ -373,6 +381,9 @@ float3 ti_reference(
     valid=true;
     uint4 config=TI_RAW(0);
     TiMedia media=ti_media(asfloat(TI_RAW(1).x));
+#if TI_POINT_PROGRAM
+    media.region=ti_program_camera();
+#endif
     float3 radiance=0,beta=1,origin,view,primary=0,fraction=0;
 #if TI_SPARSE_LIGHTING
     // Only selected paths ever reach a continuation queue.
@@ -443,14 +454,14 @@ float3 ti_reference(
         // both geometry and shading attributes from the same triangle.
         bool covered=ti_trace_from(origin,-view,0,far_t,config.z,uint2(~0u,~0u),~0u,hit);
         if(!covered){
-            signals.emission=ti_environment(-view);
+            signals.emission=ti_camera_background(origin,-view);
             return signals.emission;
         }
 #elif TI_REUSE_GUIDES
         float4 data=dst[p];
         if(data.x==0.0f){
             if(data.w==0.0f){valid=false;return 0;}
-            signals.emission=ti_environment(-view);return signals.emission;
+            signals.emission=ti_camera_background(origin,-view);return signals.emission;
         }
         if(data.x<0){
             hit.obj=nee_output.Load(ti_at_pixel(p))-1u;
@@ -463,7 +474,7 @@ float3 ti_reference(
 #if TI_PREPARE_GUIDES
             TI_STORE(p,float4(0,0,0,1));
 #endif
-            signals.emission=ti_environment(-view);return signals.emission;
+            signals.emission=ti_camera_background(origin,-view);return signals.emission;
         }
 #endif
 #if TI_REUSE_GUIDES
@@ -521,6 +532,11 @@ float3 ti_reference(
         TiVolume v=ti_volume(media);
 #endif
         float distance=found?hit.t:3.402823466e38f;
+#if TI_POINT_PROGRAM && !TI_PREPARE_GUIDES
+        // Hit-driven invocations do not carry the camera origin through
+        // the payload. Only the first segment needs its exact origin.
+        ti_program_segment(media.region,bounce==0u,asfloat(TI_RAW(2u)).xyz,-view,distance,p,index,beta,radiance);
+#endif
         float free_path=3.402823466e38f;
 #if (TI_SURFACE_ONLY && TI_FUSED_LOCAL) || TI_OPEN_ONLY || TI_NO_SCATTERING
         // Skip free-flight sampling and volume shadow rays in surface-only kernels.
@@ -1099,6 +1115,9 @@ float3 ti_reference(
             beta*=correction;
 #endif
             if(x.through!=0u && !ti_cross(media,boundary,hit.obj)){valid=false;break;}
+#if TI_POINT_PROGRAM
+            if(x.through!=0u)media.region=ti_program_cross(media.region,uint(m[14].x),m[14].z>0);
+#endif
 #if TI_SURFACE_OFFSET
             // Preserve the contact tests at dielectric boundaries and
             // inside solids, including genuine exits at a folded edge.
@@ -1129,7 +1148,11 @@ float3 ti_reference(
         // draw per outgoing segment, before observing its next hit.
         // Protect each transmission through a stack independently. The
         // next scatter makes a new decision, including after a queue cut.
+#if TI_TUNE_ROULETTE
+        if(bounce>=1u+TI_RAW(23).y && !x.glass_transmission){
+#else
         if(bounce>=1u && !x.glass_transmission){
+#endif
             float p_continue=ti_survival(beta);
             uint key=ti_pcg(settings.options.x^0xcef01327u^settings.region.w);
             key=ti_pcg(ti_pcg(ti_pcg(key^p.x)^p.y)^index);
@@ -1186,7 +1209,11 @@ float3 ti_reference(
         found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure);
 #endif
 #if TI_ROULETTE && TI_FILTERED_PATH && TI_SURFACE_ONLY && !TI_LOCAL && !TI_FRAME_CACHE
-        if(bounce==0u && found && x.delta==0u && TI_RAW(4).y!=0u){
+        if(bounce==0u && found && x.delta==0u && TI_RAW(4).y!=0u
+#if TI_TUNE_ROULETTE
+           && TI_RAW(23).y==0u
+#endif
+        ){
             float survive=ti_first_receiver(p,index,beta);
             if(survive==0){
                 signals.segments=2.f;
@@ -1231,6 +1258,9 @@ float3 ti_reference(
         if(!found){
             signals.segments=float(bounce+2u);
             if(bounce==0u)signals.distance=65504.0f;
+#if TI_POINT_PROGRAM
+            ti_program_segment(media.region,false,hit.position,x.dir,3.402823466e38f,p,index,beta,radiance);
+#endif
             if(config.x!=0u){
                 radiance+=ti_sky_miss(beta,x.dir,x.delta!=0u,x.pdf,
                     hit.position,ti_proposal_axis(hit,false),p,2u*bounce+3u);

@@ -104,7 +104,7 @@ impl Renderer3D {
             RayView::Beauty => self
                 .ray_output()
                 .ok_or_else(|| super::invalid("missing final color"))?,
-            RayView::Raw => raw,
+            RayView::Raw if v.film.input == v.size => raw,
             _ => {
                 let input = source(view, &v.transport, &v.plugins)?;
                 probe = Probe::new(ctx, v.size, view)?;
@@ -118,7 +118,15 @@ impl Renderer3D {
         };
         if !view.data() {
             for job in super::record_passes(|jobs| {
-                output::submit(&v.display, ctx, color, v.settings.exposure, &preview, jobs)
+                output::submit(
+                    &v.display,
+                    ctx,
+                    color,
+                    v.settings.exposure,
+                    &preview,
+                    jobs,
+                    false,
+                )
             })? {
                 job.wait()?;
             }
@@ -144,7 +152,11 @@ pub(super) fn source<'a>(
     transport: &'a super::GpuTransport,
     plugins: &'a super::Chain,
 ) -> Result<&'a NativeTexture> {
-    if view.needs_light_layers() {
+    if view == RayView::Raw {
+        transport
+            .output()
+            .ok_or_else(|| super::invalid("missing raw lighting"))
+    } else if view.needs_light_layers() {
         transport
             .layers()
             .ok_or_else(|| super::invalid("choose a light layer before capturing the frame"))

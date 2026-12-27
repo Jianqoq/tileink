@@ -10,6 +10,8 @@ use crate::{NativeContext, NativeError, NativeSubmission, NativeTexture, ShaderT
 use std::time::Instant;
 
 mod layers;
+mod meter;
+pub use meter::{EyeAdaptation, RayMetering};
 mod output;
 mod progressive;
 use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
@@ -23,8 +25,8 @@ type Result<T> = std::result::Result<T, NativeError>;
 
 /// Fraction of pixels receiving a stochastic lighting path per frame.
 ///
-/// Camera visibility, primary emission and RR guides stay at native resolution.
-/// This is independent of the reconstruction resolution and bounce budget.
+/// Camera visibility, primary emission and RR guides cover the entire tracing
+/// input, independent of lighting rate. DLSS may scale that input separately.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RayLightingRate {
     #[default]
@@ -269,7 +271,10 @@ enum ResidentEdits<'a> {
 
 pub(in crate::native::scene3d) struct Viewport {
     settings: RaySettings,
+    // Scene projection, reference sampling and display use output pixels.
+    // Visibility, radiance, jitter and RR inputs use film.input.
     size: [u32; 2],
+    film: crate::native::scene3d::resolution::Plan,
     queries: QueryCache,
     mesh_lights: Vec<MeshLight>,
     hits: GpuVisibility,
@@ -292,11 +297,11 @@ pub(in crate::native::scene3d) struct Viewport {
 impl Viewport {
     fn new(
         ctx: &NativeContext,
-        size: [u32; 2],
+        film: crate::native::scene3d::resolution::Plan,
         settings: RaySettings,
         environment: Option<GpuEnvironment>,
         plugins: &[Box<dyn RayPlugin>],
-        display: RayDisplay,
+        display: output::Display,
         view: RayView,
     ) -> Result<Self> {
         let device = SamplingDevice::new(ctx);
@@ -313,7 +318,8 @@ impl Viewport {
         queries.policy.pose_top_refits = Some(queries.policy.max_refits);
         let plan = RayPlan::resolve(settings, plugins)?;
         let layout = settings.primary_layout(plan, plugins);
-        let mut hits = GpuVisibility::for_view(&device, size, layout)?;
+        let size = film.output;
+        let mut hits = GpuVisibility::for_view(&device, film.input, layout)?;
         match plan.motion {
             RayMotion::Secondary => hits.enable_secondary_motion(),
             RayMotion::Primary => hits.enable_motion(),
@@ -328,7 +334,7 @@ impl Viewport {
         transport.adaptive_target_error = settings.adaptive_target_error;
         transport.caustic_splitting = settings.caustics;
         transport.split_signals = plan.split_signals;
-        let chain = Chain::new(ctx, size, settings.filter, plugins)?;
+        let chain = Chain::new(ctx, film, settings.filter, plugins)?;
         transport.rtxpt_guides = plan.motion == RayMotion::Secondary;
         transport.set_cache(plan.cache);
         transport.set_nrc(settings.nrc);
@@ -344,10 +350,11 @@ impl Viewport {
             // Only an explicit plugin request needs the full screen atlas.
             screen_materials: plan.motion != RayMotion::None
                 && plugins.iter().any(|p| p.needs_screen_materials()),
-            display: output::Display::new(ctx, size, display)?,
+            display,
             view,
             probe: None,
             size,
+            film,
             settings,
             transport,
             hits,
@@ -359,6 +366,11 @@ impl Viewport {
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             selection: None,
         })
+    }
+    pub(in crate::native::scene3d) const fn invalidate_rr_extent(&mut self) {
+        if self.settings.filter.is_some() {
+            self.resident = false;
+        }
     }
     pub(in crate::native::scene3d) fn reset(&mut self) {
         self.index = 0;
@@ -451,7 +463,7 @@ impl Viewport {
                 self.queries.fixed_poses()?
             }
         };
-        let pixels = u64::from(self.size[0]) * u64::from(self.size[1]);
+        let pixels = u64::from(self.film.input[0]) * u64::from(self.film.input[1]);
         let triangles = query.triangle_count();
         // Choose once at the start of a sequence. A change of LOD during a
         // camera move must not switch the sample pattern under the filter.
@@ -462,7 +474,9 @@ impl Viewport {
                 aa::NATIVE_PHASES
             };
         }
-        let (matrix, jitter) = if self.plan.jitter {
+        let (matrix, jitter) = if self.plan.jitter && self.film.input != self.size {
+            aa::jittered(vp, self.film.input, self.size, self.index)
+        } else if self.plan.jitter {
             aa::film_jitter(vp, self.size, self.index, self.film_phases)
         } else {
             (vp, [0.; 2])
@@ -522,7 +536,7 @@ impl Viewport {
             let view = self.view;
             let color = match view {
                 RayView::Beauty => color,
-                RayView::Raw => self
+                RayView::Raw if self.film.input == self.size => self
                     .transport
                     .output()
                     .ok_or_else(|| invalid("missing path color"))?,
@@ -553,6 +567,7 @@ impl Viewport {
                 config.exposure,
                 target,
                 jobs,
+                true,
             )
         })?;
         self.index = self.index.wrapping_add(1);
@@ -561,7 +576,10 @@ impl Viewport {
             triangles,
             ray_clusters: query.ray_clusters(),
             surface_bytes: self.transport.accumulation_bytes()
-                + u64::from(self.probe.is_some()) * pixels * 16
+                + u64::from(self.probe.is_some()) * self.film.output_pixels() * 16
+                // A scaled chain owns one RGBA16F RR result and one RGBA32F
+                // composed output. All guides are still in input pixels.
+                + (self.film.output_pixels() - pixels) * (8 + 16)
                 + pixels * (16 * screen_planes + self.plugins.bytes_per_pixel() + receiver_bytes),
             ..Default::default()
         };
@@ -578,11 +596,38 @@ impl Renderer3D {
         if display != self.ray_display {
             display.validate()?;
             if let Some(v) = &mut self.rays {
-                v.display.update(v.size, display)?;
+                v.display
+                    .update(&self.context, v.size, display, self.ray_metering)?;
             }
             self.ray_display = display;
         }
         Ok(())
+    }
+
+    /// Configure histogram metering for this viewport. None preserves the
+    /// basic log-average policy. Both are inactive when automatic gain is off.
+    /// # Errors
+    /// Rejects invalid metering settings or a failed display pipeline change.
+    pub fn set_ray_metering(&mut self, metering: Option<RayMetering>) -> Result<()> {
+        if self.ray_metering != metering {
+            if let Some(p) = metering {
+                p.validate()?;
+            }
+            if let Some(v) = &mut self.rays {
+                v.display
+                    .update(&self.context, v.size, self.ray_display, metering)?;
+            }
+            self.ray_metering = metering;
+        }
+        Ok(())
+    }
+
+    /// Snap to the next frame's meter reading on a camera cut or teleport.
+    /// Does not invalidate material, sampling or denoiser state.
+    pub fn reset_ray_exposure(&self) {
+        if let Some(v) = &self.rays {
+            v.display.reset_exposure();
+        }
     }
 
     /// Override the ray viewport's constant sky, including after resizing.
@@ -770,6 +815,34 @@ impl Renderer3D {
             .nee_at_history_index()
     }
 
+    /// Apply live path sampling preferences to the current and future viewports.
+    /// An edit starts a fresh sampling sequence without rebuilding scene geometry.
+    /// # Errors
+    /// Rejects an invalid proposal budget, probability, or cache threshold.
+    pub fn set_path_tuning(
+        &mut self,
+        tuning: crate::scene3d::sampling::scene::PathTuning,
+    ) -> Result<()> {
+        if self.path_tuning != tuning {
+            tuning.validate()?;
+            if let Some(v) = self.rays.as_mut() {
+                v.transport.set_path_tuning(tuning)?;
+                v.reset();
+            }
+            self.path_tuning = tuning;
+        }
+        Ok(())
+    }
+
+    /// Restore automatic compute / ray generation selection.
+    pub fn clear_path_entry(&mut self) {
+        if self.path_entry.take().is_some()
+            && let Some(v) = self.rays.as_mut()
+        {
+            v.transport.clear_path_entry();
+        }
+    }
+
     /// Override the launch preference for compatible Local paths. Fused paths
     /// default to compute. The two lighting passes that reuse RR camera hits
     /// prefer ray generation when the device supports their padded extent.
@@ -920,7 +993,12 @@ impl Scene<'_> {
         // Validate the effective mode. At full coverage the frame cache is
         // inactive, so native settings and temporal history still apply.
         let mut settings = settings;
-        settings.cache = settings.cache.for_view(size)?;
+        let film = renderer.resolution.ray_plan(
+            &renderer.context,
+            size,
+            settings.filter.is_some() && renderer.ray_plugins.is_empty(),
+        );
+        settings.cache = settings.cache.for_view(film.input)?;
         if !settings.uses_path_roulette() {
             // Inactive controls must not invalidate a view's temporal history.
             settings.path_roulette = false;
@@ -928,7 +1006,7 @@ impl Scene<'_> {
         }
         settings.validate()?;
         if renderer.rays.as_ref().is_none_or(|v| {
-            v.size != size
+            v.film != film
                 || v.settings
                     != RaySettings {
                         // These options do not change the geometry, the
@@ -943,15 +1021,27 @@ impl Scene<'_> {
         }) {
             // Drop obsolete view-sized attachments before allocating the
             // replacement. In-flight submissions retain their own resources.
-            renderer.rays = None;
+            // A sky or transport edit may rebuild the film. The adapting
+            // eye still observes the same screen. Preserve its single reading
+            // until an explicit cut or an output resize, including across
+            // changes of the RR input extent.
+            let display = match renderer.rays.take() {
+                Some(v) if v.size == size && v.display.histogram() => v.display,
+                _ => output::Display::new(
+                    &renderer.context,
+                    size,
+                    renderer.ray_display,
+                    renderer.ray_metering,
+                )?,
+            };
             renderer.pbr = None;
             renderer.rays = Some(Box::new(Viewport::new(
                 &renderer.context,
-                size,
+                film,
                 settings,
                 renderer.ray_environment.clone(),
                 &renderer.ray_plugins,
-                renderer.ray_display,
+                display,
                 renderer.ray_view,
             )?));
         }
@@ -962,6 +1052,7 @@ impl Scene<'_> {
         let sampling_changed = viewport.settings.path_roulette != settings.path_roulette
             || viewport.settings.lighting_rate != settings.lighting_rate
             || viewport.settings.roulette_threshold != settings.roulette_threshold;
+        viewport.transport.set_path_tuning(renderer.path_tuning)?;
         if let Some(entry) = renderer.path_entry {
             viewport.transport.set_path_entry(entry);
         }

@@ -79,6 +79,8 @@ pub(super) enum GuideDraw {
     reason = "Independent HLSL compilation switches."
 )]
 pub(super) struct Features {
+    pub tuning: super::tuning::Variant,
+    pub point_program: Option<crate::scene3d::pbr::PointPathShader>,
     pub reference_window: bool,
     pub reference_probe: bool,
     pub surface_hits: bool,
@@ -196,6 +198,7 @@ impl Features {
     // A single filtered sample needs only the unfinished radiance split.
     pub(super) const fn local_cone(self) -> bool {
         self.single_sun
+            && self.point_program.is_none()
             && match self.signals {
                 Signals::Color => !self.film_single || self.rtxpt,
                 Signals::Split => self.film_single,
@@ -576,6 +579,8 @@ pub(super) fn kernel(
         features
     };
     let Features {
+        tuning,
+        point_program,
         reference_window,
         reference_probe,
         surface_hits,
@@ -730,6 +735,21 @@ pub(super) fn kernel(
     }
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
+    tuning.define(&mut specialization);
+    if let Some(program) = point_program {
+        specialization.push_str(concat!(
+            "#define TI_POINT_PROGRAM 1\n#define TI_POINT_PARAM(i) asfloat(TI_RAW(25u+(i)))\n",
+            "#define TI_POINT_COUNT (TI_RAW(33u).x)\n",
+            "#define TI_POINT_ROW(i) TI_RAW(34u+(i))\n",
+            "#define TI_POINT_WORD(i) TI_RAW_WORD(34u,(i))\n",
+        ));
+        if layout.pages > 1 {
+            specialization.push_str("#define TI_POINT_LOOKUP 1\n");
+        }
+        if program.emission.is_some() {
+            specialization.push_str("#define TI_POINT_EMISSION 1\n");
+        }
+    }
     if reference_probe {
         specialization.push_str("#define TI_PIXEL_PROBE 1\n");
     } else if layers {
@@ -1040,7 +1060,12 @@ pub(super) fn kernel(
             u32::from(layout.pages == 0),
             u32::from(!volume),
             u32::from(split),
-            super::QUERY,
+            format_args!(
+                "{}\n{}\n{}\n",
+                super::QUERY,
+                point_program.and_then(|s| s.emission).unwrap_or_default(),
+                point_program.map(|s| s.path).unwrap_or_default()
+            ),
             super::material::PATH_SURFACE,
             super::light_distribution::ADDRESS,
             super::paths::PATH_LIBRARY,
@@ -1160,6 +1185,8 @@ mod tests {
 
     fn full_features() -> Features {
         Features {
+            tuning: super::super::PathTuning::default().variant(false, false, false),
+            point_program: None,
             reference_window: false,
             reference_probe: false,
             surface_hits: false,

@@ -29,10 +29,11 @@ impl ReferenceWindow {
         scene: &QueryView,
         live: &GpuVisibility,
         view_projection: glam::Mat4,
+        film: [u32; 2],
         origin: [u32; 2],
         size: [u32; 2],
     ) -> Result<Self> {
-        let (device, film) = live.extent();
+        let (device, _) = live.extent();
         if !live.matches_scene(scene) || !contains(film, origin, size) {
             return Err(invalid("reference region is outside the submitted frame"));
         }
@@ -113,7 +114,7 @@ impl ReferenceWindow {
         origin: [u32; 2],
     ) -> Result<&NativeTexture> {
         self.validate(live)?;
-        let (device, film) = live.extent();
+        let (device, film) = self.camera.extent();
         if !contains(film, origin, [1, 1]) {
             return Err(invalid("probe outside submitted frame"));
         }

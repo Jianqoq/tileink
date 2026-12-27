@@ -34,6 +34,9 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
         if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT){
             float3 beta=asfloat(path.words[0].xyz);
             float3 radiance=asfloat(path.words[1].xyz);
+#if TI_POINT_PROGRAM
+            ti_program_segment((state>>16u)&255u,false,o,d,3.402823466e38f,p,0,beta,radiance);
+#endif
             if(TI_RAW(0).x!=0u){
                 ti_at_list=path.words[2].w&~3u;
                 ti_at_slots=path.words[2].w&3u;

@@ -29,6 +29,8 @@ mod lights;
 mod nee_at;
 #[path = "sampling_query/plugins.rs"]
 mod plugins;
+#[path = "sampling_query/point_path.rs"]
+mod point_path;
 #[path = "sampling_query/pose_lod.rs"]
 mod pose_lod;
 #[path = "sampling_query/progressive.rs"]

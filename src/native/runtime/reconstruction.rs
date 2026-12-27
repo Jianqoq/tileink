@@ -225,12 +225,14 @@ impl Session {
     pub(crate) fn filter(
         ctx: &crate::NativeContext,
         size: [u32; 2],
+        output: [u32; 2],
+        mode: u32,
         preset: u32,
     ) -> Option<Rc<Self>> {
         Some(Rc::new(Self {
-            engine: Engine::Filter(ray_sdk::Filter::new(ctx, size, preset)?),
+            engine: Engine::Filter(ray_sdk::Filter::new(ctx, output, mode, preset)?),
             size,
-            output: size,
+            output,
         }))
     }
     pub(crate) const fn rr_formats(&self) -> Option<&'static [crate::ShaderTextureFormat]> {

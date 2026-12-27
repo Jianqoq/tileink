@@ -6,6 +6,8 @@ title: Independent sampling
 
 `tileink::scene3d::sampling` manages sample counts, locations, probabilities and weights. Creating a plan requires no GPU dispatch. In Studio, enable ray tracing per viewport.
 
+Applications using one nearest-sampled color atlas can call `pbr::Atlas::set_point_path_program` to supply trusted HLSL for material detail, textured emission, sky radiance and medium boundaries. Each frame can update eight parameter rows and an optional data table. Keep resource packs data-only. See `docs/native/point-path.md` in the source tree.
+
 ## GPU light transport
 
 The player waits for the current frame by default. With `--queue-ahead`, the CPU submits the next frame before waiting for the preceding frame. Tracing, RR and display processing stay in order on one GPU queue. This can increase throughput and input latency. Automatic exposure reuses each viewport's metering textures and recalculates the gain from the current image every frame.
@@ -139,7 +141,13 @@ renderer.set_ray_display(pbr::RayDisplay {
 settings.exposure = 0.6;
 ```
 
-In automatic mode, `RaySettings::exposure` is exposure compensation. After reconstruction the GPU meters the current HDR frame at reduced resolution using log-average luminance. It limits automatic gain before adding compensation and caps total gain at ±6 stops. With `auto_exposure: None`, the exposure is fixed. Both modes encode sRGB once for display and preserve the linear `ray_output()` and reconstruction history.
+Automatic exposure treats `RaySettings::exposure` as compensation. Fixed exposure uses `auto_exposure: None`. The display pass meters reconstructed scene-linear HDR before UI composition and preserves `ray_output()`. The automatic gain is bounded first, then compensation is applied and the total is limited to ±6 EV.
+
+`renderer.set_ray_metering(None)` keeps the log-average meter. Use `renderer.set_ray_metering(Some(pbr::RayMetering::default()))?` to enable a 64-bin histogram while automatic exposure is active. The default keeps the central 5–95% of weighted pixels and gives the screen centre extra weight. `EyeAdaptation` independently controls the speed toward bright and dark scenes. Set `adaptation` to `None` for an immediate response. After a cut, call `renderer.reset_ray_exposure()` to use the next reading immediately. With manual exposure, neither meter runs.
+
+Built-in `RayFilter::Rtxpt` accepts `set_super_resolution` with `SuperResolution::Quality`, `Balanced` or `Performance`. The optional runtime supplies the tracing size. One RR pass reconstructs to the target size. DLAA, Off and bridges without sizing support keep native resolution. Resubmit the scene after switching modes. `ray_transport_output()` exposes the actual tracing size. `RayLightingRate` controls stochastic lighting coverage within that input.
+
+`set_path_tuning` validates `PathTuning` before applying changes to roulette timing and minimum survival, NEE-AT candidates, ORCA lookup and SHaRC updates. `PathTuning::default()` restores the original policy.
 
 ## NEE-AT light sampling
 
@@ -149,7 +157,7 @@ NEE-AT selects lights on DX12 and Vulkan. Forward draws and reverse MIS use matc
 
 Stratified Path with joint MIS and no cache, guiding or caustic branching enables local feedback. All samples share the current table. Feedback advances once per frame. Nearby triangles of comparable power and consistent orientation can share a sampling entry. Sampling resolves the original triangle, texture and visibility. Edits respond to current power.
 
-Each 8×8 tile stores 64 pixel votes and 64 stratified samples from nearby 2×2 neighborhoods. The frequency of each light in the 128 entries determines its local probability. Reprojection requires matching object and depth. Surface candidates use the directional BSDF density and peak color channel. Mesh emitters compete using a power estimate. Only the selected sample resolves its emission texture and opacity. Five candidates compete for at most one visibility query per direct estimate. A valid tile supplies three local draws alongside two global draws. At the first surface a nearby world-space light can take one of the local slots. Without valid history this spatial candidate remains available and the other draws use the global distribution. Wide cones and volume events use only global draws. In scenes with transmission, a nearby emitter can guide the first diffuse continuation through real interfaces. Direct and BSDF estimates use matching proposal probabilities. Only sampling preferences persist. `nee_at_history_index()` returns zero on a reset and `None` without feedback or when fewer than two lights are active.
+Each 8×8 tile stores 64 pixel votes and 64 stratified samples from nearby 2×2 neighborhoods. The frequency of each light in the 128 entries determines its local probability. Reprojection requires matching object and depth. Surface candidates use the directional BSDF density and peak color channel. Mesh emitters compete using a power estimate. Only the selected sample resolves its emission texture and opacity. By default, five candidates compete for at most one visibility query per direct estimate. A valid tile supplies three local draws alongside two global draws. At the first surface a nearby world-space light can take one of the local slots. Without valid history this spatial candidate remains available and the other draws use the global distribution. Wide cones and volume events use only global draws. In scenes with transmission, a nearby emitter can guide the first diffuse continuation through real interfaces. Direct and BSDF estimates use matching proposal probabilities. Only sampling preferences persist. `nee_at_history_index()` returns zero on a reset and `None` without feedback or when fewer than two lights are active.
 
 All modes support emissive textures on PBR materials. Four subtriangle centroids estimate each triangle's power. Direct samples and ray hits evaluate the texture at the actual interpolated UVs.
 

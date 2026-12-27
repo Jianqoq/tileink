@@ -260,10 +260,24 @@ impl GpuLights {
             ""
         };
         layout.append_inputs(&mut inputs, palette.is_some());
+        let emission = palette
+            .and_then(|m| m.program.as_ref())
+            .and_then(|p| p.source.emission);
         let extra = format!(
-            "#define TI_SKY_QUADS {}\n{}\n{ADDRESS}\n{maps}",
+            "#define TI_SKY_QUADS {}\n{}\n{ADDRESS}\n{}{}{}\n{maps}",
             u32::from(patches.is_some()),
-            super::QUERY
+            super::QUERY,
+            if palette.is_some_and(|p| p.point_color) {
+                "#define TI_POINT_COLOR 1\n"
+            } else {
+                ""
+            },
+            if emission.is_some() {
+                "#define TI_POINT_EMISSION 1\n"
+            } else {
+                ""
+            },
+            emission.unwrap_or_default()
         );
         let kernel = indexed_kernel(
             extent,

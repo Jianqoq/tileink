@@ -18,10 +18,13 @@ RWTexture2D<float4> result:register(u2);
 RWTexture2D<float4> preview:register(u3);
 #endif
 [numthreads(8,8,1)]
-void main(uint2 p:SV_DispatchThreadID){
+void main(uint2 dst:SV_DispatchThreadID){
     uint w,h;
     raw.GetDimensions(w,h);
-    if(p.x>=w || p.y>=h)return;
+    uint2 outputSize;
+    result.GetDimensions(outputSize.x,outputSize.y);
+    if(any(dst>=outputSize))return;
+    uint2 p=min(uint2((float2(dst)+0.5)*float2(w,h)/outputSize),uint2(w-1,h-1));
     float3 c,display;
 #if VIEW_Direct || VIEW_Indirect || VIEW_Emission || VIEW_Diffuse || VIEW_Reflection || VIEW_Transmission
     uint width,height;source.GetDimensions(width,height);
@@ -57,12 +60,14 @@ void main(uint2 p:SV_DispatchThreadID){
     c=float3(source[p],0);
     float2 motion=c.xy*float2(w,h);
     display=float3(0.5+0.5*motion/(1+abs(motion)),saturate(length(motion)/8));
+#elif VIEW_RrFiltered
+    c=source[dst].rgb;
 #else
     c=source[p].rgb;
     display=pow(saturate(c),1.0/2.2);
 #endif
-    result[p]=float4(c,raw[p].w);
+    result[dst]=float4(c,raw[p].w);
 #if DATA_PREVIEW
-    preview[p]=float4(saturate(display),1);
+    preview[dst]=float4(saturate(display),1);
 #endif
 }

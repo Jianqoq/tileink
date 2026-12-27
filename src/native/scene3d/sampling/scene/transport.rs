@@ -143,6 +143,23 @@ impl GpuTransport {
         self.core.queued_entry = entry;
     }
 
+    /// Select by workload again after an explicit entry override.
+    pub const fn clear_path_entry(&mut self) {
+        self.core.path_entry = PathEntry::Compute;
+        self.core.queued_entry = PathEntry::RayGeneration;
+    }
+
+    /// Configure path sampling without altering the material and geometry bindings.
+    /// # Errors
+    /// Rejects invalid probabilities, budgets and cache settings before applying the edit.
+    pub fn set_path_tuning(&mut self, tuning: super::PathTuning) -> Result<()> {
+        if self.core.tuning != tuning {
+            tuning.validate()?;
+            self.core.apply_tuning(tuning);
+        }
+        Ok(())
+    }
+
     /// Entry used for the most recently published radiance image.
     #[must_use]
     pub fn active_entry(&self) -> Option<PathEntry> {
@@ -192,7 +209,9 @@ impl GpuTransport {
         let frame_seeds = if settings.mode == TransportMode::Reference {
             None
         } else {
-            self.cache.frame_seeds(primary.extent().1)?
+            let side = self.core.tuning.sharc.update_side;
+            self.cache
+                .frame_seeds_with_rate(primary.extent().1, 100. / (side * side) as f32)?
         };
         // The disjoint cache passes still own exactly one vote per pixel.
         self.core.nee_feedback = settings.mode == TransportMode::Path

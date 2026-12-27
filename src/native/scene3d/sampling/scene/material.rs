@@ -19,6 +19,7 @@ pub enum MaterialOutput {
     reason = "Volume, transmission, lobe and texture specialization have independent proofs."
 )]
 pub(super) struct Evaluation {
+    pub program: Option<std::rc::Rc<pbr::PointPathProgram>>,
     pub revision: std::rc::Rc<()>,
     // Changing emission invalidates light textures but leaves surface correspondence intact.
     pub surface_revision: std::rc::Rc<()>,
@@ -581,6 +582,11 @@ impl Evaluation {
         atlas: &pbr::Atlas,
         materials: &[pbr::Material],
     ) -> Result<PaletteChange> {
+        match (&atlas.program, &self.program) {
+            (None, None) => {}
+            (Some(a), Some(b)) if std::rc::Rc::ptr_eq(a, b) => {}
+            _ => return Ok(PaletteChange::Surface),
+        }
         let mut images = Vec::new();
         let mut data = &self.data[16..];
         let mut change = PaletteChange::Unchanged;
@@ -611,6 +617,9 @@ impl Evaluation {
                 change = PaletteChange::Emission;
             }
             data = rest;
+        }
+        if let Some(page) = atlas.program.as_ref().and_then(|p| p.lookup.as_ref()) {
+            images.push(page.clone());
         }
         if data.is_empty()
             && images.len() == self.images.len()
@@ -673,6 +682,20 @@ impl Evaluation {
             data.extend_from_slice(bytemuck::cast_slice(&row));
         }
         data[4..8].copy_from_slice(&(materials.len() as u32).to_ne_bytes());
+        if let Some(program) = &atlas.program {
+            if !shared_color
+                || materials
+                    .iter()
+                    .any(|m| m.thickness > 0. && !m.open_interface)
+            {
+                return Err(invalid(
+                    "point path programs require a shared point color atlas without closed media",
+                ));
+            }
+            if let Some(page) = &program.lookup {
+                images.push(page.clone());
+            }
+        }
         if images.len() > 14 {
             return Err(invalid(
                 "material evaluation supports 14 distinct atlas pages",
@@ -729,7 +752,8 @@ impl Evaluation {
         } else {
             Buffer::new(&device.context.adapter, data.len()).map_err(NativeError::Recording)?
         };
-        let base_map_only = !images.is_empty()
+        let base_map_only = atlas.program.is_none()
+            && !images.is_empty()
             && materials
                 .iter()
                 .all(|m| m.shader.is_none() && m.maps[1..].iter().all(Option::is_none));
@@ -762,6 +786,7 @@ impl Evaluation {
                 .iter()
                 .all(|m| m.thickness == 0. || m.attenuation_distance == f32::INFINITY);
         Ok(Self {
+            program: atlas.program.clone(),
             revision: std::rc::Rc::new(()),
             surface_revision: std::rc::Rc::new(()),
             output,
@@ -783,12 +808,16 @@ impl Evaluation {
                 .any(|m| m.thickness > 0. && !m.open_interface),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             rough_base: base_map_only && materials.iter().all(rough_reflector),
-            white_specular: (base_map_only || core_maps) && white_specular,
+            white_specular: atlas.program.is_none()
+                && (base_map_only || core_maps)
+                && white_specular,
             dark_emission,
             base_map_only,
             linear_maps,
             point_maps,
             point_color: point_maps && shared_color,
+            // Applies to the input atlas before the optional hit program.
+            // The program can still supply a metallic factor per texel.
             point_dielectric: point_maps && shared_color && materials.iter().all(plain_dielectric),
             core_maps,
             core_repeat: core_maps && core_repeat,

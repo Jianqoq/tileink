@@ -148,9 +148,17 @@ impl RadianceCache {
     }
 
     pub(super) fn frame_seeds(self, size: [u32; 2]) -> Result<Option<FrameSeeds>> {
+        self.frame_seeds_with_rate(size, Self::SHARC_SEED_PERCENT)
+    }
+
+    pub(super) fn frame_seeds_with_rate(
+        self,
+        size: [u32; 2],
+        update_percent: f32,
+    ) -> Result<Option<FrameSeeds>> {
         let (kind, seed_percent, voxel_size) = match self {
             Self::Native => return Ok(None),
-            Self::Sharc => (CacheKind::Sharc, Self::SHARC_SEED_PERCENT, 1.),
+            Self::Sharc => (CacheKind::Sharc, update_percent, 1.),
             Self::Orca {
                 seed_percent,
                 voxel_size,
@@ -170,7 +178,7 @@ impl RadianceCache {
         let [w, h] = size;
         if count == w * h {
             if kind == CacheKind::Both {
-                return Self::Sharc.frame_seeds(size);
+                return Self::Sharc.frame_seeds_with_rate(size, update_percent);
             }
             return Ok(None);
         }

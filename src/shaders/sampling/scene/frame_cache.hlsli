@@ -8,7 +8,11 @@ struct TiFrameVertex {
 #endif
 
 bool ti_frame_diffuse(float4 m[16],float alpha2){
+#if TI_TUNE_ORCA
+    return m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && alpha2>=asfloat(TI_RAW(22).w);
+#else
     return m[8].z==0 && m[8].w<=0 && m[1].x<0.5f && alpha2>=0.01500625f;
+#endif
 }
 
 bool ti_frame_pixel(inout uint2 p){
@@ -59,7 +63,9 @@ bool ti_frame_pixel(inout uint2 p){
 }
 
 #if TI_ORCA
-#if TI_ORCA_RECONSTRUCT
+#ifdef TI_ORCA_LEVELS
+static const uint TI_FRAME_LEVELS=TI_ORCA_LEVELS;
+#elif TI_ORCA_RECONSTRUCT
 // Bound reuse to the finest cell and its immediate parent. Both
 // have the fine normal bins. Probe directly instead of using a coarse mask.
 static const uint TI_FRAME_LEVELS=2u;
@@ -119,7 +125,11 @@ bool ti_frame_lookup(float3 position,float3 normal,uint material,out float3 resu
         uint a=ti_frame_slot(position,normal,material,k);
         if(a==~0u)continue;
         uint4 z=frame_grid.Load4(a+4u);
+#if TI_TUNE_ORCA
+        if(z.w>=TI_RAW(4).w && (frame_grid.Load(a+20u)&1u)==0u){
+#else
         if(z.w>0u && (frame_grid.Load(a+20u)&1u)==0u){
+#endif
             result=float3(z.xyz)/(float(z.w)*65536.0f);
             return true;
         }

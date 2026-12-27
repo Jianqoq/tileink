@@ -1,5 +1,7 @@
 # Minecraft Java 的 Vulkan 互操作与地形
 
+后续的材质包、天空、水体和体积光试验见 [Lumenfold 光学扩展](lumenfold-optics.md)。
+
 2026-12-27。Tileink 3D 基线 `5f3b06a8`，另配本地 Fabric 开发客户端。Windows x64，RTX 4090，621.47。只在专用副本复测。此处没有提交游戏、材质、截图或存档。
 
 ## 方法

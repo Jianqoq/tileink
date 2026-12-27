@@ -1,5 +1,7 @@
 // Keep linear radiance until reconstruction has consumed the full HDR range.
-#ifdef AUTO_EXPOSURE
+#ifdef HISTOGRAM_EXPOSURE
+Texture2D<float4> gain:register(t0);
+#elif defined(AUTO_EXPOSURE)
 Texture2D<float> gain:register(t0);
 #else
 cbuffer Params:register(b0){float4 settings;};
@@ -18,7 +20,9 @@ Texture2D<float4> source:register(t1);
 RWTexture2D<float4> display:register(u2);
 float3 display_color(float3 rgb){
     float3 c=clamp(rgb,0,65504);
-#ifdef AUTO_EXPOSURE
+#ifdef HISTOGRAM_EXPOSURE
+    c*=gain[uint2(0,0)].x;
+#elif defined(AUTO_EXPOSURE)
     c*=gain[uint2(0,0)];
 #else
     c*=exp2(settings.x);

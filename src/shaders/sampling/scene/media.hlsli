@@ -1,6 +1,9 @@
 // Nested closed volumes are identified by the live instance, never by
 // material ID (two nested shells may share a material). No mutation at TIR.
 struct TiMedia {
+#if TI_POINT_PROGRAM
+    uint region;
+#endif
 #if TI_SINGLE_SOLID
     uint ids[1];
     float indices[1];

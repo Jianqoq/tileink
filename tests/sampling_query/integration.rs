@@ -130,6 +130,70 @@ fn ray_display_meters_linear_output_without_changing_it() -> Result<()> {
             );
         }
     }
+    // Toggle the histogram on an existing view. Both auto limits set to the
+    // same value must reproduce that fixed EV, including the 0.6 compensation.
+    drop(tracker);
+    let mut baseline = None;
+    for (histogram, limits, exposure) in [
+        (true, Some([-1., -1.]), 0.6),
+        (true, None, -0.4),
+        (true, Some([-1., -1.]), 0.6),
+        (false, None, -0.4),
+    ] {
+        renderer.set_ray_metering(histogram.then_some(pbr::RayMetering::default()))?;
+        renderer.set_ray_display(RayDisplay {
+            tone_map: RayToneMap::Aces,
+            auto_exposure: limits,
+        })?;
+        let settings = pbr::RaySettings {
+            exposure,
+            bounces: 0,
+            environment: [0.002; 3],
+            single_frame: true,
+            ..Default::default()
+        };
+        scene
+            .render_rays(&mut renderer, &target, size, View::default(), settings, &[])?
+            .wait()?;
+        let values = target.readback()?.readback()?.pixels;
+        assert_eq!(&*baseline.get_or_insert_with(|| values.clone()), &values);
+        assert_eq!(
+            original.as_ref().unwrap(),
+            &d.read_f32(renderer.ray_output().unwrap())?
+        );
+    }
+    // A changing sky rebuilds the transport bindings, not the adapting
+    // eye. On a hard cut the caller can still choose to snap immediately.
+    renderer.set_ray_display(RayDisplay {
+        auto_exposure: Some([-4., 4.]),
+        ..Default::default()
+    })?;
+    renderer.set_ray_metering(Some(pbr::RayMetering {
+        adaptation: Some(pbr::EyeAdaptation {
+            frame_interval: Some(std::time::Duration::from_millis(100)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }))?;
+    let sky = |r: &mut Renderer3D, value: f32| -> Result<u8> {
+        let settings = pbr::RaySettings {
+            environment: [value; 3],
+            bounces: 0,
+            ..Default::default()
+        };
+        scene
+            .render_rays(r, &target, size, View::default(), settings, &[])?
+            .wait()?;
+        Ok(target.readback()?.readback()?.pixels[0].to_le_bytes()[0])
+    };
+    sky(&mut renderer, 0.002)?;
+    let adapting = sky(&mut renderer, 0.25)?;
+    renderer.reset_ray_exposure();
+    let settled = sky(&mut renderer, 0.25)?;
+    assert!(
+        adapting > settled.saturating_add(50),
+        "{adapting} vs {settled}"
+    );
     ctx.check_validation()?;
     Ok(())
 }

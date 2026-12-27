@@ -16,7 +16,78 @@ pub(super) struct Image {
     pub(super) mips: [u32; 4],
 }
 type Segment = (std::ops::Range<usize>, std::rc::Rc<Atlas>);
+
+/// Renderer-owned HLSL sources. See `docs/native/point-path.md` for the
+/// functions to provide. Shader strings participate in the pipeline key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PointPathShader {
+    /// Hit shading, ray segments, region transitions and sky radiance.
+    pub path: &'static str,
+    /// Optional shared lookup and emission modulation. This source also
+    /// runs during construction of the mesh-light sampling distribution.
+    pub emission: Option<&'static str>,
+}
+
+/// Optional, trusted host shader for a point-sampled color atlas. Applies to
+/// path hits (including secondary hits), the environment and ray segments.
+///
+/// The material's transmission, masking and emission registry remain the
+/// host's responsibility. Never load shader code from a scene or texture pack.
+/// See `docs/native/point-path.md` for the shader contract.
+pub struct PointPathProgram {
+    pub(in crate::native::scene3d) source: PointPathShader,
+    pub(in crate::native::scene3d) lookup: Option<NativeTexture>,
+    parameters: std::cell::Cell<[[f32; 4]; 8]>,
+    pub(in crate::native::scene3d) table: std::cell::RefCell<Vec<[u32; 4]>>,
+}
+
+impl PointPathProgram {
+    /// Read back the current CPU-side parameter block for offline replay.
+    pub const fn parameters(&self) -> [[f32; 4]; 8] {
+        self.parameters.get()
+    }
+
+    /// Snapshot of the optional frame table for offline replay.
+    pub fn table(&self) -> Vec<[u32; 4]> {
+        self.table.borrow().clone()
+    }
+
+    /// Replace the point program's optional frame data. These rows are
+    /// copied into each draw. Use an atlas texture for static material data.
+    ///
+    /// # Errors
+    /// Rejects tables over 4 MiB without changing the current data.
+    pub fn set_table(&self, rows: &[[u32; 4]]) -> Result<(), NativeError> {
+        if rows.len() > 1 << 18 {
+            return Err(invalid("point path table exceeds 4 MiB"));
+        }
+        let mut table = self.table.borrow_mut();
+        table.clear();
+        table.extend_from_slice(rows);
+        Ok(())
+    }
+
+    /// The auxiliary image, if provided. Keep its contents fixed while in use.
+    pub const fn lookup(&self) -> Option<&NativeTexture> {
+        self.lookup.as_ref()
+    }
+
+    /// Update the next submission without changing the atlas or invalidating
+    /// the compiled program. Previously recorded batches own their constants.
+    ///
+    /// # Errors
+    /// Non-finite values leave the previous block unchanged.
+    pub fn set_parameters(&self, parameters: [[f32; 4]; 8]) -> Result<(), NativeError> {
+        if !parameters.iter().flatten().all(|v| v.is_finite()) {
+            return Err(invalid("non-finite point path parameter"));
+        }
+        self.parameters.set(parameters);
+        Ok(())
+    }
+}
+
 pub struct Atlas {
+    pub(in crate::native::scene3d) program: Option<std::rc::Rc<PointPathProgram>>,
     pub(super) segments: Vec<Segment>,
     // Sorted source image IDs for sparse material pages. Dense uploads
     // address rects directly and need no auxiliary table.
@@ -164,6 +235,39 @@ impl AtlasImage<'_> {
     }
 }
 impl Atlas {
+    /// Attach a path-only shader and optionally one immutable RGBA8 lookup
+    /// texture. Use the returned handle for frame parameters. No extra page
+    /// or shader code is needed for an atlas without a program.
+    /// # Errors
+    /// Rejects empty programs, non-RGBA8 lookups, arrays and foreign devices.
+    pub fn set_point_path_program(
+        &mut self,
+        source: PointPathShader,
+        lookup: Option<NativeTexture>,
+    ) -> Result<std::rc::Rc<PointPathProgram>, NativeError> {
+        if source.path.trim().is_empty()
+            || source
+                .emission
+                .is_some_and(|s| s.trim().is_empty() || lookup.is_none())
+            || lookup.as_ref().is_some_and(|image| {
+                image.array
+                    || image.layers != 1
+                    || image.format != crate::ShaderTextureFormat::Rgba8Unorm
+                    || !self.image.context.shares_device(&image.context)
+            })
+        {
+            return Err(invalid("invalid point path program or lookup"));
+        }
+        let program = std::rc::Rc::new(PointPathProgram {
+            source,
+            lookup,
+            parameters: std::cell::Cell::default(),
+            table: std::cell::RefCell::default(),
+        });
+        self.program = Some(std::rc::Rc::clone(&program));
+        Ok(program)
+    }
+
     /// Mount equal-height, vertically stacked GPU images without a CPU copy.
     /// Color layers contain sRGB bytes, data layers linear UNORM. The producer
     /// must submit writes on this device before the consuming render.
@@ -192,6 +296,7 @@ impl Atlas {
             })
             .collect();
         Ok(Self {
+            program: None,
             image: image.clone(),
             rects,
             segments: vec![],
@@ -235,6 +340,7 @@ impl Atlas {
             }
         }
         Ok(Self {
+            program: self.program.clone(),
             image: self.image.clone(),
             rects: self.rects.clone(),
             pages: self.pages.clone(),
@@ -402,6 +508,7 @@ impl Atlas {
         let receipt = ctx.submit_compute(&batch)?;
         Ok((
             Self {
+                program: None,
                 segments: Vec::new(),
                 indices: None,
                 image,

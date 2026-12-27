@@ -17,12 +17,17 @@ const ORCA_BYTES: u32 = 24;
 struct Layout {
     kind: CacheKind,
     slots: u32,
+    sharc: super::super::SharcTuning,
 }
 
 impl Layout {
     fn new(kind: CacheKind, seeds: u32, limit: u32, reconstruct: bool) -> Result<Self> {
         // Cap the two regions together. A full bucket always falls back to tracing.
-        let mut layout = Self { kind, slots: 1 };
+        let mut layout = Self {
+            kind,
+            slots: 1,
+            sharc: super::super::SharcTuning::default(),
+        };
         let max_slots = (limit.min(128 << 20) / layout.bytes()).min(1 << 22);
         if seeds == 0 || max_slots < 8 {
             return Err(invalid("radiance cache storage unavailable"));
@@ -63,11 +68,13 @@ impl Layout {
     fn resolve(self, pass: Resolve) -> Result<ShaderPipeline> {
         let w = self.slots.min(1024);
         let source = format!(
-            "#define TI_SHARC_BASE {}u\n#define TI_SHARC_WIDTH {w}u\n#define TI_SHARC_SLOTS {}u\n#define TI_RC_MOVING {}\n#define TI_RC_PUBLISH {}\nRWByteAddressBuffer frame_grid:register(u0);\n{}\n{}",
+            "#define TI_SHARC_BASE {}u\n#define TI_SHARC_WIDTH {w}u\n#define TI_SHARC_SLOTS {}u\n#define TI_RC_MOVING {}\n#define TI_RC_PUBLISH {}\n#define TI_RC_ACCUMULATION {}u\n#define TI_RC_IDLE {}u\nRWByteAddressBuffer frame_grid:register(u0);\n{}\n{}",
             self.orca_bytes(),
             self.slots,
             u32::from(pass == Resolve::Moving),
             u32::from(pass == Resolve::Publish),
+            self.sharc.accumulation,
+            self.sharc.max_idle,
             include_str!("../../../../../shaders/sampling/scene/sharc_grid.hlsli"),
             include_str!("../../../../../shaders/sampling/scene/sharc_resolve.hlsl")
         );
@@ -146,13 +153,17 @@ impl Grid {
         adapter: &Adapter,
         seeds: FrameSeeds,
         reconstruct: bool,
+        sharc: super::super::SharcTuning,
     ) -> Result<&'a Self> {
-        let layout = Layout::new(
+        let mut layout = Layout::new(
             seeds.kind,
             seeds.count,
             adapter.limits().storage_buffer_bytes,
             reconstruct,
         )?;
+        if seeds.kind.sharc() {
+            layout.sharc = sharc;
+        }
         if current.as_ref().is_none_or(|g| g.layout != layout) {
             *current = Some(Self {
                 buffer: Buffer::new(adapter, layout.bytes() as usize)
@@ -411,6 +422,7 @@ fn frame_cache_sharc_limits_outliers_in_scene_units_and_preserves_the_meter() ->
     let layout = Layout {
         kind: CacheKind::Sharc,
         slots: 8,
+        sharc: super::super::SharcTuning::default(),
     };
     let update = update_probe(
         r#"
@@ -517,6 +529,7 @@ fn frame_cache_sharc_propagates_three_segments_and_blends_only_on_motion() -> Re
     let layout = Layout {
         kind: CacheKind::Sharc,
         slots: 8,
+        sharc: super::super::SharcTuning::default(),
     };
     let update = update_probe(
         r#"

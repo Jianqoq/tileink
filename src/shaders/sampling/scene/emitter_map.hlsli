@@ -16,7 +16,21 @@ float3 ti_emissive_map(uint row,uint obj,uint prim,float2 bary){
             v.uv23+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(a+72u));
         }
     }
+#if TI_POINT_COLOR || TI_POINT_EMISSION
+    // The palette proof covers the complete page, UV0 and a level-zero
+    // nearest lookup for both base and emission. Use the very same texel.
+    uint width,height;
+    path_maps[0].GetDimensions(width,height);
+    uint2 texel=uint2(clamp(int2(floor(v.uv01.xy*float2(width,height))),0,int2(width,height)-1));
+    float3 color=decode_srgb(path_maps[0].Load(int3(texel,0)).rgb);
+#if TI_POINT_EMISSION
+    return ti_program_emission(row,texel,width,v.uv01.xy*float2(width,height),color);
+#else
+    return color;
+#endif
+#else
     return mapped(0,0,0,v,row,4,true).rgb;
+#endif
 }
 #endif
 float3 ti_emitter_modulation(float4 source,float2 bary){

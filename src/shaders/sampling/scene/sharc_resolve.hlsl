@@ -63,12 +63,12 @@ void sharc_resolve(uint2 p:SV_DispatchThreadID){
     uint4 next=0;
     // Idle and active age are in frames. Confidence is a separate sample
     // weight. Mark overflow as an invalid entry rather than wrapping HDR.
-    if(idle<64u && (totals.w&0x80000000u)==0u){
+    if(idle<TI_RC_IDLE && (totals.w&0x80000000u)==0u){
         if(!totals.w){
             next=uint4(previous.xy,frames|(idle<<16),0u);
         }else{
             float4 prior=ti_rc_unpack(previous.xy);
-            float weight=prior.w*min(1.0f,10.0f/float(frames));
+            float weight=prior.w*min(1.0f,float(TI_RC_ACCUMULATION)/float(frames));
             float3 sum=float3(totals.xyz)/65536.0f+weight*prior.xyz;
             weight+=float(totals.w);
 #if TI_RC_MOVING
@@ -78,7 +78,7 @@ void sharc_resolve(uint2 p:SV_DispatchThreadID){
                 weight+=other.w;
             }
 #endif
-            next=uint4(ti_rc_pack(float4(sum/weight,weight)),min(frames,10u),0u);
+            next=uint4(ti_rc_pack(float4(sum/weight,weight)),min(frames,TI_RC_ACCUMULATION),0u);
         }
     }
 #if TI_RC_MOVING

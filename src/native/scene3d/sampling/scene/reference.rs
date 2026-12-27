@@ -58,6 +58,7 @@ pub struct GpuReferenceTracer {
     pub(super) vertex_merging: bool,
     pub(super) subpixel: bool,
     pub(super) roulette_scale: Option<f32>,
+    pub(super) tuning: super::PathTuning,
     pub(super) lighting_quarters: u32,
     pub(super) sampling: super::PathSampling,
     pub(super) adaptive_target_error: f32,
@@ -217,6 +218,7 @@ impl GpuReferenceTracer {
             vertex_merging: false,
             subpixel: false,
             roulette_scale: None,
+            tuning: super::PathTuning::default(),
             lighting_quarters: 4,
             device: device.clone(),
             size,
@@ -258,6 +260,13 @@ impl GpuReferenceTracer {
     pub fn active_entry(&self) -> Option<super::PathEntry> {
         self.published?;
         Some(self.kernel.as_ref()?.1.entry)
+    }
+
+    pub(super) fn apply_tuning(&mut self, tuning: super::PathTuning) {
+        // No prior proposals or radiance estimates can leak across an edit.
+        self.tuning = tuning;
+        self.feedback = None;
+        self.frame_grid = None;
     }
 
     pub(super) fn nee_at_history_index(&self) -> Option<u32> {
@@ -537,6 +546,12 @@ impl GpuReferenceTracer {
             }
         }
         let mut features = Features {
+            tuning: self.tuning.variant(
+                self.roulette_scale.is_some() && options.max_bounces >= 2,
+                self.nee_feedback && set.active > 1,
+                input.frame_seeds.is_some_and(|s| s.kind.orca()),
+            ),
+            point_program: palette.program.as_ref().map(|p| p.source),
             reference_window: window.is_some(),
             layers: self.layers_requested || probe,
             reference_probe: probe,
@@ -840,6 +855,7 @@ impl GpuReferenceTracer {
             input.settings.frame
         };
         let mut raw = vec![[0u32; 4]; 23];
+        self.tuning.write_constants(features.tuning, &mut raw);
         raw[4][0] = u32::from(self.subpixel);
         if let Some(window) = window {
             let [x, y] = window.origin;
@@ -860,21 +876,32 @@ impl GpuReferenceTracer {
             };
             raw.resize(24, [0; 4]);
             raw.push(depth.to_array().map(f32::to_bits));
-            if features.hit_resume && features.progressive {
-                // Share frame shifts and domain keys. Each draw still applies
-                // its own progressive index and per-pixel scramble.
-                use super::super::sequence::{address_key, pascal};
-                raw.push([pascal(frame.reverse_bits()), 0, 0, 0]);
-                let domains = [
-                    Domain::LightChoice,
-                    Domain::LightSurface,
-                    Domain::ScatterChoice,
-                    Domain::ScatterDirection,
-                ];
-                raw.extend((0..=options.max_bounces).map(|bounce| {
+        }
+        if let Some(program) = &palette.program {
+            // Immediately after the last optional film row. A fixed address
+            // avoids a second, dependent fetch on every material evaluation.
+            raw.resize(25, [0; 4]);
+            raw.extend(program.parameters().map(|row| row.map(f32::to_bits)));
+            let rows = program.table.borrow();
+            raw.push([rows.len() as u32, 0, 0, 0]);
+            raw.extend_from_slice(&rows);
+        }
+        if features.rtxpt && features.hit_resume && features.progressive {
+            // Share frame shifts and domain keys. Each draw still applies
+            // its own progressive index and per-pixel scramble.
+            use super::super::sequence::{address_key, pascal};
+            raw.push([pascal(frame.reverse_bits()), 0, 0, 0]);
+            let domains = [
+                Domain::LightChoice,
+                Domain::LightSurface,
+                Domain::ScatterChoice,
+                Domain::ScatterDirection,
+            ];
+            raw.extend(
+                (0..=options.max_bounces).map(|bounce| {
                     domains.map(|domain| address_key(sampler.seed, domain, bounce, 0))
-                }));
-            }
+                }),
+            );
         }
         let mut cache_stamp = None;
         if let Some(seeds) = input.frame_seeds {
@@ -883,6 +910,7 @@ impl GpuReferenceTracer {
                 &scene.map.adapter,
                 seeds,
                 features.orca_reconstruction(),
+                self.tuning.sharc,
             )?;
             // NEE-AT owns row 18.xy. Adaptive sampling and cache seeds
             // are mutually exclusive, so share row 22.xy instead.

@@ -1235,6 +1235,126 @@ fn sparse_lighting_finishes_the_camera_pass_on_partial_local_tiles() -> Result<(
 
 #[test]
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn path_rr_uses_input_guides_and_reconstructs_the_entire_output() -> Result<()> {
+    if std::env::var_os("TILEINK_DLSS_RR").is_none() {
+        return Ok(());
+    }
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, upload) = pbr::Atlas::upload(&ctx, [])?;
+    upload.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            model: Mat4::IDENTITY,
+            motion_id: 1,
+            material: 0,
+        }],
+        materials: &[pbr::Material {
+            color: [1.; 4],
+            metallic: 0.,
+            ..Default::default()
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let settings = pbr::RaySettings {
+        mode: TransportMode::Path,
+        filter: Some(RayFilter::Rtxpt(RayModel::F)),
+        ..Default::default()
+    };
+    use tileink::scene3d::SuperResolution as Scale;
+    let mut renderer = Renderer3D::new(&ctx);
+    let size = [640, 360];
+    let out = (size[0], size[1]);
+    let target = ctx.create_texture(size[0], size[1])?;
+    let film = |v: &tileink::NativeTexture| v.size();
+    let mut previous = None;
+    for scale in [
+        Scale::Dlaa,
+        Scale::Quality,
+        Scale::Balanced,
+        Scale::Performance,
+        Scale::Off,
+    ] {
+        renderer.set_super_resolution(scale);
+        renderer.set_ray_metering(Some(pbr::RayMetering::default()))?;
+        renderer.set_ray_display(pbr::RayDisplay {
+            auto_exposure: Some([-4., 4.]),
+            ..Default::default()
+        })?;
+        scene
+            .render_rays(&mut renderer, &target, size, View::default(), settings, &[])?
+            .wait()?;
+        let input = film(renderer.ray_transport_output().unwrap());
+        eprintln!("{scale:?}: {input:?} -> {out:?}");
+        if matches!(scale, Scale::Dlaa | Scale::Off) {
+            assert_eq!(input, out);
+        } else if ctx.supports_scaled_ray_reconstruction() {
+            let (w, h) = previous.unwrap();
+            assert!(input.0 < w && input.1 < h, "missing RR resolution change");
+        }
+        previous = Some(input);
+        assert_eq!(film(renderer.ray_output().unwrap()), out);
+        assert_eq!(renderer.ray_history_index(), Some(0));
+        renderer
+            .render_ray_poses(&target, View::default(), &[])?
+            .wait()?;
+        assert_eq!(renderer.ray_history_index(), Some(1));
+        let result = device.read_f32(renderer.ray_output().unwrap())?;
+        assert_eq!(result.len(), (out.0 * out.1) as usize);
+        assert!(result.iter().all(|p| p.iter().all(|v| v.is_finite())));
+        assert!(result.last().unwrap()[0] > 0., "unwritten far corner");
+        if scale == Scale::Quality {
+            let mut reference =
+                renderer.begin_ray_reference(View::default(), [639, 359], [1, 1])?;
+            reference.advance(&renderer)?;
+            let pixel = reference.inspect_pixel(&renderer, [639, 359], 0.1)?;
+            assert_eq!(pixel.resolution, size);
+            for layer in [
+                pbr::RayView::Normal,
+                pbr::RayView::Raw,
+                pbr::RayView::RrFiltered,
+            ] {
+                renderer.set_ray_view(layer);
+                renderer
+                    .render_ray_poses(&target, View::default(), &[])?
+                    .wait()?;
+                let (thumb, values) = renderer.capture_ray_view(layer)?;
+                assert_eq!(thumb.size(), out);
+                assert_eq!(values.len(), result.len());
+                assert!(values.iter().all(|p| p.iter().all(|v| v.is_finite())));
+            }
+            renderer.set_ray_view(pbr::RayView::Beauty);
+        }
+    }
+    renderer.set_super_resolution(Scale::Performance);
+    scene
+        .render_rays(
+            &mut renderer,
+            &target,
+            size,
+            View::default(),
+            pbr::RaySettings {
+                filter: None,
+                ..settings
+            },
+            &[],
+        )?
+        .wait()?;
+    assert_eq!(film(renderer.ray_transport_output().unwrap()), out);
+    assert_eq!(renderer.ray_history_index(), None);
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 fn ray_display_queue_ahead_preserves_exposure_and_rr_across_edits() -> Result<()> {
     if std::env::var_os("TILEINK_DLSS_RR").is_none() {
         return Ok(());

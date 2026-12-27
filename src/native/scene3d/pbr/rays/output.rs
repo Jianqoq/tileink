@@ -1,5 +1,8 @@
 //! Scene-linear radiance stays untouched until the native display pass.
-use super::{NativeContext, NativeSubmission, NativeTexture, Result, invalid};
+use super::{
+    NativeContext, NativeSubmission, NativeTexture, RayMetering, Result, invalid, meter::Histogram,
+};
+use crate::NativeShaderResource;
 use crate::native::runtime::compute::{ComputeBatch, SurfacePool};
 use crate::{
     NativeShaderBatch, ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderExtent,
@@ -29,7 +32,7 @@ pub enum RayToneMap {
 pub struct RayDisplay {
     pub tone_map: RayToneMap,
     /// Optional [minimum, maximum] automatic gain in stops before compensation.
-    /// The log-average luminance is metered on the GPU for each frame.
+    /// Uses the basic log average unless a histogram profile is selected.
     /// Total gain in automatic mode is limited to +/-6 stops.
     pub auto_exposure: Option<[f32; 2]>,
 }
@@ -48,15 +51,25 @@ impl RayDisplay {
 pub(super) struct Display {
     settings: RayDisplay,
     pipeline: ShaderPipeline,
-    // The viewport owns the meter scratch, never the previous frame's gain.
+    histogram: Option<(RayMetering, Histogram)>,
+    // The viewport owns the meter scratch. Only adaptive views retain a reading.
     // A new batch can lease only textures no longer pinned by a submission.
     surfaces: Rc<RefCell<SurfacePool>>,
 }
 impl Display {
-    pub(super) fn new(ctx: &NativeContext, size: [u32; 2], settings: RayDisplay) -> Result<Self> {
+    pub(super) fn new(
+        ctx: &NativeContext,
+        size: [u32; 2],
+        settings: RayDisplay,
+        profile: Option<RayMetering>,
+    ) -> Result<Self> {
+        let profile = settings.auto_exposure.and(profile);
         Ok(Self {
             settings,
-            pipeline: pipeline(size, settings, false)?,
+            pipeline: pipeline(size, settings, false, profile.is_some())?,
+            histogram: profile
+                .map(|p| Histogram::new(ctx, size).map(|h| (p, h)))
+                .transpose()?,
             surfaces: Rc::new(RefCell::new(SurfacePool::new(ctx))),
         })
     }
@@ -66,14 +79,54 @@ impl Display {
         let [mw, mh] = meter_size([w, h]);
         bytemuck::bytes_of(&[exposure, lo, hi, 1.0 / (mw as f32 * mh as f32)]).to_vec()
     }
-    pub(super) fn update(&mut self, size: [u32; 2], settings: RayDisplay) -> Result<()> {
+    pub(super) fn update(
+        &mut self,
+        ctx: &NativeContext,
+        size: [u32; 2],
+        settings: RayDisplay,
+        profile: Option<RayMetering>,
+    ) -> Result<()> {
+        let profile = settings.auto_exposure.and(profile);
+        if self.histogram() != profile.is_some() {
+            *self = Self::new(ctx, size, settings, profile)?;
+            return Ok(());
+        }
         if self.settings.tone_map != settings.tone_map
             || self.settings.auto_exposure.is_some() != settings.auto_exposure.is_some()
         {
-            self.pipeline = pipeline(size, settings, false)?;
+            self.pipeline = pipeline(size, settings, false, self.histogram())?;
+        }
+        if let (Some((old, _)), Some(p)) = (&mut self.histogram, profile) {
+            *old = p;
         }
         self.settings = settings;
         Ok(())
+    }
+
+    pub(super) const fn histogram(&self) -> bool {
+        self.histogram.is_some()
+    }
+
+    pub(super) fn reset_exposure(&self) {
+        if let Some((_, h)) = &self.histogram {
+            h.reset();
+        }
+    }
+
+    pub(super) fn input(
+        &self,
+        b: &mut NativeShaderBatch,
+        color: &NativeTexture,
+        source: NativeShaderResource,
+        exposure: f32,
+        now: Option<Instant>,
+    ) -> Result<NativeShaderResource> {
+        if let Some((profile, h)) = &self.histogram {
+            let [lo, hi] = self.settings.auto_exposure.unwrap_or_default();
+            h.record(b, source, *profile, [exposure, lo, hi], now)
+        } else {
+            b.buffer(self.parameters(color, exposure))
+        }
     }
 }
 
@@ -90,19 +143,24 @@ pub(super) fn submit(
     exposure: f32,
     target: &NativeTexture,
     jobs: &mut Vec<NativeSubmission>,
+    live: bool,
 ) -> Result<()> {
     let start = Instant::now();
     let mut b = NativeShaderBatch {
         context: ctx.clone(),
         batch: ComputeBatch::with_surfaces(Rc::clone(&encode.surfaces)),
     };
+    let source = b.import_texture(color)?;
     let args = [
-        b.buffer(encode.parameters(color, exposure))?,
-        b.import_texture(color)?,
+        encode.input(&mut b, color, source, exposure, live.then_some(start))?,
+        source,
         b.overwrite_texture(target)?,
     ];
     b.record(&encode.pipeline, &args)?;
     jobs.push(b.submit()?.measured("Ray display", start, 0));
+    if live && let Some((_, h)) = &encode.histogram {
+        h.publish(start);
+    }
     Ok(())
 }
 
@@ -146,9 +204,14 @@ pub(super) fn pipeline(
     [w, h]: [u32; 2],
     settings: RayDisplay,
     compare: bool,
+    histogram: bool,
 ) -> Result<ShaderPipeline> {
     let mut resources: Vec<_> = [
-        R::Buffer,
+        if histogram {
+            R::Texture(F::Rgba32Float)
+        } else {
+            R::Buffer
+        },
         R::Texture(F::Rgba32Float),
         R::Texture(F::Rgba8Unorm),
     ]
@@ -163,7 +226,10 @@ pub(super) fn pipeline(
         ("display", B::WriteTexture(F::Rgba8Unorm), 2),
     ];
     let mut defines = String::new();
-    if settings.auto_exposure.is_some() {
+    if histogram {
+        output[0] = ("gain", B::Texture, 0);
+        defines.push_str("#define HISTOGRAM_EXPOSURE 1\n");
+    } else if settings.auto_exposure.is_some() {
         let meter = include_str!("../../../../shaders/sampling/scene/ray_meter.hlsl");
         let tiles = meter_size([w, h]).map(|n| n.div_ceil(16));
         for size in [tiles, [1, 1]] {

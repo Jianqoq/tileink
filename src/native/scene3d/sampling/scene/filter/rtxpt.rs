@@ -91,7 +91,7 @@ pub(super) fn pipeline([w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPip
                 include_str!("../../../../../shaders/sampling/scene/rtxpt_prepare.hlsl"),
             )
         }
-        FilterStage::Compose => {
+        FilterStage::Compose | FilterStage::Upscale => {
             bind("Params", B::Uniform(9 * 16), R::Buffer);
             bind("filtered", B::Texture, R::Texture(F::Rgba16Float));
             bind("combined", B::Texture, R::Texture(F::Rgba32Float));
@@ -103,7 +103,14 @@ pub(super) fn pipeline([w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPip
             );
             (
                 "copy_result",
-                include_str!("../../../../../shaders/sampling/scene/rtxpt_copy.hlsl"),
+                if matches!(stage, FilterStage::Upscale) {
+                    concat!(
+                        "#define SCALED_RR_OUTPUT 1\n",
+                        include_str!("../../../../../shaders/sampling/scene/rtxpt_copy.hlsl")
+                    )
+                } else {
+                    include_str!("../../../../../shaders/sampling/scene/rtxpt_copy.hlsl")
+                },
             )
         }
     };

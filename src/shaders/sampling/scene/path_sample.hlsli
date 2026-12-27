@@ -95,10 +95,15 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
 // Keep the camera, termination and all other sampling routes independent.
 float2 ti_vertex_sample(uint2 p,uint domain,uint column,uint bounce,uint index,uint frame){
 #if TI_HIT_QUEUE && TI_PROGRESSIVE && (!TI_MULTI_GUIDES || TI_GUIDE_PAIR)
-    uint key=TI_RAW(26u+bounce)[column];
+#if TI_POINT_PROGRAM
+    uint offset=34u+TI_POINT_COUNT; // skip host parameters and optional data
+#else
+    const uint offset=25u;
+#endif
+    uint key=TI_RAW(offset+1u+bounce)[column];
     uint pointKey=ti_pcg(ti_pcg(key^p.x)^p.y);
     uint v=TI_REVERSE(frame);
-    uint2 xy=uint2(v,TI_RAW(25u).x);
+    uint2 xy=uint2(v,TI_RAW(offset).x);
 #if TI_GUIDE_PAIR
     // The scrambled difference of indices 0 and 1 is one for any key.
     // Its bit reversal and Pascal image are both 0x80000000, so the

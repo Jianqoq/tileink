@@ -65,11 +65,12 @@ pub mod plugins;
 pub(super) mod rays;
 pub use super::sampling::scene::{PathEntry, RayGeometry, TlasMode, TlasPolicy};
 pub use rays::{
-    ProgressiveReference, RayDisplay, RayLightingRate, RaySettings, RayToneMap, RayView,
-    ReconstructionPixel, ReferenceEvent, ReferencePixel, ReferencePreview, ReferenceReplay,
+    EyeAdaptation, ProgressiveReference, RayDisplay, RayLightingRate, RayMetering, RaySettings,
+    RayToneMap, RayView, ReconstructionPixel, ReferenceEvent, ReferencePixel, ReferencePreview,
+    ReferenceReplay,
 };
 mod transparency;
-pub use atlas::{Atlas, AtlasImage, reduce_rgba8};
+pub use atlas::{Atlas, AtlasImage, PointPathProgram, PointPathShader, reduce_rgba8};
 pub const MAX_BLOCK_PAGES: usize = graphics::BLOCK_SLOTS;
 pub use geometry::Attributes;
 pub(super) use geometry::pack_vertices;

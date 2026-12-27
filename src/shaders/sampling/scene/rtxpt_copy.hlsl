@@ -22,15 +22,30 @@ void copy_result(uint2 p : SV_DispatchThreadID){
     filtered.GetDimensions(w,h);
     if(p.x>=w || p.y>=h)return;
     float3 color=filtered[p].rgb;
-    uint gb=asuint(layers[p+uint2(0,2*h)].w);
+    // RR is already in display space. Its input, camera emission, and
+    // coverage are still indexed in the original jittered camera grid.
+#ifdef SCALED_RR_OUTPUT
+    uint2 inputSize;
+    combined.GetDimensions(inputSize.x,inputSize.y);
+    float2 uv=(float2(p)+0.5)/float2(w,h);
+    float2 film=uv*inputSize-0.5-sample_offset;
+    uint2 src=uint2(clamp(floor(film+0.5),0.0,float2(inputSize-1)));
+    w=inputSize.x;
+    h=inputSize.y;
+    float2 delta=film-float2(src);
+#else
+    uint2 src=p;
+    float2 delta=-sample_offset;
+#endif
+    uint gb=asuint(layers[src+uint2(0,2*h)].w);
     [branch]if((gb&0x80000000u)!=0){
         // Recenter the current frame's jittered samples. Keep a tap on
         // the same layer at mirror silhouettes and viewport boundaries.
-        int2 a=int2(p), b=clamp(a-int2(sign(sample_offset)),0,int2(w,h)-1);
-        float2 t=saturate(abs(sample_offset));
-        float3 e=ink(p,gb);
+        int2 a=int2(src), b=clamp(a+int2(sign(delta)),0,int2(w,h)-1);
+        float2 t=saturate(abs(delta));
+        float3 e=ink(src,gb);
         color+=lerp(lerp(e,neighbor(int2(b.x,a.y),h,e),t.x),
                     lerp(neighbor(int2(a.x,b.y),h,e),neighbor(b,h,e),t.x),t.y);
     }
-    result[p]=float4(color,combined[p].w);
+    result[p]=float4(color,combined[src].w);
 }

@@ -29,6 +29,7 @@ struct Api {
     feature: Feature,
     shutdown: Destroy,
     features: Features,
+    optimal: Option<super::Optimal>,
     record: Record,
     destroy: Destroy,
 }
@@ -72,6 +73,7 @@ fn load_at(path: &std::path::Path) -> Option<Api> {
             feature: *lib.get(b"tileink_rr_create").ok()?,
             shutdown: *lib.get(b"tileink_rr_shutdown").ok()?,
             features: *lib.get(b"tileink_dlss_features").ok()?,
+            optimal: lib.get(b"tileink_dlss_size").ok().map(|f| *f),
             record: *lib.get(format!("{name}_record").as_bytes()).ok()?,
             destroy: *lib.get(format!("{name}_destroy").as_bytes()).ok()?,
             _library: lib,
@@ -126,6 +128,36 @@ impl crate::NativeContext {
     pub fn supports_dlss_ray_reconstruction(&self) -> bool {
         self.ray_ngx().is_some_and(|n| n.capabilities & 1 != 0)
     }
+    /// Both RR and a local NGX size query are available. Individual target
+    /// resolutions can still fall back to native RR.
+    #[must_use]
+    pub fn supports_scaled_ray_reconstruction(&self) -> bool {
+        self.ray_ngx()
+            .is_some_and(|n| n.capabilities & 3 == 3 && n.api.optimal.is_some())
+    }
+
+    // Query the same runtime that owns RR. A separate SR session would both
+    // initialize NGX twice on an imported device and denoise the image twice.
+    pub(crate) fn ray_dlss_input(&self, output: [u32; 2], mode: u32) -> Option<[u32; 2]> {
+        let runtime = self.ray_ngx()?;
+        if runtime.capabilities & 1 == 0 || !(1..=3).contains(&mode) {
+            return None;
+        }
+        let optimal = runtime.api.optimal?;
+        let mut input = [0; 2];
+        // SAFETY: the retained NGX runtime writes exactly two dimensions.
+        unsafe {
+            optimal(
+                runtime.handle.as_ptr(),
+                output[0],
+                output[1],
+                mode,
+                input.as_mut_ptr(),
+            )
+        }
+        .then_some(input)
+    }
+
     fn ray_ngx(&self) -> Option<&Rc<Runtime>> {
         self.ray_ngx
             .get_or_init(|| {
@@ -156,8 +188,13 @@ pub(super) struct Filter {
     runtime: Rc<Runtime>,
 }
 impl Filter {
-    pub(super) fn new(ctx: &crate::NativeContext, size: [u32; 2], model: u32) -> Option<Self> {
-        if size.iter().any(|&x| x == 0 || x > 65535) {
+    pub(super) fn new(
+        ctx: &crate::NativeContext,
+        output: [u32; 2],
+        mode: u32,
+        model: u32,
+    ) -> Option<Self> {
+        if mode > 3 || output.iter().any(|&x| x == 0 || x > 65535) {
             return None;
         }
         let n = ctx.ray_ngx()?;
@@ -166,7 +203,7 @@ impl Filter {
         }
         // SAFETY: this mask selects the same image layout used for batch validation.
         let handle = NonNull::new(unsafe {
-            (n.api.feature)(n.handle.as_ptr(), 8, model, 0, size[0], size[1])
+            (n.api.feature)(n.handle.as_ptr(), 8, model, mode, output[0], output[1])
         })?;
         Some(Self {
             handle,

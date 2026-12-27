@@ -99,9 +99,33 @@ impl Plan {
 pub(super) struct Resolution {
     mode: SuperResolution,
     cached: Option<Plan>,
+    cached_ray: Option<Plan>,
     pub index: u32,
 }
 impl Resolution {
+    /// Only the built-in RR pass can change extent between transport and
+    /// display. RAW, third-party same-size chains and unsupported requests
+    /// keep native input. Raster and RR use distinct NGX bridge instances.
+    pub(super) fn ray_plan(
+        &mut self,
+        ctx: &NativeContext,
+        output: [u32; 2],
+        builtin: bool,
+    ) -> Plan {
+        let mode = self.mode.ngx();
+        if !builtin || mode == 0 || output.contains(&0) {
+            return Plan::native(output);
+        }
+        if let Some(p) = self.cached_ray
+            && p.output == output
+        {
+            return p;
+        }
+        let p = Plan::choose(output, self.mode, ctx.ray_dlss_input(output, mode));
+        self.cached_ray = Some(p);
+        p
+    }
+
     pub fn plan(&mut self, ctx: &NativeContext, output: [u32; 2], lit: bool) -> Plan {
         if !lit || self.mode == SuperResolution::Off || output.contains(&0) {
             return Plan::native(output);
@@ -126,15 +150,22 @@ impl Resolution {
 }
 impl Renderer3D {
     /// Request FSR or DLSS for lit PBR views. Reconstruction replaces spatial
-    /// supersampling and post AA. A requested RR mode performs both jobs in one pass.
+    /// supersampling and post AA. With built-in path-traced RR, the three DLSS
+    /// scaling modes change the tracing extent and reconstruct once. Off and
+    /// DLAA both keep RR at native resolution. Submit the scene after changing
+    /// modes, before sending any pose-only updates.
     pub fn set_super_resolution(&mut self, mode: SuperResolution) {
         if self.resolution.mode != mode {
             self.resolution = Resolution {
                 mode,
                 cached: None,
+                cached_ray: None,
                 index: 0,
             };
             self.reset_history();
+            if let Some(v) = &mut self.rays {
+                v.invalidate_rr_extent();
+            }
         }
     }
     pub(super) fn plan(&mut self, output: [u32; 2]) -> Plan {

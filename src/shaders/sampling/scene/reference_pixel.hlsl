@@ -21,17 +21,21 @@ Texture2D<float4> rrFiltered:register(t12);
 
 [numthreads(1,1,1)]
 void main(){
+    uint2 film, renderSize;
+    beauty.GetDimensions(film.x,film.y);
+    transport.GetDimensions(renderSize.x,renderSize.y);
+    uint2 src=min(uint2((float2(globalPixel)+0.5)*renderSize/film),renderSize-1);
     recordOut[uint2(0,0)]=meanFilm[localPixel];
-    recordOut[uint2(1,0)]=transport[globalPixel];
+    recordOut[uint2(1,0)]=transport[src];
     recordOut[uint2(2,0)]=beauty[globalPixel];
 #ifdef HAS_RR
-    recordOut[uint2(3,0)]=float4(motion[globalPixel],0,0);
-    recordOut[uint2(4,0)]=normal[globalPixel];
-    recordOut[uint2(5,0)]=float4(depth[globalPixel],0,0,0);
-    recordOut[uint2(6,0)]=diffuse[globalPixel];
-    recordOut[uint2(7,0)]=specular[globalPixel];
-    recordOut[uint2(8,0)]=rrColor[globalPixel];
-    recordOut[uint2(9,0)]=float4(reflectedMotion[globalPixel],0,0);
+    recordOut[uint2(3,0)]=float4(motion[src],0,0);
+    recordOut[uint2(4,0)]=normal[src];
+    recordOut[uint2(5,0)]=float4(depth[src],0,0,0);
+    recordOut[uint2(6,0)]=diffuse[src];
+    recordOut[uint2(7,0)]=specular[src];
+    recordOut[uint2(8,0)]=rrColor[src];
+    recordOut[uint2(9,0)]=float4(reflectedMotion[src],0,0);
     recordOut[uint2(10,0)]=rrFiltered[globalPixel];
 #endif
 }

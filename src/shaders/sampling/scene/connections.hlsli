@@ -2,10 +2,23 @@
 // an emitter for next-event estimation only. A BSDF ray sees every emitter,
 // even when NEE-AT selected a different source. Joint MIS includes the
 // same NEE-AT source probability in both weights, never in radiance itself.
-float3 ti_environment(float3 direction){
+float3 ti_base_environment(float3 direction){
     if(TI_RAW(0).x==0u)return 0;
     return TI_LOAD(sky,ti_sky_pixel(direction,settings.sky_extent.x,settings.sky_extent.y)).rgb;
 }
+#if TI_POINT_PROGRAM
+float3 ti_environment(float3 direction){
+    return ti_program_sky(direction,ti_base_environment(direction));
+}
+float3 ti_camera_background(float3 origin,float3 direction){
+    float3 weight=1,light=0;
+    ti_program_segment(ti_program_camera(),true,origin,direction,3.402823466e38f,0,0,weight,light);
+    return light+weight*ti_environment(direction);
+}
+#else
+#define ti_environment(direction) ti_base_environment(direction)
+#define ti_camera_background(origin,direction) ti_environment(direction)
+#endif
 float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,float3 n,out bool registered){
     registered=false;
 #if TI_SKY_ONLY || TI_DISTANT
@@ -112,7 +125,7 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
         r.endpoint=uint2(~0u,~0u);
         float radius2=u.x/max(mix_cos,1e-20f);
         r.direction=sqrt(radius2)*(c*t+s*cross(axis,t))+sqrt(saturate(1-radius2))*axis;
-        r.emission=ti_environment(r.direction);
+        r.emission=ti_base_environment(r.direction);
         r.distance_to_light=3.402823466e38f;
         r.cone=1;
         r.density=ti_sky_density(r.direction);
@@ -169,6 +182,11 @@ TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,ui
 #else
         c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
 #endif
+#if TI_POINT_PROGRAM
+    // Use the same radiance for NEE and BSDF misses. The original sky
+    // distribution remains a proposal, with its original evaluation PDF.
+    if(kind==6u)c.ray.emission=ti_program_sky(c.ray.direction,c.ray.emission);
+#endif
     // Only transmission can contribute from behind the geometric face.
     // Do not trace a shadow ray for an exactly zero integrand.
     if(c.ray.distance_to_light>0 && c.ray.cone>0 && any(c.ray.emission>0) &&
@@ -205,10 +223,17 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #if TI_AT_PREFETCH
     TiAtBatch batch=ti_at_batch(u.y);
 #endif
+#ifdef TI_AT_DRAWS
+    const uint draws=TI_AT_DRAWS;
+#else
     const uint draws=5u;
+#endif
     // Reserve one local draw for a light near the actual receiver when
     // possible. Small new lights can be absent from every screen-space vote.
     uint spatialDraws=uint(ti_at_seed!=0u);
+    // A single tile draw cannot be replaced by the receiver draw:
+    // BSDF MIS uses this tile's mass as long as ti_at_slots is nonzero.
+    if(ti_at_slots==1u)spatialDraws=0u;
     uint localDraws=ti_at_slots!=0u?ti_at_slots-spatialDraws:0u;
 #endif
     uint multiplicity=0;

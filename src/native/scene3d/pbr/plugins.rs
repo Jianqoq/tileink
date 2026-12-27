@@ -248,17 +248,22 @@ pub(super) struct Chain(Vec<Active>);
 impl Chain {
     pub(super) fn new(
         ctx: &NativeContext,
-        size: [u32; 2],
+        film: crate::native::scene3d::resolution::Plan,
         builtin: Option<RayFilter>,
         plugins: &[Box<dyn RayPlugin>],
     ) -> Result<Self, NativeError> {
-        let factories = builtin
-            .as_ref()
-            .map(|f| f as &dyn RayPlugin)
-            .into_iter()
-            .chain(plugins.iter().map(AsRef::as_ref));
+        let size = film.output;
         let mut active = Vec::new();
-        for p in factories {
+        if let Some(method) = builtin {
+            let pass =
+                crate::scene3d::sampling::scene::FilterPass::with_resolution(ctx, film, method)?;
+            active.push(Active {
+                name: method.name(),
+                pass: Box::new(pass),
+                out: ctx.create_texture_format(size, 1, false, ShaderTextureFormat::Rgba32Float)?,
+            });
+        }
+        for p in plugins {
             active.push(Active {
                 name: p.name(),
                 pass: p.create(ctx, size)?,

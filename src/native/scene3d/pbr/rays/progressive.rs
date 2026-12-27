@@ -58,6 +58,7 @@ pub struct ProgressiveReference {
     accumulate: ShaderPipeline,
     reduction: Option<(ShaderPipeline, NativeTexture)>,
     display: RayDisplay,
+    histogram: bool,
     preview: ShaderPipeline,
     target: NativeTexture,
 }
@@ -79,6 +80,7 @@ impl Renderer3D {
             self.ray_scene().ok_or_else(|| invalid("missing scene"))?,
             &v.hits,
             view.matrices(v.size)?,
+            v.size,
             origin,
             size,
         )?;
@@ -93,7 +95,8 @@ impl Renderer3D {
             accumulate: pipeline(size, false)?,
             reduction: None,
             display: self.ray_display,
-            preview: output::pipeline(v.size, self.ray_display, true)?,
+            histogram: v.display.histogram(),
+            preview: output::pipeline(v.size, self.ray_display, true, v.display.histogram())?,
             target: ctx.create_texture(v.size[0], v.size[1])?,
         })
     }
@@ -212,8 +215,10 @@ impl ProgressiveReference {
     ) -> Result<&NativeTexture> {
         let v = live(renderer)?;
         self.window.validate(&v.hits)?;
-        if self.display != renderer.ray_display {
-            self.preview = output::pipeline(v.size, renderer.ray_display, true)?;
+        if self.display != renderer.ray_display || self.histogram != v.display.histogram() {
+            self.preview =
+                output::pipeline(v.size, renderer.ray_display, true, v.display.histogram())?;
+            self.histogram = v.display.histogram();
             self.display = renderer.ray_display;
         }
         let raw = renderer
@@ -222,9 +227,11 @@ impl ProgressiveReference {
         let mut params = preview.params(self.origin, self.size)?;
         params[7] = self.samples;
         let mut b = NativeShaderBatch::new(&renderer.context);
+        let source = b.import_texture(raw)?;
         let args = [
-            b.buffer(v.display.parameters(raw, v.settings.exposure))?,
-            b.import_texture(raw)?,
+            v.display
+                .input(&mut b, raw, source, v.settings.exposure, None)?,
+            source,
             b.overwrite_texture(&self.target)?,
             b.import_texture(self.mean()?)?,
             b.buffer(bytemuck::bytes_of(&params).to_vec())?,

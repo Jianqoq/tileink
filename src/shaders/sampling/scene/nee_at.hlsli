@@ -11,9 +11,16 @@ static float ti_at_length;
 void ti_at_start(uint offset,float3 position){
     ti_at_list=0;
     if(offset!=0u){if((nee_prior.Load(offset)>>8)!=0u)ti_at_list=offset;}
+#ifdef TI_AT_TILE_DRAWS
+    ti_at_slots=ti_at_list!=0u?TI_AT_TILE_DRAWS:0u;
+#else
     ti_at_slots=ti_at_list!=0u?3u:0u;
+#endif
     float3 d=position-asfloat(TI_RAW(2)).xyz;
     ti_at_length=length(d);
+#if TI_SKIP_SPATIAL
+    ti_at_seed=0u;
+#else
     float pitch=ti_at_pitch(d,asfloat(TI_RAW(6).x),TI_RAW(6).y);
     int3 cell=int3(floor(d/pitch));
     ti_at_seed=nee_output.Load(ti_at_cell(cell,pitch))&0x1fffffu;
@@ -25,6 +32,7 @@ void ti_at_start(uint offset,float3 position){
         if(ti_at_pitch(delta,asfloat(TI_RAW(6).x),TI_RAW(6).y)!=pitch ||
            any(abs(floor(delta/pitch)-float3(cell))>1))ti_at_seed=0u;
     }
+#endif
 }
 // Keep the originating mixture alive until the competing emission / sky
 // density has been evaluated. Tile offsets are byte-aligned.
@@ -47,7 +55,11 @@ void ti_at_vertex(uint bounce,bool volume){
 }
 void ti_at_scatter(float distance,float diameter){
     ti_at_length+=distance;
+#if TI_TUNE_FEEDBACK
+    ti_at_next_slots=diameter<asfloat(TI_RAW(23).z)*ti_at_length?ti_at_slots:0u;
+#else
     ti_at_next_slots=diameter<0.3f*ti_at_length?ti_at_slots:0u;
+#endif
 }
 uint ti_at_record(uint key){return nee_output.Load(ti_at_counts()+4u*(key+1u));}
 float ti_at_global_mass(uint key){
@@ -114,7 +126,7 @@ uint ti_at_draw(float2 u,out float weight,bool local=false,bool spatial=false){
     }
     return ti_at_resolve(u.x,proxy,total,local,spatial,weight);
 }
-#if TI_HIT_QUEUE && !TI_HIT_DRIVEN
+#if TI_HIT_QUEUE && !TI_HIT_DRIVEN && !defined(TI_AT_DRAWS)
 #define TI_AT_PREFETCH 1
 // The last two slots always come from the global table. The first three
 // share a source because the tile budget is either zero or three. A
@@ -153,7 +165,11 @@ void ti_at_offer(uint2 p,uint event,uint key,float3 value){
     if(!(w>0 && isfinite(w)))return;
     // Damp dominant global lights so local proposals can discover lamps
     // with a small footprint. Only the learning signal is reweighted.
+#if TI_TUNE_FEEDBACK
+    if((event&1u)==0u)w*=pow(max(1e-6f,ti_at_global_mass(key)),-asfloat(TI_RAW(23).w));
+#else
     if((event&1u)==0u)w*=pow(max(1e-6f,ti_at_global_mass(key)),-0.65f);
+#endif
     w=min(w,65504.0f);
     uint a=ti_at_pixel(p)+8u;
     uint2 old=nee_output.Load2(a);

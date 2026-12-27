@@ -72,6 +72,7 @@ pub struct GpuRayFilter {
 enum FilterStage {
     Prepare,
     Compose,
+    Upscale,
 }
 
 pub(in crate::native::scene3d) struct FilterPass {
@@ -141,17 +142,38 @@ impl FilterPass {
         size: [u32; 2],
         method: RayFilter,
     ) -> Result<Self> {
+        Self::with_resolution(
+            ctx,
+            crate::native::scene3d::resolution::Plan::native(size),
+            method,
+        )
+    }
+
+    pub(in crate::native::scene3d) fn with_resolution(
+        ctx: &crate::NativeContext,
+        film: crate::native::scene3d::resolution::Plan,
+        method: RayFilter,
+    ) -> Result<Self> {
         let RayFilter::Rtxpt(model) = method;
-        let session = sdk::Session::filter(ctx, size, model as u32)
-            .ok_or_else(|| invalid("DLSS Ray Reconstruction unavailable"))?;
+        let session =
+            sdk::Session::filter(ctx, film.input, film.output, film.mode.ngx(), model as u32)
+                .ok_or_else(|| invalid("DLSS Ray Reconstruction unavailable"))?;
         let planes = sdk::RTXPT_FORMATS
             .into_iter()
-            .map(|format| ctx.create_texture_format(size, 1, false, format))
+            .enumerate()
+            .map(|(i, format)| ctx.create_texture_format(session.image_extent(i), 1, false, format))
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             session,
-            prepare: rtxpt::pipeline(size, FilterStage::Prepare)?,
-            compose: rtxpt::pipeline(size, FilterStage::Compose)?,
+            prepare: rtxpt::pipeline(film.input, FilterStage::Prepare)?,
+            compose: rtxpt::pipeline(
+                film.output,
+                if film.input == film.output {
+                    FilterStage::Compose
+                } else {
+                    FilterStage::Upscale
+                },
+            )?,
             planes,
             history: None,
             pending: None,
