@@ -21,6 +21,8 @@
 #define HY_MIN_PENUMBRA asfloat(TI_RAW(40u).x)
 #define HY_REPAIR_HITS (TI_RAW(40u).y != 0u)
 #define HY_CLASS_GUIDE (TI_RAW(40u).z != 0u)
+#define HY_DIFFUSE_SUPPORT asfloat(TI_RAW(33u).y)
+#define HY_SPECULAR_SUPPORT asfloat(TI_RAW(33u).z)
 
 uint hy_hash(uint n) {
     n ^= n >> 16; n *= 0x7feb352du;
@@ -158,7 +160,7 @@ HySurface hy_load(TI_IMAGE image, uint2 p) {
 #endif
     return m;
 }
-#if HY_BASE || HY_AMBIENT || HY_COMBINED
+#if HY_BASE || HY_AMBIENT || HY_COMBINED || HY_COMPOSE
 float hy_pixel_width(float depth){
     return 2*depth/max(1.e-6f,float(HY_SIZE.y)*asfloat(TI_RAW(22u).w));
 }
@@ -181,15 +183,57 @@ float3 hy_fresnel(float3 f0,float cosine) {
     float a=1-saturate(cosine),a2=a*a;
     return lerp(f0,1,a2*a2*a);
 }
-// Cosine-weighted Cook-Torrance response using correlated Smith masking.
+// The diffuse base already has the metal fraction removed. Only the
+// dielectric fraction competes with that base for the remaining energy.
+float3 hy_dielectric_f0(HySurface m) {
+    return saturate((m.f0-m.metal*m.color)/max(1.e-6f,1-m.metal));
+}
+float3 hy_matte_weight(HySurface m,float nv) {
+    float angle=lerp(saturate(nv),1,m.rough*m.rough);
+    return (1-m.back)*(1-hy_fresnel(hy_dielectric_f0(m),angle));
+}
+// Recover the dielectric tint from the stored normal-incidence color.
+// The conductor and dielectric fractions have different grazing responses.
+// Evaluate the same interface used by the optical rays, including when
+// scoring a candidate for direct lighting.
+float3 hy_dielectric(HySurface m,float cosine) {
+    float ci=saturate(cosine),ct;
+    float f=ti_glass_fresnel(ci,rcp(m.eta),ct);
+    float r=(m.eta-1)/(m.eta+1);
+    float3 tint=saturate((m.f0-m.metal*m.color)/max(1.e-12f,r*r));
+    return tint*f;
+}
+// Transmission replaces only the dielectric part. hy_dielectric already
+// contains its area fraction. Mixing the entire F0 with the glass response
+// would attenuate the conductor again at a filtered material boundary.
+float3 hy_interface(HySurface m,float cosine,float glass,float reflectance) {
+    float3 dielectric=lerp(hy_dielectric(m,cosine),(1-m.metal)*reflectance,glass);
+    return dielectric+m.metal*hy_fresnel(m.color,cosine);
+}
+float3 hy_interface(HySurface m,float cosine) {
+    return hy_interface(m,cosine,0,0);
+}
 bool hy_trace_specular(HySurface m) {
     return TI_RAW(21u).w!=0u && m.rough<=asfloat(TI_RAW(20u).y) && m.live>0;
 }
-float3 hy_response(HySurface m,float3 v,float3 l,bool specular=true) {
+// Sharp samples may still reference an irradiance record. Transmitting
+// samples may contain combined reflection and transmission. Only ordinary
+// glossy samples are complete, compatible inputs to the spatial filter.
+// Check this when budgeting rays too, so a rejected donor cannot leave a hole.
+bool hy_spatial_donor(HySurface m) {
+    return m.rough>=0.08f && m.transmit==0 && hy_trace_specular(m);
+}
+// Split the unit-albedo diffuse and actual glossy responses. Reusing a
+// light sample cannot change the Fresnel term of a partially metallic hit.
+float3 hy_lobes(HySurface m,float3 v,float3 l,bool specular,out float3 unitLight) {
     float nl=dot(m.n,l);
-    float3 diffuse=hy_diffuse(m)/HY_PI;
-    if (dot(m.g,l)<0) return diffuse*m.back*saturate(-nl);
-    if (m.live<=0 || nl<=0) return 0;
+    unitLight=0;
+    if(m.live<=0)return 0;
+    if(dot(m.g,l)<0) {
+        unitLight=m.back*saturate(-nl)/HY_PI;
+        return 0;
+    }
+    if(nl<=0)return 0;
     float nv=max(dot(m.n,v),1e-4f);
     float3 h=hy_unit(v+l,m.n);
     float nh=saturate(dot(m.n,h));
@@ -198,14 +242,55 @@ float3 hy_response(HySurface m,float3 v,float3 l,bool specular=true) {
     float d=(1-nh*nh)+a2*nh*nh;
     float D=a2/(HY_PI*d*d);
     float V=0.5f/max(nl*sqrt(a2+(1-a2)*nv*nv)+nv*sqrt(a2+(1-a2)*nl*nl),1e-8f);
-    float3 F=hy_fresnel(m.f0,dot(h,l));
-    return nl*(diffuse*(1-m.back)*(1-F)+(specular?D*V*F:0));
+    float vh=dot(h,l);
+    float3 die=hy_dielectric(m,vh);
+    float3 F=die+m.metal*hy_fresnel(m.color,vh);
+    float3 dielectric=saturate(die/max(1.e-6f,1-m.metal));
+    unitLight=(nl*(1-m.back)/HY_PI)*(1-dielectric);
+    return specular?(nl*D*V)*F:0;
 }
-// For broad opaque lobes one cosine ray can also estimate reflection.
-// hy_cos_weight is the microfacet response divided by cos(theta)/pi.
-// A second interface resumes the optical walk with that same direction.
+float3 hy_response(HySurface m,float3 v,float3 l) {
+    float3 unitLight;
+    float3 glossy=hy_lobes(m,v,l,true,unitLight);
+    return glossy+hy_diffuse(m)*unitLight;
+}
+// A sharp primary always has its own ray and an initialized optical
+// record. Diagnostics, unfiltered outputs and sparse rays never read it.
+#define HY_REUSE_SLOTS TI_RAW(24u).w
+bool hy_reuse_receiver(HySurface m) {
+    return HY_REUSE_SLOTS>0u && m.depth>0 && m.depth<HY_NRD_RANGE &&
+           m.rough<0.08f && hy_trace_specular(m);
+}
+
+bool hy_rear_candidate(HySurface m) {
+    return TI_RAW(40u).w!=0u && hy_reuse_receiver(m) && m.transmit==1 && m.metal==0 &&
+           (m.boundary&6u)==0u;
+}
+
+// The combined optical record has two float channels per lobe. Positive
+// addresses resolve irradiance. A straight sheet can instead carry the
+// response of the surface behind it, or its directly visible emission.
+// Store exact integers, never float bit patterns that could encode NaNs.
+#define HY_RESPONSE_TAG (-8388608.f)
+float2 hy_planar(float3 n) {
+    float2 p=n.xy/dot(abs(n),1.0f.xxx);
+    return 0.5f+0.5f*float2(p.x+p.y,p.y-p.x);
+}
+float3 hy_unpack_rgb(float packed) {
+    return float3((uint(packed).xxx>>uint3(0,8,16))&255u)*(1.f/255.f);
+}
+float3 hy_unpack_weight(float2 link) {
+    return hy_unpack_rgb(link.y)*exp2(float(uint(abs(link.x))>>17u)-64.f);
+}
+
+// Reconstruct the mixture only where both signals are filtered. Delta
+// and near-delta highlights always have a dedicated optical ray.
+bool hy_joint_filtered(HySurface m) {
+    return TI_RAW(23u).y==2u && TI_RAW(23u).w==2u && m.depth<HY_NRD_RANGE;
+}
 bool hy_joint(HySurface m){
-    return TI_RAW(33u).w==0u && TI_RAW(0u).w!=0u && m.rough>=0.55f && m.transmit==0 && any(hy_diffuse(m)>0) &&
+    bool filtered=hy_joint_filtered(m);
+    return TI_RAW(33u).w==0u && TI_RAW(0u).w!=0u && m.rough>=(filtered?0.08f:0.55f) && m.transmit==0 && any(hy_diffuse(m)>0) &&
         (m.boundary&2u)==0u && hy_trace_specular(m);
 }
 float3 hy_cos_weight(HySurface m,float3 v,float3 l) {
@@ -218,5 +303,5 @@ float3 hy_cos_weight(HySurface m,float3 v,float3 l) {
     float a2=a*a;
     float d=(1-nh*nh)+a2*nh*nh;
     float V=0.5f/max(nl*sqrt(a2+(1-a2)*nv*nv)+nv*sqrt(a2+(1-a2)*nl*nl),1e-8f);
-    return (a2*V/(d*d))*hy_fresnel(m.f0,dot(h,l));
+    return (a2*V/(d*d))*hy_interface(m,dot(h,l));
 }

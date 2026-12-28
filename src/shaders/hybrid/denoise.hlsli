@@ -1,20 +1,23 @@
+// NRD v4.18.0, NVIDIA (D1 in docs/native/research-credits.md).
 // Five-image Tileink NRD ABI. These conversions operate on linear signals.
-// The independent transmission and emission terms never enter the filters.
+// Combined Beauty uses one specular signal for both optical paths.
+// First-hit emission and separate diagnostic layers stay independent.
 #if HY_NRD_GUIDES
-void hy_denoise_guides(uint2 p,HySurface m) {
-    float2 v=TI_LOAD(receivers,hy_plane(p,2)).xy;
+void hy_write_guides(uint2 p,HySurface m,float2 v) {
     v+=asfloat(TI_RAW(1u).zw)-asfloat(TI_RAW(22u).xy);
     float2 mv=HY_HISTORY && m.depth>0 && all(abs(v)<1e6f) ? clamp(v/float2(HY_SIZE),-2,2) : 0;
     float3 n=hy_unit(m.n,float3(0,0,1));
-    float2 planar=n.xy/dot(abs(n),1.0f.xxx);
     float rough=max(m.rough,1.5f/512);
-    float3 packed=float3(planar.x+planar.y,planar.y-planar.x,n.z<0?-rough:rough);
+    float3 packed=float3(hy_planar(n),0.5f+0.5f*(n.z<0?-rough:rough));
     hy_motion_out[p]=float4(mv,0,0);
     // R10G10B10A2. Keep the original single material unless explicitly
     // requested. Classify by shading properties, never by object name.
     float surface=m.back>0 ? 3 : (m.transmit>0 ? 2 : (m.metal>=0.5f ? 1 : 0));
-    hy_normal_out[p]=float4(packed*0.5f+0.5f,HY_CLASS_GUIDE ? surface/3 : 0);
+    hy_normal_out[p]=float4(packed,HY_CLASS_GUIDE ? surface/3 : 0);
     hy_depth_out[p]=float4(m.live>0?min(m.depth,65504):65504,0,0,0);
+}
+void hy_denoise_guides(uint2 p,HySurface m) {
+    hy_write_guides(p,m,TI_LOAD(receivers,hy_plane(p,2)).xy);
 }
 #endif
 #if HY_DIRECT && HY_PACK_SIGNAL

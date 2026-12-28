@@ -63,6 +63,90 @@ fn modes(device: &SamplingDevice) -> Vec<Intersection> {
 }
 
 #[test]
+fn hybrid_metal_fraction_blends_responses_once() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let target = ctx.create_texture(17, 17)?;
+    for intersection in modes(&device) {
+        let mut renderer = Renderer::new(&ctx);
+        for thin_glass in [false, true] {
+            let mut center = |metallic| -> Result<_> {
+                let scene = pbr::Scene {
+                    atlas: &atlas,
+                    materials: &[pbr::Material {
+                        color: [0.85, 0.4, 0.15, 1.],
+                        metallic,
+                        transmission: if thin_glass { 1. } else { 0. },
+                        roughness: if thin_glass { 0. } else { 0.8 },
+                        specular: 1.,
+                        ..matte()
+                    }],
+                    instances: &[pbr::Instance {
+                        geometry: &chain,
+                        motion_id: 1,
+                        material: 0,
+                        model: Mat4::IDENTITY,
+                    }],
+                    msaa: Msaa::Off,
+                    max_error_pixels: 0.,
+                    max_transparent_layers: 1,
+                };
+                let mut options = Settings {
+                    intersection,
+                    ..direct_only()
+                };
+                let light = [sun()];
+                let lights: &[Light] = if thin_glass {
+                    // Isolate the specular lobe under uniform radiance. A sheet
+                    // changes the dielectric response, never the conductor's.
+                    options.view = ViewMode::Reflections;
+                    options.environment = [1.; 3];
+                    options.reflections = Some(Reflections {
+                        screen_steps: 0,
+                        min_rate: 1.,
+                        ..Default::default()
+                    });
+                    &[]
+                } else {
+                    &light
+                };
+                renderer
+                    .render(&scene, &target, View::default(), options, lights)?
+                    .wait()?;
+                Ok(device.read_f32(renderer.linear().unwrap())?[8 * 17 + 8])
+            };
+            let dielectric = center(0.)?;
+            let conductor = center(1.)?;
+            if thin_glass {
+                assert!(
+                    (dielectric[0] - 1. / 13.).abs() < 0.002 && conductor[0] > 0.8,
+                    "sheet {dielectric:?}, conductor {conductor:?}"
+                );
+            } else {
+                assert!(dielectric[0] > 0.5 && conductor[0] > 0.1);
+            }
+            // A metallic mask blends two materials. A second application of
+            // the mask to either lobe would produce a dark seam.
+            for fraction in [0.25, 0.5, 0.75] {
+                let actual = center(fraction)?;
+                for i in 0..3 {
+                    let expected = dielectric[i] * (1. - fraction) + conductor[i] * fraction;
+                    assert!(
+                        (actual[i] - expected).abs() < 0.002,
+                        "{intersection:?}, sheet {thin_glass}, metallic {fraction}, channel {i}: {actual:?} vs {expected}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn hybrid_single_sun_occlusion_mask_and_reprojection() -> Result<()> {
     let ctx = graphics::context()?;
     let d = SamplingDevice::new(&ctx);
@@ -1108,16 +1192,30 @@ fn hybrid_mirror_glass_and_discrete_reflection_layers() -> Result<()> {
             (a[0] - 1.).abs() < 0.001 && a[1] + a[2] < 0.001,
             "mirror {mode:?} {a:?}"
         );
-        let b = render(glass(), settings, "glass")?;
+        // No thickness represents an entire pane. Its far face reflects
+        // back into the first face, including repeated internal returns.
+        let pane = render(glass(), settings, "glass")?;
+        let r = 1. / 13.;
+        assert!(
+            (pane[0] - r).abs() < 0.001 && (pane[2] - (1. - r)).abs() < 0.001,
+            "thin pane {mode:?} {pane:?}"
+        );
+        // A single open interface models only the first crossing.
+        let interface = || pbr::Material {
+            thickness: 0.02,
+            open_interface: true,
+            ..glass()
+        };
+        let b = render(interface(), settings, "")?;
         assert!(
             (b[0] - 0.04).abs() < 0.001 && (b[2] - 0.96).abs() < 0.001,
             "glass {mode:?} {b:?}"
         );
         settings.view = ViewMode::Reflections;
-        let c = render(glass(), settings, "")?;
+        let c = render(interface(), settings, "")?;
         assert!((c[0] - 0.04).abs() < 0.001 && c[2] == 0.);
         settings.view = ViewMode::Transmission;
-        let d = render(glass(), settings, "")?;
+        let d = render(interface(), settings, "")?;
         assert!(d[0] == 0. && (d[2] - 0.96).abs() < 0.001);
         // Disabling reflection queries leaves NEE enabled, including its
         // direct specular response to the red area emitter.
@@ -1158,11 +1256,11 @@ fn hybrid_filtered_glass_preserves_both_lobes_and_separate_views() -> Result<()>
     let target = ctx.create_texture(128, 96)?;
     let mut renderer = Renderer::new(&ctx);
     for (roughness, rate, view, expected) in [
-        (0., 0.25, ViewMode::Beauty, [0.04, 0.96]),
-        (0.2, 0.25, ViewMode::Beauty, [0.04, 0.96]),
-        (0.2, 1., ViewMode::Beauty, [0.04, 0.96]),
-        (0.2, 0.25, ViewMode::Transmission, [0., 0.96]),
-        (0.2, 0.25, ViewMode::Reflections, [0.04, 0.]),
+        (0., 0.25, ViewMode::Beauty, [1. / 13., 12. / 13.]),
+        (0.2, 0.25, ViewMode::Beauty, [1. / 13., 12. / 13.]),
+        (0.2, 1., ViewMode::Beauty, [1. / 13., 12. / 13.]),
+        (0.2, 0.25, ViewMode::Transmission, [0., 12. / 13.]),
+        (0.2, 0.25, ViewMode::Reflections, [1. / 13., 0.]),
     ] {
         let materials = [
             pbr::Material {
@@ -1220,6 +1318,724 @@ fn hybrid_filtered_glass_preserves_both_lobes_and_separate_views() -> Result<()>
             assert!(
                 (value - want).abs() < tolerance,
                 "{view:?} roughness={roughness} rate={rate} {mean:?}, expected {expected:?}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// The opaque objects behind a pane have an emission boundary that is
+/// absent from the primary G-buffer. Filtering it as part of a noisy
+/// reflection smears the edge. Reflection must survive even over black.
+#[test]
+fn hybrid_straight_sheet_retains_hidden_edges_and_front_reflection() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let source = |rgb| pbr::Material {
+        color: [0., 0., 0., 1.],
+        ray_visibility: pbr::RayVisibility::Secondary,
+        ..colored(rgb)
+    };
+    let materials = [
+        pbr::Material {
+            transmission: 1.,
+            roughness: 0.035,
+            ior: 1.5,
+            specular: 1.,
+            ..matte()
+        },
+        source([0., 0., 1.]),
+        source([1., 0., 0.]),
+        source([0.; 3]),
+    ];
+    let instances =
+        [(0, 0., 0.), (1, 0., 1.), (2, -8., -1.), (3, 8., -1.)].map(|(material, x, z)| {
+            pbr::Instance {
+                geometry: &chain,
+                motion_id: 1 + material as u64,
+                material,
+                model: Mat4::from_translation(Vec3::new(x, 0., z))
+                    * Mat4::from_scale(Vec3::splat(2.)),
+            }
+        });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let cfg = Settings {
+        indirect: Cascades {
+            levels: 1,
+            spacing: 0.5,
+            capacity: 128,
+            ..Default::default()
+        },
+        specular: Denoiser::Nrd,
+        reflections: Some(Reflections {
+            screen_steps: 0,
+            ..Default::default()
+        }),
+        ..direct_only()
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let target = ctx.create_texture(128, 96)?;
+    for _ in 0..8 {
+        renderer
+            .render(&scene, &target, View::default(), cfg, &[])?
+            .wait()?;
+    }
+    if std::env::var("TILEINK_REQUIRE_NRD").as_deref() == Ok("1") {
+        assert_eq!(renderer.report().unwrap().specular, Denoiser::Nrd);
+    }
+    let image = dev.read_f32(renderer.linear().unwrap())?;
+    assert!(image.iter().flatten().all(|x| x.is_finite()));
+    for row in &image.as_chunks::<128>().0[36..60] {
+        let (left, right) = (row[63], row[64]);
+        assert!(
+            (left[0] - 12. / 13.).abs() < 0.025 && right[0] < 0.01,
+            "transmitted edge {left:?} -> {right:?}"
+        );
+        for p in [left, right] {
+            assert!((p[2] - 1. / 13.).abs() < 0.012, "reflection {p:?}");
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// A broad, dark rear surface must not set the filter width of the sharp
+/// reflected strip in front of it. Measure contrast away from both edges.
+#[test]
+fn hybrid_straight_sheet_preserves_a_narrow_reflection_over_matte() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            transmission: 1.,
+            roughness: 0.04,
+            ior: 1.5,
+            specular: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0.3, 0.3, 0.3, 1.],
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..colored([0., 0., 1.])
+        },
+    ];
+    // With the default camera this stripe covers about six pixels at its
+    // reflected distance. A diffuse continuation may also see the light.
+    let instances =
+        [(0, 0., 2.), (1, -1., 2.), (2, 1., 0.0375)].map(|(material, z, width)| pbr::Instance {
+            geometry: &chain,
+            motion_id: 1 + material as u64,
+            material,
+            model: Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(Vec3::new(width, 2., 1.)),
+        });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let cfg = Settings {
+        indirect: Cascades {
+            levels: 1,
+            spacing: 0.5,
+            capacity: 128,
+            ..Default::default()
+        },
+        specular: Denoiser::Nrd,
+        reflections: Some(Reflections {
+            screen_steps: 0,
+            ..Default::default()
+        }),
+        ..direct_only()
+    };
+    let target = ctx.create_texture(128, 96)?;
+    for diffuse in [Denoiser::Off, Denoiser::Nrd] {
+        let cfg = Settings { diffuse, ..cfg };
+        let mut renderer = Renderer::new(&ctx);
+        for _ in 0..16 {
+            renderer
+                .render(&scene, &target, View::default(), cfg, &[])?
+                .wait()?;
+        }
+        if std::env::var("TILEINK_REQUIRE_NRD").as_deref() == Ok("1") {
+            assert_eq!(renderer.report().unwrap().specular, Denoiser::Nrd);
+        }
+        let image = dev.read_f32(renderer.linear().unwrap())?;
+        assert!(image.iter().flatten().all(|x| x.is_finite()));
+        let column = |x: usize| {
+            image.as_chunks::<128>().0[24..72]
+                .iter()
+                .map(|r| r[x][2])
+                .sum::<f32>()
+                / 48.
+        };
+        let inside = f32::midpoint(column(63), column(64));
+        let outside = f32::midpoint(column(54), column(73));
+        // At normal incidence the two interfaces reflect 1/13 of the light.
+        assert!(
+            inside - outside > 0.6 / 13.,
+            "reflected strip {inside}, background {outside}, diffuse {diffuse:?}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// The front pane is uniform. Both sides of the color discontinuity
+/// behind it have *identical* normals, depth and roughness. Filtering
+/// the premultiplied transmission as a single reflection loses this edge.
+#[test]
+fn hybrid_straight_sheet_keeps_adjacent_diffuse_colors_separate() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            transmission: 1.,
+            roughness: 0.035,
+            ior: 1.5,
+            specular: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            color: [1., 0., 0., 1.],
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 1., 0., 1.],
+            ..matte()
+        },
+    ];
+    let instances =
+        [(0, 0., 0.), (1, -16., -0.1), (2, 16., -0.1)].map(|(material, x, z)| pbr::Instance {
+            geometry: &chain,
+            motion_id: material as u64 + 1,
+            material,
+            model: Mat4::from_translation(Vec3::new(x, 0., z)) * Mat4::from_scale(Vec3::splat(4.)),
+        });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let cfg = Settings {
+        indirect: Cascades {
+            levels: 1,
+            spacing: 1.,
+            capacity: 128,
+            ..Default::default()
+        },
+        environment: [1.; 3],
+        diffuse: Denoiser::Nrd,
+        specular: Denoiser::Nrd,
+        reflections: Some(Reflections {
+            screen_steps: 0,
+            transmission_layers: 2,
+            ..Default::default()
+        }),
+        ..direct_only()
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let target = ctx.create_texture(128, 96)?;
+    for _ in 0..16 {
+        renderer
+            .render(&scene, &target, View::default(), cfg, &[])?
+            .wait()?;
+    }
+    let report = renderer.report().unwrap();
+    if std::env::var("TILEINK_REQUIRE_NRD").as_deref() == Ok("1") {
+        assert_eq!(
+            (report.diffuse, report.specular),
+            (Denoiser::Nrd, Denoiser::Nrd)
+        );
+    }
+    let image = dev.read_f32(renderer.linear().unwrap())?;
+    assert!(image.iter().flatten().all(|c| c.is_finite()));
+    if report.diffuse == Denoiser::Nrd && report.specular == Denoiser::Nrd {
+        for (x, channel) in [(63usize, 0usize), (64, 1)] {
+            let mut contrast = 0.;
+            let mut spill = 0.;
+            for row in &image.as_chunks::<128>().0[24..72] {
+                let c = row[x];
+                // Remove the achromatic primary Fresnel reflection.
+                contrast += c[channel] - c[2];
+                spill += (c[1 - channel] - c[2]).abs();
+            }
+            contrast /= 48.;
+            spill /= 48.;
+            assert!(
+                (0.55..1.1).contains(&contrast) && spill < 0.03,
+                "column {x}: contrast {contrast}, spill {spill}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// Light can reach the diffuse panel from the sky only after crossing
+/// the same thin pane in both directions. The primary reflection is white,
+/// so subtracting red isolates the green light seen through the pane.
+#[test]
+fn hybrid_window_lights_hidden_receivers_within_the_layer_budget() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let instances = [(0, 0.), (1, -0.1)].map(|(material, z)| pbr::Instance {
+        geometry: &chain,
+        motion_id: 1 + material as u64,
+        material,
+        model: Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(Vec3::splat(16.)),
+    });
+    let materials = [
+        pbr::Material {
+            transmission: 1.,
+            roughness: 0.,
+            ior: 1.5,
+            specular: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 1., 0., 1.],
+            ..matte()
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let target = ctx.create_texture(131, 97)?;
+    let mut sample = |layers| -> Result<(Denoiser, f32)> {
+        let mut cfg = Settings {
+            indirect: Cascades {
+                levels: 1,
+                spacing: 1.,
+                capacity: 128,
+                ..Default::default()
+            },
+            environment: [1.; 3],
+            specular: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                transmission_layers: layers,
+                ..Default::default()
+            }),
+            ..direct_only()
+        };
+        cfg.filters.nrd.common.split_screen = 1.;
+        renderer
+            .render(&scene, &target, View::default(), cfg, &[])?
+            .wait()?;
+        let image = dev.read_f32(renderer.linear().unwrap())?;
+        assert!(image.iter().flatten().all(|x| x.is_finite()));
+        let value = image.iter().map(|p| p[1] - p[0]).sum::<f32>() / image.len() as f32;
+        Ok((renderer.report().unwrap().specular, value))
+    };
+    let (_, single) = sample(1)?;
+    let (filter, through) = sample(2)?;
+    if std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref() == Ok("1") {
+        assert_eq!(filter, Denoiser::Nrd);
+    }
+    if filter == Denoiser::Nrd {
+        assert!(
+            single.abs() < 0.04 && (0.55..1.).contains(&through),
+            "one pane crossing {single}, two {through}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// A small dark dielectric is seen only in a tinted mirror. The sun
+/// illuminates the white wall behind the mirror, not the dielectric.
+/// The specular path is achromatic before the mirror tint. Green excess
+/// therefore measures diffuse light from the wall, not a brighter exposure.
+#[test]
+fn hybrid_sharp_mirror_lights_both_lobes_of_the_reflected_surface() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            color: [0.5, 1., 1., 1.],
+            metallic: 1.,
+            roughness: 0.,
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0.05, 0., 1.],
+            specular: 1.,
+            ior: 1.5,
+            roughness: 0.2,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+        matte(),
+    ];
+    let instances =
+        [(0, 0., 2.), (1, 1., 0.25), (2, -2., 7.)].map(|(material, z, scale)| pbr::Instance {
+            geometry: &chain,
+            motion_id: 1 + material as u64,
+            material,
+            model: Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(Vec3::splat(scale)),
+        });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    // Unit diffuse radiance on the white wall at a 60 degree sun angle.
+    let lights = [Light::new(
+        LightKind::Directional {
+            direction: [0.75_f32.sqrt(), 0., -0.5],
+        },
+        [std::f32::consts::TAU; 3],
+    )];
+    let target = ctx.create_texture(96, 80)?;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let cfg = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                spacing: 0.25,
+                capacity: 1024,
+                ..Default::default()
+            },
+            specular: Denoiser::Nrd,
+            diffuse: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            // Include a dim, finite sky. With just one delta light the renderer
+            // correctly bypasses diffuse denoising, even when requested.
+            environment: [0.02; 3],
+            ..direct_only()
+        };
+        for _ in 0..16 {
+            renderer
+                .render(&scene, &target, View::default(), cfg, &lights)?
+                .wait()?;
+        }
+        let report = renderer.report().unwrap();
+        if std::env::var("TILEINK_REQUIRE_NRD").as_deref() == Ok("1") {
+            assert_eq!(
+                (report.diffuse, report.specular),
+                (Denoiser::Nrd, Denoiser::Nrd)
+            );
+        }
+        if report.diffuse != Denoiser::Nrd || report.specular != Denoiser::Nrd {
+            continue;
+        }
+        let image = dev.read_f32(renderer.linear().unwrap())?;
+        let mut mean = Vec3::ZERO;
+        for row in &image.as_chunks::<96>().0[32..48] {
+            for pixel in &row[40..56] {
+                mean += Vec3::new(pixel[0], pixel[1], pixel[2]);
+            }
+        }
+        mean /= 256.;
+        assert!(
+            (0.02..0.07).contains(&mean.z) && (0.35..0.65).contains(&(mean.x / mean.z)),
+            "{intersection:?} reflected specular and mirror tint {mean:?}"
+        );
+        assert!(
+            (0.02..0.075).contains(&(mean.y - mean.z)),
+            "{intersection:?} missing reflected diffuse {mean:?}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn hybrid_sharp_mirror_sees_a_source_via_a_second_glossy_surface() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    // Looking into a camera-visible mirror, the first hit in its reflection
+    // is another metal panel. Only the next reflection can see the red card.
+    // Neither the original camera nor direct lighting can see that card.
+    let mirror = pbr::Material {
+        metallic: 1.,
+        roughness: 0.,
+        ray_visibility: pbr::RayVisibility::CameraOnly,
+        ..matte()
+    };
+    let materials = [
+        mirror,
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.15,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..colored([1., 0.25, 0.])
+        },
+    ];
+    let instances = [(0, 0.), (1, 1.), (2, -1.)].map(|(material, z)| pbr::Instance {
+        geometry: &chain,
+        motion_id: 1 + material as u64,
+        material,
+        model: Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(Vec3::splat(12.)),
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let target = ctx.create_texture(63, 49)?;
+    for view in [ViewMode::Beauty, ViewMode::Reflections] {
+        let cfg = Settings {
+            view,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            ..direct_only()
+        };
+        renderer
+            .render(&scene, &target, View::default(), cfg, &[])?
+            .wait()?;
+        let pixels = dev.read_f32(renderer.linear().unwrap())?;
+        let mut rgb = Vec3::ZERO;
+        for p in &pixels {
+            rgb += Vec3::new(p[0], p[1], p[2]);
+        }
+        rgb /= pixels.len() as f32;
+        assert!(
+            (rgb - Vec3::new(1., 0.25, 0.)).abs().max_element() < 0.04,
+            "{view:?} double reflection {rgb:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A mirror sees a metallic panel lit by a virtual sphere. With a narrow
+/// field of view every pixel approximates the same normal-incidence integral.
+/// A single uniform light sample preserves the mean but produces rare spikes.
+#[test]
+fn hybrid_glossy_cap_preserves_flux_and_suppresses_outliers() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.,
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.2,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+    ];
+    let instances = [0, 1].map(|material| pbr::Instance {
+        geometry: &chain,
+        material,
+        motion_id: 1 + material as u64,
+        model: Mat4::from_translation(Vec3::Z * material as f32),
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let view = View {
+        vertical_fov: 0.005,
+        ..View::default()
+    };
+    let mut lamp = Light::new(
+        LightKind::Point {
+            position: [0., 0., 0.5],
+        },
+        [std::f32::consts::PI / 16.; 3],
+    );
+    lamp.radius = 0.25;
+    let mut renderer = Renderer::new(&ctx);
+    let target = ctx.create_texture(129, 129)?;
+    for intersection in modes(&dev) {
+        let cfg = Settings {
+            intersection,
+            view: ViewMode::Reflections,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                min_rate: 1.,
+                ..Default::default()
+            }),
+            ..direct_only()
+        };
+        renderer
+            .render(&scene, &target, view, cfg, &[lamp])?
+            .wait()?;
+        let pixels = dev.read_f32(renderer.linear().unwrap())?;
+        let n = pixels.len() as f32;
+        let mean = pixels.iter().map(|p| p[0]).sum::<f32>() / n;
+        let rms = (pixels.iter().map(|p| p[0] * p[0]).sum::<f32>() / n).sqrt();
+        // Unit radiance, 30 degree cap. The GGX mass for half-angles
+        // through 15 degrees is ~0.978 before the small masking loss.
+        assert!(
+            (mean - 0.978).abs() < 0.08,
+            "{intersection:?} mean {mean} rms {rms}"
+        );
+        assert!(rms < 2.4 * mean, "{intersection:?} mean {mean} rms {rms}");
+    }
+    Ok(())
+}
+
+/// A mirror sees a Lambertian target under a uniform environment. The
+/// reflected irradiance is known. Bypass the SDK's own blur to check that
+/// the input signal gets less noisy without carrying energy across frames.
+#[test]
+fn hybrid_mirror_reuse_reduces_noise_and_forgets_previous_illumination() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            roughness: 0.,
+            metallic: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+    ];
+    let instances = [0, 1].map(|i| pbr::Instance {
+        geometry: &chain,
+        material: i,
+        motion_id: 1 + i as u64,
+        model: Mat4::from_translation(Vec3::Z * i as f32) * Mat4::from_scale(Vec3::splat(8.)),
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer::new(&ctx);
+    // Exercise a partial tile in both dimensions as well as the center.
+    let target = ctx.create_texture(111, 75)?;
+    let mut sample = |levels, channel: usize| -> Result<(Denoiser, f32, f32)> {
+        let mut cfg = Settings {
+            indirect: Cascades {
+                levels,
+                spacing: 0.125,
+                capacity: 128,
+                ..Default::default()
+            },
+            specular: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            ..direct_only()
+        };
+        cfg.environment[channel] = 1.;
+        cfg.filters.nrd.common.split_screen = 1.;
+        renderer
+            .render(&scene, &target, View::default(), cfg, &[])?
+            .wait()?;
+        let image = dev.read_f32(renderer.linear().unwrap())?;
+        let mut sum = 0.;
+        let mut sq = 0.;
+        for p in &image {
+            assert!(
+                p[..3].iter().all(|v| v.is_finite()) && p[2 - channel].abs() < 0.003,
+                "stale mirror irradiance {p:?}"
+            );
+            sum += p[channel];
+            sq += p[channel] * p[channel];
+        }
+        let mean = sum / image.len() as f32;
+        Ok((
+            renderer.report().unwrap().specular,
+            mean,
+            sq / image.len() as f32 - mean * mean,
+        ))
+    };
+    let (filter, raw, noisy) = sample(0, 0)?;
+    if std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref() == Ok("1") {
+        assert_eq!(filter, Denoiser::Nrd);
+    }
+    for channel in [0, 2] {
+        let (_, mean, variance) = sample(1, channel)?;
+        assert!(
+            (raw - 1.).abs() < 0.12 && (mean - 1.).abs() < 0.12,
+            "mirror mean {raw} -> {mean}"
+        );
+        if filter == Denoiser::Nrd {
+            assert!(
+                variance < noisy * 0.5,
+                "mirror variance {noisy} -> {variance}"
             );
         }
     }
@@ -1348,7 +2164,7 @@ fn hybrid_secondary_glass_stays_in_the_reflected_layer() -> Result<()> {
         for (w, h) in [(33, 25), (32, 24)] {
             let target = ctx.create_texture(w, h)?;
             for (view, layers, expected) in [
-                (ViewMode::Reflections, 1, 0.96),
+                (ViewMode::Reflections, 1, 12. / 13.),
                 (ViewMode::Transmission, 1, 0.),
                 (ViewMode::Reflections, 0, 0.),
             ] {
@@ -1419,7 +2235,7 @@ fn hybrid_secondary_glass_stays_in_the_reflected_layer() -> Result<()> {
             }
         }
         assert!(
-            (average - 0.96).abs() < 0.05,
+            (average - 12. / 13.).abs() < 0.05,
             "dark pane at {min_rate}: {average}"
         );
     }
@@ -1817,6 +2633,276 @@ fn hybrid_live_rgba_omm_preserves_unknown_texels_and_invalidates_on_reload() -> 
         }
     }
     ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn hybrid_spatial_filter_does_not_borrow_from_a_sharp_optical_record() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    // One instance, one material, but two different signal domains.
+    // The left texel is mirror-like and red. The right is rough and green.
+    let colors = [255, 0, 0, 255, 0, 255, 0, 255];
+    let surface = [0, 15, 255, 255, 0, 26, 255, 255];
+    let (atlas, ready) = pbr::Atlas::upload(
+        &ctx,
+        [([2, 1], colors.as_slice()), ([2, 1], surface.as_slice())],
+    )?;
+    ready.wait()?;
+    let map = |image| pbr::Map {
+        image,
+        uv: 0,
+        address: [tileink::scene3d::AddressMode::Repeat; 2],
+        nearest: true,
+        minification: pbr::Minification::Linear,
+        offset: [0.; 2],
+        scale: [1.; 2],
+        rotation: 0.,
+    };
+    let mut metal = pbr::Material {
+        metallic: 1.,
+        roughness: 1.,
+        ..matte()
+    };
+    metal.maps[pbr::Slot::Base as usize] = Some(map(0));
+    metal.maps[pbr::Slot::Surface as usize] = Some(map(1));
+    let vv = vertices().map(|mut v| {
+        v.uv = [v.position[0] * 0.125 + 0.5, 0.5];
+        v
+    });
+    let mesh = Mesh::with_software_queries(&ctx, &vv, QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[metal],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            material: 0,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let settings = Settings {
+        environment: [1.; 3],
+        specular: Denoiser::Spatial,
+        reflections: Some(Reflections {
+            min_rate: 1.,
+            ..Default::default()
+        }),
+        ..direct_only()
+    };
+    // Exercise tiled fetches and the fallback in the final partial group.
+    for height in [32, 10] {
+        let target = ctx.create_texture(32, height)?;
+        renderer
+            .render(&scene, &target, View::default(), settings, &[])?
+            .wait()?;
+        let pixels = device.read_f32(renderer.linear().unwrap())?;
+        let middle = 8 * 32 + 16;
+        let a = pixels[middle - 1];
+        let b = pixels[middle];
+        assert!(
+            a[0] > 0.9 && a[1] < 0.01 && b[0] < 0.01 && b[1] > 0.9,
+            "{a:?} {b:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn hybrid_tsr_reduces_stochastic_light_noise_but_tracks_changes_to_the_key() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[matte()],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            material: 0,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(80, 64)?;
+    let mut renderer = Renderer::new(&ctx);
+    let mut cfg = Settings {
+        direct: Direct {
+            key: KeyLight::None,
+            candidates: 1,
+            neighbors: 0,
+            history: 0,
+            ..Direct::default()
+        },
+        anti_aliasing: AntiAliasing::Tsr,
+        tsr_scale: 1.,
+        ..direct_only()
+    };
+    let lamp = |rgb: [f32; 3]| {
+        Light::new(
+            LightKind::Directional {
+                direction: [0., 0., -1.],
+            },
+            rgb.map(|v| v * std::f32::consts::PI),
+        )
+    };
+    // Their sum is white. A single importance draw from two different
+    // spectra produces chromatic noise even on this flat white receiver.
+    let lights = [lamp([0.65, 0.5, 0.35]), lamp([0.35, 0.5, 0.65])];
+    let mut previous = Vec::<f32>::new();
+    let mut startup_error = 0.;
+    let mut step = 0.;
+    let mut error = 0.;
+    for frame in 0..64 {
+        renderer
+            .render(&scene, &target, View::default(), cfg, &lights)?
+            .wait()?;
+        let pixels = device.read_f32(renderer.linear().unwrap())?;
+        let current: Vec<f32> = pixels.as_chunks::<80>().0[16..48]
+            .iter()
+            .flat_map(|row| &row[16..64])
+            .map(|p| p[0] - p[2])
+            .collect();
+        if frame == 7 {
+            // A stable but noisy first sample should not dominate startup
+            // merely because the camera has never moved.
+            startup_error = current.iter().map(|v| v.abs()).sum::<f32>() / current.len() as f32;
+        }
+        if frame >= 32 {
+            for (&a, &b) in current.iter().zip(&previous) {
+                step += (a - b).abs();
+                error += a.abs();
+            }
+        }
+        previous = current;
+    }
+    let count = (32 * previous.len()) as f32;
+    let (step, error) = (step / count, error / count);
+    eprintln!("TSR chroma frame difference {step}, error {error}, startup {startup_error}");
+    cfg.direct.key = KeyLight::Directional(0);
+    // Changing the separate key keeps the same receiver and valid history.
+    // A change at constant luma must not leave the old color on that plane.
+    for (i, rgb) in [[1.; 3], [0.875, 1., 1.125], [0.8, 0.8, 0.8], [0.; 3]]
+        .into_iter()
+        .enumerate()
+    {
+        renderer
+            .render(&scene, &target, View::default(), cfg, &[lamp(rgb)])?
+            .wait()?;
+        if i > 0 {
+            assert!(renderer.report().unwrap().history_valid);
+        }
+        let pixels = device.read_f32(renderer.linear().unwrap())?;
+        for pixel in pixels.as_chunks::<80>().0[16..48]
+            .iter()
+            .flat_map(|row| &row[16..64])
+        {
+            for c in 0..3 {
+                assert!(
+                    (pixel[c] - rgb[c]).abs() < 0.005,
+                    "stale key {pixel:?} vs {rgb:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        startup_error < 0.3,
+        "persistent startup noise {startup_error}"
+    );
+    assert!(
+        step < 0.03 && error < 0.14,
+        "TSR chroma frame difference {step}, error {error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn hybrid_tsr_retains_partial_coverage_across_jitter() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    // A dark slanted wire periodically misses individual sample centers.
+    // The lit backing is static, and the wire cannot cast a second shadow.
+    let instances = [
+        pbr::Instance {
+            geometry: &chain,
+            material: 0,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+        },
+        pbr::Instance {
+            geometry: &chain,
+            material: 1,
+            motion_id: 2,
+            model: Mat4::from_translation(Vec3::Z * 0.4)
+                * Mat4::from_rotation_z(0.23)
+                * Mat4::from_scale(Vec3::new(0.003, 0.6, 1.)),
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[
+            matte(),
+            pbr::Material {
+                color: [0.02, 0.02, 0.02, 1.],
+                ray_visibility: pbr::RayVisibility::CameraOnly,
+                ..matte()
+            },
+        ],
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(128, 96)?;
+    let config = Settings {
+        anti_aliasing: AntiAliasing::Tsr,
+        tsr_scale: 1.,
+        ..direct_only()
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let mut previous = Vec::<f32>::new();
+    let mut delta = 0.;
+    let mut coverage = 0.;
+    for frame in 0..24 {
+        renderer
+            .render(&scene, &target, View::default(), config, &[sun()])?
+            .wait()?;
+        let pixels = device.read_f32(renderer.linear().unwrap())?;
+        let current: Vec<_> = pixels.as_chunks::<128>().0[16..80]
+            .iter()
+            .flat_map(|row| &row[48..80])
+            .map(|rgb| (1. - rgb[1]).clamp(0., 1.))
+            .collect();
+        if frame >= 8 {
+            delta += current
+                .iter()
+                .zip(&previous)
+                .map(|(a, b)| (a - b).abs())
+                .sum::<f32>();
+            coverage += current.iter().sum::<f32>();
+        }
+        previous = current;
+    }
+    let width = coverage / (64. * 16.);
+    let change = delta / coverage;
+    assert!(
+        (0.25..1.25).contains(&width) && change < 0.5,
+        "wire width {width}, relative frame difference {change}"
+    );
     Ok(())
 }
 

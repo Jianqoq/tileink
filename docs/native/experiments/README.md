@@ -1,5 +1,7 @@
 # 3D 渲染实验索引
 
+每次先在网上核对原论文、作者说明或官方实现，再结合既有实验决定方案。记录每一项查阅来源及贡献，包含未采用的思路。方法的出处和本机测量分开写，作者、原文与采用范围登记在[研究来源与致谢](../research-credits.md)。
+
 先查相同算法的结论，再确定要验证的变化。这个索引包含已合入的方案、负结果、对照、诊断和未完成的实验。原始日志中缺失的字段留空。即使临时目录清空，仓库中仍有方案、测量数据和复测理由。
 
 ## 怎么查
@@ -16,6 +18,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 |---|---|
 | 混合光追与路径追踪同机位性能，ReSTIR DI、间接光、反射滤波 | [Lumenfold 庭院双后端](hybrid-garden-performance.md) |
 | Bistro、玻璃长路径、线程负载、RayGen、SER 和候选光源重放 | [混合光追的工作分配与开销](bistro-hybrid-lanes.md) |
+| Bistro、薄玻璃、镜面去噪、次级命中和间接光 | [混合光追的反射和透射](bistro-hybrid-transport.md) |
 | Minecraft Java 同设备 Vulkan、点采样裁切、命中队列和 SER | [区段增量、首帧和游戏内计时](minecraft-vulkan.md)。区分客户端帧间隔、3D 提交、异构版本对照。 |
 | Lumenfold、LabPBR、体积光、昼夜、天气与水面 | [点采样扩展的正确性与成本](lumenfold-optics.md)。分开记录同帧 GPU 回放和真实客户端。 |
 | Lumenfold、测光、光束强度和 RR 缩放 | [画面设置与直方图开销](lumenfold-settings.md)。区分显示阶段计时、同帧回放和客户端帧间隔。 |

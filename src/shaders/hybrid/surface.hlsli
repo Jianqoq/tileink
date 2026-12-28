@@ -1,11 +1,18 @@
-HySurface hy_decode(TiHit hit,float3 v,bool primary,float diameter) {
+HySurface hy_decode(inout TiHit hit,float3 v,bool primary,float diameter) {
     HySurface m=(HySurface)0;
     if (hit.t<0) return m;
     float4 s[16],uv;
     float3 derivatives[2];
     TiFootprint footprint=(TiFootprint)0;
     if(primary) footprint=ti_camera_frame(hit.position,v,hit.normal);
+#if TI_RESOLVE_AT_MATERIAL
+    // Recover position and the geometric normal from the same posed
+    // vertices used for shading. Later bounces consume the updated hit.
+    float3 departure;
+    if(!ti_path_material(hit,v,diameter,footprint,derivatives,s,uv,departure,!primary)) return m;
+#else
     if(!ti_path_material(hit,v,diameter,footprint,derivatives,s,uv)) return m;
+#endif
     m.g=hit.normal;
     m.n=hy_unit(s[12].xyz,m.g);
     if(dot(m.n,m.g)<0)m.n=-m.n;

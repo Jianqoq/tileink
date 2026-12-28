@@ -21,7 +21,7 @@ pub(super) enum Pass {
     GBuffer(bool),
     Direct(bool),
     Ambient(bool, bool),
-    Probe,
+    Probe(bool),
     Merge,
     DiffuseSignal,
     Base { diffuse: bool, indirect: bool },
@@ -87,13 +87,13 @@ impl LightingTypes {
         } else {
             Self::default()
         };
-        let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe | Pass::Optics(..));
+        let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe(_) | Pass::Optics(..));
         // Direct replays the selected light. Only fresh draws need the pool.
         if !surfaces && types.proposals == Proposals::Pool {
             types.proposals = Proposals::Direct;
         }
         types.ray_generation =
-            self.ray_generation && matches!(pass, Pass::Probe | Pass::Optics(..));
+            self.ray_generation && matches!(pass, Pass::Probe(_) | Pass::Optics(..));
         if !matches!(pass, Pass::Samples | Pass::Reconstructed) {
             types.storage = self.storage;
         }
@@ -241,7 +241,17 @@ impl Pass {
                 "feedback_out",
                 "hy_signal_out",
             ],
-            Self::Probe => &[
+            Self::Probe(true) => &[
+                "receivers",
+                "gbuf",
+                "frame_grid",
+                "next_queue",
+                "feedback_out",
+                "hy_motion_out",
+                "hy_normal_out",
+                "hy_depth_out",
+            ],
+            Self::Probe(false) => &[
                 "receivers",
                 "gbuf",
                 "frame_grid",
@@ -255,6 +265,7 @@ impl Pass {
                 "receivers",
                 "frame_grid",
                 "bounce_ray",
+                "optical",
                 "hy_signal_out",
             ],
             Self::Merge => &["receivers", "gbuf", "frame_grid", "cache_read"],
@@ -269,7 +280,15 @@ impl Pass {
             Self::Base {
                 indirect: false, ..
             } => &["gbuf", "sunlight", "ambient", "receivers"],
-            Self::Optics(..) => &[
+            Self::Optics(true, _) => &[
+                "receivers",
+                "gbuf",
+                "base_hdr",
+                "next_queue",
+                "feedback_out",
+                "bounce_ray",
+            ],
+            Self::Optics(false, _) => &[
                 "receivers",
                 "gbuf",
                 "base_hdr",
@@ -277,7 +296,17 @@ impl Pass {
                 "feedback_out",
             ],
             Self::Resolve(false) => &["gbuf", "optical"],
-            Self::Resolve(true) => &["gbuf", "optical", "hy_signal_out"],
+            Self::Resolve(true) => &[
+                "gbuf",
+                "optical",
+                "records",
+                "next_queue",
+                "hy_signal_out",
+                "receivers",
+                "hy_motion_out",
+                "hy_normal_out",
+                "hy_depth_out",
+            ],
             Self::Compose(_) => &[
                 "receivers",
                 "gbuf",
@@ -308,7 +337,7 @@ impl Pass {
     pub const fn lighting(self) -> bool {
         matches!(
             self,
-            Self::GBuffer(_) | Self::Direct(_) | Self::Probe | Self::Optics(..)
+            Self::GBuffer(_) | Self::Direct(_) | Self::Probe(_) | Self::Optics(..)
         )
     }
     pub const fn geometry(self) -> bool {
@@ -331,7 +360,7 @@ impl Pass {
             Self::GBuffer(_) => ("HY_GBUFFER", "hy_init"),
             Self::Direct(_) => ("HY_DIRECT", "hy_direct"),
             Self::Ambient(_, _) => ("HY_AMBIENT", "hy_ambient"),
-            Self::Probe => ("HY_PROBE", "hy_probe"),
+            Self::Probe(_) => ("HY_PROBE", "hy_probe"),
             Self::DiffuseSignal => ("HY_COMBINED", "hy_diffuse_signal"),
             Self::Merge => ("HY_MERGE", "hy_merge_intervals"),
             Self::Base { .. } => ("HY_BASE", "hy_base"),
@@ -399,6 +428,11 @@ fn build(
         header.push_str("#define HY_FILTERED 1\n");
     }
     if pass.geometry() {
+        // Probe rays need only distance before decoding the hit material.
+        // Optical rays can project the hit into the screen before shading.
+        if matches!(pass, Pass::Probe(_)) && !layout.software {
+            header.push_str("#define TI_RESOLVE_AT_MATERIAL 1\n");
+        }
         header.push_str(QUERY);
     } else {
         header.push_str("\n// TI_SCENE_FUNCTIONS\n");
@@ -424,7 +458,22 @@ fn build(
     if pass.geometry() {
         header.push_str(material::PATH_SURFACE);
     }
+    // The direct reservoir and optical stages use the same dielectric
+    // interface law. Only the latter need the extra transport routines.
+    header.push_str(concat!(
+        "\n#define TI_OPTICAL_INTERFACE_ONLY 1\n",
+        include_str!("../../../../../shaders/sampling/scene/bsdf.hlsli"),
+    ));
     header.push_str(shader!("common"));
+    if matches!(
+        pass,
+        Pass::Base {
+            indirect: true,
+            diffuse: true,
+        } | Pass::Compose(true)
+    ) {
+        header.push_str(shader!("support"));
+    }
     if pass == Pass::Samples {
         header.push_str(light_distribution::ADDRESS);
         header.push_str(concat!(
@@ -433,14 +482,20 @@ fn build(
         ));
         header.push_str(shader!("samples"));
     }
-    if matches!(
-        pass,
-        Pass::Direct(true) | Pass::Ambient(_, true) | Pass::Resolve(true)
-    ) {
+    if matches!(pass, Pass::Direct(true) | Pass::Ambient(_, true)) {
         header.push_str("#define HY_PACK_SIGNAL 1\n");
         header.push_str(shader!("denoise"));
     }
-    if pass == Pass::GBuffer(true) {
+    if pass == Pass::Resolve(true) {
+        header.push_str("#define HY_PACK_SIGNAL 1\n");
+    }
+    if pass == Pass::Probe(true) {
+        header.push_str("#define HY_SHEET_GUIDES 1\n");
+    }
+    if matches!(
+        pass,
+        Pass::GBuffer(true) | Pass::Probe(true) | Pass::Resolve(true)
+    ) {
         header.push_str("#define HY_NRD_GUIDES 1\n");
         header.push_str(shader!("denoise"));
     }
@@ -463,7 +518,7 @@ fn build(
     if matches!(
         pass,
         Pass::Ambient(..)
-            | Pass::Probe
+            | Pass::Probe(_)
             | Pass::Merge
             | Pass::Base { indirect: true, .. }
             | Pass::DiffuseSignal
@@ -473,7 +528,16 @@ fn build(
     }
     if matches!(
         pass,
-        Pass::Probe | Pass::Merge | Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
+        Pass::Ambient(..) | Pass::Probe(_) | Pass::Optics(..) | Pass::Resolve(true)
+    ) {
+        header.push_str(shader!("irradiance"));
+    }
+    if matches!(pass, Pass::Probe(_) | Pass::Optics(..)) {
+        header.push_str(shader!("proposal"));
+    }
+    if matches!(
+        pass,
+        Pass::Probe(_) | Pass::Merge | Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
     ) {
         header.push_str(shader!("cascades"));
     }
@@ -485,9 +549,7 @@ fn build(
     }
     if matches!(pass, Pass::Optics(..)) {
         header.push_str(concat!(
-            "\n#define TI_OPTICAL_INTERFACE_ONLY 1\n",
             include_str!("../../../../../shaders/sampling/scene/media.hlsli"),
-            include_str!("../../../../../shaders/sampling/scene/bsdf.hlsli"),
             include_str!("../../../../../shaders/sampling/scene/medium_transport.hlsli"),
         ));
         header.push_str(shader!("optics"));
@@ -552,7 +614,7 @@ mod tests {
         };
         for pass in [
             Pass::GBuffer(true),
-            Pass::Probe,
+            Pass::Probe(false),
             Pass::Optics(false, OpticalPass::Continue),
         ] {
             let types = pooled.for_pass(pass);
@@ -628,7 +690,8 @@ mod tests {
                 // Only the independent queue consumers can run in RayGen.
                 assert!(!types.for_pass(Pass::GBuffer(true)).ray_generation);
                 for stage in [
-                    Pass::Probe,
+                    Pass::Probe(false),
+                    Pass::Probe(true),
                     Pass::Optics(true, OpticalPass::Reflect),
                     Pass::Optics(true, OpticalPass::Continue),
                 ] {
@@ -653,7 +716,8 @@ mod tests {
                 Pass::Ambient(true, false),
                 Pass::Ambient(false, true),
                 Pass::Ambient(true, true),
-                Pass::Probe,
+                Pass::Probe(false),
+                Pass::Probe(true),
                 Pass::Merge,
                 Pass::DiffuseSignal,
                 Pass::Base {

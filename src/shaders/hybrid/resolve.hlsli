@@ -93,7 +93,7 @@ void hy_load_base(uint2 p){
         hy_normal_depth[j]=TI_LOAD(gbuf,q);
         hy_receiver[j]=float4(TI_LOAD(receivers,hy_plane(q,3u)).xyz,float(valid));
         float3 rgb=0;
-#if !HY_FILTERED && !HY_COMBINED
+#if !HY_FILTERED
         if(HY_FILTER_DIFFUSE)rgb=TI_LOAD(sunlight,hy_plane(q,2u)).rgb;
 #endif
         hy_radiance[j]=float4(rgb,occlusion.x);
@@ -126,22 +126,58 @@ float4 hy_base_tile(uint2 p,HySurface m,float4 kernel) {
 #if HY_COMBINED
 void hy_diffuse_signal(uint2 p) {
     bool gather=hy_combined_light();
-    bool tiled=gather && all((p&~7u)+7u<HY_SIZE) && HY_AO_HALF<=2 && asfloat(TI_RAW(5u).x)>0;
+    bool tiled=gather && all((p&~7u)+7u<HY_SIZE) && HY_AO_HALF<=2 && HY_DIRECT_KERNEL.x<=2;
     if(tiled)hy_load_base(p);
     float4 light=TI_LOAD(sunlight,hy_plane(p,2u));
     HySurface m=hy_load(gbuf,p);
-    if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
+    if(hy_rear_candidate(m) && TI_LOAD(bounce_ray,p).w<0) {
+        light=TI_LOAD(optical,p);
+    }else if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
         float4 local=TI_LOAD(ambient,p);
         float ao=1;
-        if(tiled) {
-            if(local.w>0)ao=hy_base_tile(p,m,HY_AO_KERNEL).w;
-        } else ao=hy_resolve_ao(p,m,local);
+        // Prefilter the noisy demodulated direct term before adding GI.
+        // Reuse tap tests and reads when the two spatial kernels coincide.
+        if(local.w>0) {
+            float4 filtered;
+            if(tiled)filtered=hy_base_tile(p,m,HY_DIRECT_KERNEL);
+            else filtered=hy_shared_filter(p,m,local);
+            light.xyz=filtered.xyz;
+            if(asfloat(TI_RAW(5u).x)>0) {
+                if(all(HY_DIRECT_KERNEL==HY_AO_KERNEL))ao=filtered.w;
+                else if(tiled)ao=hy_base_tile(p,m,HY_AO_KERNEL).w;
+                else ao=hy_resolve_ao(p,m,local);
+            }
+        }
         float4 gi=hy_gather(p,m);
-        light.xyz+=gi.rgb*lerp(1,ao,gi.w);
+        light.xyz+=gi.rgb*lerp(1,saturate(ao),gi.w);
     }
     hy_signal_out[p]=float4(min(light.xyz,65504),clamp(light.w,1.e-5f,65504));
 }
 #else
+#if HY_GATHER && HY_FILTERED
+// RELAX checks the immediate neighbors (D8 in the research credits). A
+// shared probe can light up that whole neighborhood. Check support two
+// 2x2 probe footprints away, before restoring albedo or adding highlights.
+float3 hy_diffuse_support(uint2 p,float3 lit) {
+    const int stepPixels=4;
+    int2 dx=int2(stepPixels,0),dy=dx.yx;
+    int2 lo=int2(p)-stepPixels,hi=int2(p)+stepPixels;
+    if(any(lo<0) || any(hi>=int2(HY_SIZE)))return lit;
+    float peak=0;
+    [unroll]for(uint i=0;i<4u;i++) {
+        int2 offset=i<2u?dx:dy;
+        uint2 tap=uint2(int2(p)+((i&1u)!=0u?offset:-offset));
+        float3 neighbor=TI_LOAD(hy_filtered,tap).rgb;
+        if(!all(isfinite(neighbor)))return lit;
+        peak=max(peak,ti_luma(neighbor));
+    }
+    float center=ti_luma(lit);
+    // Only limit a strict peak. Never import a neighbor's color or
+    // replace a lone valid receiver with a black/empty neighborhood.
+    if(center>peak && peak>0)lit*=peak/center;
+    return lit;
+}
+#endif
 void hy_base(uint2 p) {
     bool tiled=all((p&~7u)+7u<HY_SIZE)&& HY_AO_HALF<=2 && (TI_RAW(0u).w!=0u||TI_RAW(0u).z==12u);
 #if !HY_FILTERED
@@ -162,7 +198,16 @@ void hy_base(uint2 p) {
     if(combined && m.depth<HY_NRD_RANGE){
         float3 lit=TI_LOAD(hy_filtered,p).xyz;
         if(all(isfinite(lit))){
-            TI_STORE(p,float4(hy_clean(m.emission+direct+key+hy_diffuse(m)*max(0,lit)),1));
+            float3 weight=hy_diffuse(m);
+            if(hy_rear_candidate(m)) {
+                float tag=TI_LOAD(bounce_ray,p).w;
+                if(tag<0)weight=hy_unpack_rgb(-tag);
+            }
+            if(HY_DIFFUSE_SUPPORT>=0 && TI_RAW(0u).w!=0u && any(weight>0) && !hy_rear_candidate(m)) {
+                lit=hy_diffuse_support(p,lit);
+                lit=hy_joint_support(p,m,max(0,lit),HY_DIFFUSE_SUPPORT);
+            }
+            TI_STORE(p,float4(hy_clean(m.emission+direct+key+weight*max(0,lit)),1));
             return;
         }
     }
@@ -193,7 +238,7 @@ void hy_base(uint2 p) {
     float3 indirect=0;
 #if HY_GATHER
     float4 gi=hy_gather(p,m);
-    indirect=hy_diffuse(m)*gi.rgb*lerp(1,ao,gi.w);
+    indirect=hy_diffuse(m)*gi.rgb*lerp(1,saturate(ao),gi.w);
 #endif
     color=TI_RAW(0u).z==11u?indirect:color+indirect;
     TI_STORE(p,float4(hy_clean(color),ao));
@@ -216,7 +261,7 @@ void hy_cache(uint2 p) {
         uint2 q=uint2(clamp(xy,0,int2(HY_SIZE)-1));
         float4 s=TI_LOAD(optical,q);
         HySurface n=hy_load(gbuf,q);
-        if(!valid||n.depth<=0||!hy_trace_specular(n))s.w=-1;
+        if(!valid||n.depth<=0||!hy_spatial_donor(n))s.w=-1;
         hy_reflection[id]=s;
         hy_guide[id]=float4(n.n,n.depth);
         hy_traits[id]=float4(n.row,n.slot,n.metal,n.rough);
@@ -229,15 +274,58 @@ void hy_resolved(uint2 p,HySurface m,float4 ray) {
 #endif
     TI_STORE(p,ray);
 }
+#if HY_PACK_SIGNAL
+float2 hy_guide_uv(uint packed) {
+    return float2(packed&511u,(packed>>9u)&511u)/511.f;
+}
+float3 hy_guide_normal(uint packed) {
+    float2 uv=hy_guide_uv(packed)-0.5f;
+    float2 xy=float2(uv.x-uv.y,uv.x+uv.y);
+    float z=max(0,1-abs(xy.x)-abs(xy.y));
+    return normalize(float3(xy,(packed&0x40000u)!=0u?-z:z));
+}
+float hy_slope_delta(uint2 p,HySurface pane,float3 n) {
+    HySurface adjacent=hy_load(gbuf,p);
+    if(!hy_reuse_receiver(adjacent) || pane.slot!=adjacent.slot || pane.row!=adjacent.row)return 0;
+    float tag=TI_LOAD(records,p).z;
+    if(tag>HY_RESPONSE_TAG)return 0;
+    float3 d=hy_guide_normal(uint(HY_RESPONSE_TAG-tag))-n;
+    return dot(d,d);
+}
+#endif
 void hy_resolve(uint2 p) {
     bool useTile=all((p&~7u)+7u<HY_SIZE) && HY_SPEC_KERNEL.x<=2;
     if(useTile)hy_cache(p);
     HySurface m=hy_load(gbuf,p);
     float4 r=TI_LOAD(optical,p);
-    // Always fill holes outside NRD's range. Within it, either provide
-    // dense input or leave a sentinel for REBLUR's own hit reconstruction.
-    bool nrd=TI_RAW(23u).y==2u && (r.w>=0 || (HY_REPAIR_HITS && m.depth<HY_NRD_RANGE));
-    if(nrd || !hy_trace_specular(m) || m.rough<0.08f || TI_RAW(23u).y==0u || m.transmit>0){
+#if HY_PACK_SIGNAL
+    if(hy_rear_candidate(m))hy_denoise_guides(p,m);
+    if(hy_reuse_receiver(m)) {
+        float4 links=TI_LOAD(records,p);
+        r.rgb+=hy_read_irradiance(links.xy)+hy_read_irradiance(links.zw);
+        if(links.z<=HY_RESPONSE_TAG) {
+            uint normal=uint(HY_RESPONSE_TAG-links.z);
+            float2 uv=hy_guide_uv(normal);
+            float3 n=hy_guide_normal(normal);
+            r.rgb/=hy_unpack_rgb(links.w);
+            float variance=hy_slope_delta(min(p+uint2(1,0),HY_SIZE-1u),m,n)
+                          +hy_slope_delta(min(p+uint2(0,1),HY_SIZE-1u),m,n);
+            // Flat receivers need no wider kernel than the glass reflection.
+            // Account for the hidden lobe when the change of its normal over
+            // one pixel exceeds the pane's GGX slope width.
+            float alpha=max(m.rough*m.rough,1.e-6f);
+            float width=float(normal>>19u)/15.f;
+            m.rough=lerp(m.rough,max(m.rough,width),variance/(variance+alpha*alpha));
+            float rough=max(m.rough,1.5f/512);
+            float z=0.5f+0.5f*((normal&0x40000u)!=0u?-rough:rough);
+            hy_normal_out[p]=float4(uv,z,HY_CLASS_GUIDE?2.f/3.f:0);
+        }
+    }
+#endif
+    // In spatial reconstruction use the same footprint for traced and
+    // missing samples. Preserve raw hits and holes for SDK reconstruction.
+    bool nrd=TI_RAW(23u).y==2u && HY_REPAIR_HITS && (r.w>=0 || m.depth<HY_NRD_RANGE);
+    if(nrd || !hy_spatial_donor(m) || TI_RAW(23u).y==0u){
         hy_resolved(p,m,r);
         return;
     }
@@ -277,7 +365,7 @@ void hy_resolve(uint2 p) {
             float4 ray=TI_LOAD(optical,q);
             if(ray.w<0)continue;
             HySurface n=hy_load(gbuf,q);
-            if(n.depth<=0 || n.row!=m.row || n.slot!=m.slot || !hy_trace_specular(n))continue;
+            if(n.depth<=0 || n.row!=m.row || n.slot!=m.slot || !hy_spatial_donor(n))continue;
             float nd=dot(n.n,m.n);
             if(nd<kernel.y || abs(n.rough-m.rough)>kernel.z || abs(n.metal-m.metal)>kernel.w)continue;
             float w=exp2(-dot(float2(x,y),float2(x,y))/(radius*radius)

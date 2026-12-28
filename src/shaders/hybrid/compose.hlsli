@@ -1,10 +1,9 @@
 float3 hy_reflection(uint2 p,HySurface m){
 #if HY_FILTERED
     [branch]if(hy_trace_specular(m) && m.depth<HY_NRD_RANGE) {
-        float3 ycg=TI_LOAD(hy_filtered,p).xyz;
-        float rb=ycg.x-ycg.z;
-        float3 rgb=float3(rb+ycg.y,ycg.x+ycg.z,rb-ycg.y);
-        if(all(isfinite(rgb)))return max(0,rgb)*max(0.025f,m.f0);
+        float3 rgb=hy_support_signal(p);
+        if(all(isfinite(rgb)))
+            return hy_joint_support(p,m,max(0,rgb),HY_SPECULAR_SUPPORT)*max(0.025f,m.f0);
     }
 #endif
     return TI_LOAD(resolved,p).rgb;
@@ -17,8 +16,16 @@ void hy_compose(uint2 p) {
         reflection=hy_reflection(p,m);
         // The sparse optical pass writes the transmission plane only for
         // transmitting pixels. ReflectionSource uses the raw labels instead.
-        [branch]if(m.live>0 && m.transmit>0 && TI_RAW(20u).w>0)
+        [branch]if(m.live>0 && m.transmit>0 && TI_RAW(20u).w>0 &&
+                    !(hy_trace_specular(m) && TI_RAW(23u).y==2u && TI_RAW(23u).z!=0u && m.depth<HY_NRD_RANGE))
             layer=TI_LOAD(optical,p).rgb;
+        // Restore material boundaries after REBLUR. The sharp transmitted
+        // emission has already crossed the pane and must be added only once.
+        if(hy_reuse_receiver(m) && m.transmit>0 && TI_RAW(20u).w>0) {
+            float2 link=TI_LOAD(optical,p).zw;
+            if(link.x<=HY_RESPONSE_TAG)reflection*=hy_unpack_rgb(link.y);
+            else if(link.x<0)layer+=hy_unpack_rgb(link.y)*exp2(-link.x-64.f);
+        }
     }
     float3 color=base.rgb+reflection+layer;
 #if TI_POINT_PROGRAM

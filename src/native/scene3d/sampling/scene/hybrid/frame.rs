@@ -82,7 +82,7 @@ pub(super) struct Lighting {
     direct: NativeTexture,
     ambient: NativeTexture,
     probes: Option<super::probes::Probes>,
-    queue: super::probes::Work,
+    queue: Option<super::probes::Work>,
     base: NativeTexture,
     optics: Option<[NativeTexture; 2]>,
     rays: NativeTexture,
@@ -183,9 +183,17 @@ impl Frame<'_> {
 }
 
 impl Input<'_> {
-    fn uniforms(&self, hits: &GpuVisibility, active: [Denoiser; 3]) -> Result<Vec<u8>> {
+    fn uniforms(
+        &self,
+        hits: &GpuVisibility,
+        active: [Denoiser; 3],
+        reuse_slots: u32,
+        split_optics: bool,
+        sheet_guides: bool,
+    ) -> Result<Vec<u8>> {
         let mut raw = vec![[0u32; 4]; super::filters::TABLE_START];
         raw[super::filters::FILTER_START..].copy_from_slice(&self.settings.filters.rows());
+        raw[super::filters::TABLE_START - 1][3] = u32::from(sheet_guides);
         let s = self.settings;
         let d = s.direct;
         let r = s.reflections.unwrap_or_default();
@@ -250,7 +258,8 @@ impl Input<'_> {
             s.indirect.spacing.to_bits(),
             s.indirect.directions,
             s.indirect.capacity,
-            u32::from(s.reflections.is_some()),
+            // 0 off, 1 unified, 2 front and back of the optical queue.
+            u32::from(s.reflections.is_some()) + u32::from(split_optics),
         ];
         let old = self.previous.map_or(self.jitter, |p| p.jitter);
         raw[22] = [
@@ -273,9 +282,12 @@ impl Input<'_> {
         // Screen-space colors are valid only if camera and continuation
         // rays see the same set of instances.
         raw[24][1..3].copy_from_slice(&self.output_size);
+        raw[24][3] = reuse_slots;
         raw[24][0] = u32::from(self.scene.opacity().transport_masks.iter().all(|m| {
             (m & super::super::CAMERA_MASK != 0) == (m & super::super::SECONDARY_MASK != 0)
         }));
+        // Row 33 keeps the point table count / flag in x / w.
+        raw[33][1..3].copy_from_slice(&s.filters.support_radii().map(f32::to_bits));
         if let Some(program) = &hits.palette()?.program {
             for (row, data) in raw[25..33].iter_mut().zip(program.parameters()) {
                 *row = data.map(f32::to_bits);
@@ -313,7 +325,7 @@ impl Lighting {
             direct: texture(device, [w, h * 2])?,
             ambient: texture(device, size)?,
             probes: None,
-            queue: super::probes::Work::new(device, size)?,
+            queue: None,
             base: texture(device, size)?,
             optics: None,
             rays: texture(device, size)?,
@@ -348,7 +360,7 @@ impl Lighting {
             + bytes(&self.direct)
             + bytes(&self.ambient)
             + self.samples.as_ref().map_or(0, bytes)
-            + self.queue.bytes()
+            + self.queue.as_ref().map_or(0, super::probes::Work::bytes)
             + self.probes.as_ref().map_or(0, super::probes::Probes::bytes)
             + bytes(&self.base)
             + bytes(&self.rays)
@@ -461,7 +473,7 @@ impl Lighting {
             settings.direct.candidates,
             settings.direct.history,
             settings.direct.neighbors,
-            0,
+            set.keys.analytic,
         ];
         let receivers = b.import_texture(hits.hits())?;
         let config = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
@@ -484,7 +496,38 @@ impl Lighting {
         if self.direct.size != extent {
             self.direct = texture(device, extent)?;
         }
-        let raw = b.buffer(input.uniforms(hits, self.active)?)?;
+        let reuse = self.active[1] == Denoiser::Nrd
+            && settings.view == super::ViewMode::Beauty
+            && settings.indirect.levels > 0
+            && settings.reflections.is_some();
+        let work = super::probes::Work::acquire(&mut self.queue, device, size, reuse)?;
+        // The two producers and the optical dispatch must agree on which
+        // end owns glass. Only split if the media walker will actually run.
+        let split_optics = !layout.software
+            && palette.has_glass
+            && !palette.point_color
+            && palette.program.is_none()
+            && settings
+                .reflections
+                .is_some_and(|r| r.transmission_layers > 0);
+        // The software traversal can reproject a hidden instance. With
+        // hardware queries we have only the camera transform in the probe
+        // pass. Preserve the ordinary optics path across geometry changes.
+        let sheet_guides = reuse
+            && (layout.software
+                || (!input.scene.has_gpu_transforms()
+                    && input.previous.is_none_or(|p| {
+                        p.scene
+                            .ptr_eq(&std::rc::Rc::downgrade(input.scene.identity()))
+                    })))
+            && self.active[2] == Denoiser::Nrd
+            && palette.has_glass
+            && palette.program.is_none()
+            && settings
+                .reflections
+                .is_some_and(|r| r.transmission_layers > 0);
+        let raw =
+            b.buffer(input.uniforms(hits, self.active, work.slots, split_optics, sheet_guides)?)?;
         let mut geometry = input.scene.bind(&mut b)?;
         palette.append(&mut b, &mut geometry)?;
         let emitters = b.import_texture(&set.data)?;
@@ -561,7 +604,7 @@ impl Lighting {
         let shadow = self
             .filters
             .record(&mut b, guides.as_ref(), Signal::Penumbra)?;
-        let queue = self.queue.reset(&mut b)?;
+        let queue = work.reset(&mut b)?;
         let reflect = b.overwrite_texture(&self.rays)?;
         let mut ao = vec![receivers, g, direct, queue, reflect];
         // With cascades we can reuse one RELAX pass for both diffuse signals.
@@ -580,12 +623,16 @@ impl Lighting {
             let probes =
                 super::probes::Probes::acquire(&mut self.probes, device, size, settings.indirect)?;
             let grid = probes.reset(&mut b)?;
-            let ray = frame.run(
-                &mut b,
-                Pass::Probe,
-                &[receivers, g, grid, queue, reflect],
-                &probes.ray,
-            )?;
+            let mut probe_args = vec![receivers, g, grid, queue, reflect];
+            if sheet_guides {
+                probe_args.extend(
+                    guides
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing diffuse guides"))?
+                        .guides,
+                );
+            }
+            let ray = frame.run(&mut b, Pass::Probe(sheet_guides), &probe_args, &probes.ray)?;
             for level in (0..settings.indirect.levels).rev() {
                 let params = b.buffer(bytemuck::bytes_of(&[level, 0, 0, 0]).to_vec())?;
                 let merge = frame.programs.get(Pass::Merge, size, layout, None)?;
@@ -600,7 +647,9 @@ impl Lighting {
             frame.multi(
                 &mut b,
                 Pass::DiffuseSignal,
-                &[g, direct, ambient, receivers, grid, bounce_ray, input],
+                &[
+                    g, direct, ambient, receivers, grid, bounce_ray, reflect, input,
+                ],
             )?;
         }
         // Ambient has consumed the transient SIGMA output.
@@ -621,7 +670,7 @@ impl Lighting {
             diffuse,
             &self.base,
         )?;
-        let (optical, resolved) = if let Some(reflections) = settings.reflections {
+        let (optical, resolved) = if settings.reflections.is_some() {
             if self.optics.is_none() {
                 self.optics = Some([texture(device, size)?, texture(device, size)?]);
             }
@@ -629,20 +678,19 @@ impl Lighting {
                 .optics
                 .as_ref()
                 .ok_or_else(|| invalid("missing hybrid optics"))?;
-            let optics = if !layout.software
-                && palette.has_glass
-                && !palette.point_color
-                && palette.program.is_none()
-                && reflections.transmission_layers > 0
-            {
+            let optics = if split_optics {
                 OpticalPass::Reflect
             } else {
                 OpticalPass::Unified
             };
+            let mut args = vec![receivers, g, base, queue, reflect];
+            if diffuse.is_some() {
+                args.push(bounce_ray);
+            }
             let optical = frame.run_with_filter(
                 &mut b,
                 Pass::Optics(diffuse.is_some(), optics),
-                &[receivers, g, base, queue, reflect],
+                &args,
                 diffuse,
                 &pair[0],
             )?;
@@ -650,10 +698,21 @@ impl Lighting {
                 // Return the actual source of each traced ray. Filtering or
                 // interpolating labels would invent hits on unsampled pixels.
                 reflect
+            } else if let Some(target) = signal(1) {
+                let [motion, normal, depth] = guides
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing specular guides"))?
+                    .guides;
+                frame.run(
+                    &mut b,
+                    Pass::Resolve(true),
+                    &[
+                        g, reflect, optical, queue, target, receivers, motion, normal, depth,
+                    ],
+                    &pair[1],
+                )?
             } else {
-                let mut args = vec![g, reflect];
-                args.extend(signal(1));
-                frame.run(&mut b, Pass::Resolve(args.len() > 2), &args, &pair[1])?
+                frame.run(&mut b, Pass::Resolve(false), &[g, reflect], &pair[1])?
             };
             (optical, resolved)
         } else {

@@ -3,6 +3,10 @@
 #define HY_PIXEL_MASK 0x1fffffffu
 #define HY_JOINT 0x80000000u
 #define HY_SPEC 0x40000000u
+// The low 29 bits are the pixel index. Tag a stochastically continued
+// sheet so the walker compensates only after shading that interface.
+#define HY_SAMPLED_SHEET 0x20000000u
+#define HY_PROBE_PERIOD 8u
 #define HY_GLASS 0x80000000u
 #define HY_DEBUG_SOURCE (TI_RAW(0u).z==15u)
 
@@ -45,50 +49,66 @@ uint2 hy_probe_anchor(uint2 p) {
 }
 #endif
 
+// The first N words belong to probes, the next N to optics. Producers
+// append once per pixel per queue. Opposite ends have independent counters
+// and no padding, so they cannot overlap even at full occupancy.
 #if HY_AMBIENT
-// Long probe paths grow from the front, single-hit probes from the back.
-// A 1/8 continuation is compensated by 8 at the next diffuse vertex.
-void hy_enqueue_probe(uint task,bool extra) {
-    uint count=WaveActiveCountBits(extra);
-    uint rank=WavePrefixCountBits(extra);
-    uint otherCount=WaveActiveCountBits(true)-count;
-    uint otherRank=WavePrefixCountBits(true)-rank;
+void hy_enqueue_pair(uint counter,uint start,uint task,bool back) {
+    uint count=WaveActiveCountBits(back);
+    uint rank=WavePrefixCountBits(back);
+    uint frontCount=WaveActiveCountBits(true)-count;
+    uint frontRank=WavePrefixCountBits(true)-rank;
     uint left=0,right=0;
     if(WaveIsFirstLane()){
-        if(count>0u)next_queue.InterlockedAdd(0u,count,left);
-        if(otherCount>0u)next_queue.InterlockedAdd(4u,otherCount,right);
+        if(frontCount>0u)next_queue.InterlockedAdd(counter,frontCount,left);
+        if(count>0u)next_queue.InterlockedAdd(counter+4u,count,right);
     }
-    uint front=WaveReadLaneFirst(left)+rank;
-    uint back=HY_SIZE.x*HY_SIZE.y-1u-WaveReadLaneFirst(right)-otherRank;
-    next_queue.Store(16u+4u*(extra?front:back),task);
+    uint front=WaveReadLaneFirst(left)+frontRank;
+    uint tail=HY_SIZE.x*HY_SIZE.y-1u-WaveReadLaneFirst(right)-rank;
+    next_queue.Store(16u+4u*(start+(back?tail:front)),task);
+}
+void hy_enqueue_probe(uint task,bool extra) {
+    hy_enqueue_pair(0u,0u,task,!extra);
+}
+void hy_enqueue_optics(uint task) {
+    hy_enqueue_pair(8u,HY_SIZE.x*HY_SIZE.y,task,TI_RAW(21u).w==2u && (task&HY_GLASS)!=0u);
 }
 #endif
-
-#if HY_AMBIENT || HY_PROBE
-// A joint sample is issued here by the probe stage only if it still
-// needs the optical integrator. It never appears in both producers.
-void hy_enqueue_optics(uint task) {
+#if HY_REFLECT_FIRST || HY_CONTINUE
+// Before reflection, the back entries fit entirely above the front
+// entries. A reflection can spawn a continuation while other waves still
+// read the front. Put any overlapping tail in the now idle probe queue.
+// The front count no longer changes, so both passes use the same mapping.
+uint hy_continuation_index(uint rank) {
+    uint n=HY_SIZE.x*HY_SIZE.y;
+    uint i=n-1u-rank;
+    return i<next_queue.Load(8u)?i:n+i;
+}
+#endif
+#if HY_PROBE || HY_REFLECT_FIRST
+// A joint probe has no primary optical item. Send it directly to the
+// walker in a split dispatch. Unified dispatch consumes the front only.
+void hy_resume(uint task) {
     uint total=WaveActiveCountBits(true);
     uint rank=WavePrefixCountBits(true);
     uint first=0;
-    if(WaveIsFirstLane())next_queue.InterlockedAdd(8u,total,first);
-    uint index=HY_SIZE.x*HY_SIZE.y+WaveReadLaneFirst(first)+rank;
+#if HY_REFLECT_FIRST
+    const bool back=true;
+#else
+    bool back=TI_RAW(21u).w==2u;
+#endif
+    if(WaveIsFirstLane())next_queue.InterlockedAdd(back?12u:8u,total,first);
+    uint count=WaveReadLaneFirst(first)+rank;
+#if HY_REFLECT_FIRST
+    uint index=hy_continuation_index(count);
+#else
+    uint n=HY_SIZE.x*HY_SIZE.y;
+    uint index=back?2u*n-1u-count:n+count;
+#endif
     next_queue.Store(16u+4u*index,task);
 }
 #endif
 #if HY_PROBE || HY_OPTICS
-#if HY_REFLECT_FIRST
-// The probe dispatch has finished reading the first N words. The reflection
-// pass reads only the second half and pushes at most one item per pixel
-// into the now free first half. The fourth counter is reset with the others.
-void hy_defer(uint item) {
-    uint total=WaveActiveCountBits(true);
-    uint rank=WavePrefixCountBits(true);
-    uint first=0u;
-    if(WaveIsFirstLane())next_queue.InterlockedAdd(12u,total,first);
-    next_queue.Store(16u+4u*(WaveReadLaneFirst(first)+rank),item);
-}
-#endif
 float4 hy_reflected(float3 rgb,float distance,float source) {
     return float4(HY_DEBUG_SOURCE?float3(source==2,source==1,source==3):rgb,distance);
 }

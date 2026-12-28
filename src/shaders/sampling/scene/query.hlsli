@@ -374,7 +374,9 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
 }
 // The sun/sky continuation has no medium, panel, mesh emitter or ray
 // differential that could consume geometry before material evaluation.
+#ifndef TI_RESOLVE_AT_MATERIAL
 #define TI_RESOLVE_AT_MATERIAL ((TI_LOCAL_CONE && TI_SINGLE_CUTOUT) || TI_DISTANT_PATH)
+#endif
 // The point-sampled open-surface path needs no hit plane until shading.
 // Resolve it with the vertex attributes to avoid decoding the triangle twice.
 #if TI_HIT_DRIVEN && (defined(__spirv__) || TI_UNIFORM_POSE_STRIDE || TI_OPEN_HIT)

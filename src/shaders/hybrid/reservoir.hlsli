@@ -1,3 +1,4 @@
+// ReSTIR DI after Bitterli et al. (L1 in docs/native/research-credits.md).
 // Each draw keeps a canonical light key and a unit-square sample. Its
 // response includes the area-to-solid-angle change at its own receiver.
 // Never reuse direction, visibility, or a PDF from a neighboring surface.
@@ -229,18 +230,17 @@ void hy_direct(uint2 p) {
         float4 sample_data=hy_spatial(p,m,stats);
         if(sample_data.w>0 && hy_valid_draw(sample_data.x)) {
             TiEmitterRay r=hy_replay(sample_data.xyz,pos,false);
-            float3 c=hy_evaluate(m,eye,r);
+            float3 light;
+            float3 glossy=hy_emitter_lobes(m,eye,r,false,light);
+            float3 albedo=hy_diffuse(m);
+            float3 c=glossy+albedo*light;
             // Only the final, re-evaluated connection queries visibility.
             if(any(c>0)) {
                 float weight=sample_data.w*hy_visible(pos,m.g,id,r);
                 // Evaluate at unit diffuse reflectance. Even a zero channel in
                 // a colored texture must not contaminate its neighbors.
-                float3 albedo=hy_diffuse(m);
                 if(HY_FILTER_DIFFUSE && any(albedo>0)) {
-                    HySurface unit=m;
-                    unit.color=1; unit.metal=0; unit.transmit=0;
-                    float3 light=hy_response(unit,eye,r.direction,false)*hy_incident(r);
-                    c=max(0,c-light*albedo);
+                    c=glossy;
                     diffuse=light*weight;
                     distance=r.distance_to_light;
                 }

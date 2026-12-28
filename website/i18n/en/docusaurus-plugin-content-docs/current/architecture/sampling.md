@@ -12,7 +12,15 @@ Applications using one nearest-sampled color atlas can call `pbr::Atlas::set_poi
 
 On DX12 and Vulkan, keep one `scene3d::hybrid::Renderer` per camera. Pass the PBR scene, output texture, view, `hybrid::Settings` and lights to `render`. The returned frame exposes HDR before the display transform through `linear()`. Use `report()` to check the actual intersection path, triangle count with opacity micromaps, denoisers, reconstruction method and input and output sizes. Call `reset()` or advance `generation` on camera cuts.
 
-Primary visibility uses rasterization when available and camera rays otherwise. ReSTIR DI reuses direct light samples. The key light has its own shadow ray. Split Radiance Cascades and GTAO supply indirect light. Reflections start with a stochastic screen trace. A miss continues in the same direction against the scene. Set `ssr_steps` to zero to skip the screen trace. Hardware queries take priority. Static and rigid meshes can also use the software BVH if their source data is retained. GPU-only deformation is unsupported on that path.
+Primary visibility uses rasterization when available and camera rays otherwise. ReSTIR DI reuses direct light samples. The key light has its own shadow ray. Split Radiance Cascades and GTAO supply indirect light. Reflections can reuse matching screen hits from the current frame. Occluded and off-screen hits use the scene geometry. Set `Reflections::screen_steps` to zero to disable screen reuse. Hardware queries take priority. Static and rigid meshes can also use the software BVH if their source data is retained. GPU-only deformation is unsupported on that path.
+
+Inspect reflections and transmission separately with `ViewMode::Reflections` and `ViewMode::Transmission`. In Beauty, specular NRD can reconstruct both signals together. With indirect lighting enabled, sharp reflections can also reuse diffuse irradiance on the same receiving surface. The renderer clears this table every frame and allocates up to 10 MiB for it. A thin sheet accounts for both interfaces. Closed media retain individual boundary crossings.
+
+A sharp mirror can show a material with both a glossy finish and a diffuse base. With current-frame irradiance reuse enabled, the renderer samples both responses over successive draws. Each draw follows one direction. Diffuse lighting can be shared with matching surfaces, while each pixel keeps its own highlights.
+
+With indirect light and both NRD lighting filters active, Beauty can use an opaque diffuse surface behind a fully transmissive thin sheet to guide RELAX. The renderer restores the glass surface guides for REBLUR. This uses the existing denoisers and gives the two surfaces separate depth, normal and motion information. Layered glass, strong highlights and unsupported motion still use the optical path. Narrow highlights may remain noisy in motion.
+
+With diffuse NRD enabled, the indirect pass blends in local samples according to projected probe size and sample coverage. After a history reset, Tileink TSR gradually increases the weight of previous frames on stationary surfaces. It constrains color to the current neighborhood and reduces history weight during camera motion.
 
 Use `ViewMode::AmbientOcclusion` to inspect local occlusion. GTAO interleaves samples across a 5×5 neighborhood by default and combines occlusion values only on compatible normals and receiver planes. Set `filters.ao.radius` to zero to inspect unfiltered occlusion or `occlusion.radius` to zero to disable GTAO. Use `ViewMode::Indirect` to inspect indirect lighting interpolated on the receiving surface.
 
@@ -35,6 +43,10 @@ settings.filters.nrd.relax.iterations = 4;
 settings.filters.direct.radius = 2;
 settings.filters.validate()?;
 ```
+
+With cascaded indirect lighting and RELAX, `Settings.filters.nrd.relax.anti_firefly` also checks diffuse illumination beyond the shared probe footprint before applying albedo. This can attenuate small, real pools of diffuse light. It leaves the explicit specular and emission terms alone.
+
+With indirect lighting and both NRD filters active, rough opaque receivers can use nearby illumination to reduce color blotches before material colors are restored. Each signal uses its own `anti_firefly` switch and `prepass_radius`. A zero radius or NRD split screen bypasses this check. It preserves the center pixel's specular luminance and can soften small colored highlights.
 
 Custom NRD parameters require Tileink bridge ABI 5. If the library is missing or an older bridge cannot honor an override, only affected signals fall back to spatial filtering. Check `report()` for the active methods. Set `filters.nrd.common.split_screen = 0.5` to compare the input on the left with the output on the right for signals running NRD. Changing filter settings resets history.
 

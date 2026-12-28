@@ -103,23 +103,80 @@ float3 hy_incident(TiEmitterRay r) {
         (r.distance_to_light>=HY_INF?1:rcp(max(1e-20f,r.distance_to_light*r.distance_to_light)));
     return hy_clean(r.emission*(r.cone*factor));
 }
-float3 hy_evaluate(HySurface m,float3 v,TiEmitterRay r,bool continuation=false) {
+float3 hy_emitter_lobes(HySurface m,float3 v,TiEmitterRay r,bool continuation,out float3 unitLight) {
     // Independent and shared reflection rays both see the sky and mesh
     // emitters. Keep that energy in the specular reconstruction signal.
     // Virtual lights and secondary receivers still need specular NEE.
     bool visibleSource=r.endpoint.x!=~0u || (r.distance_to_light>=HY_INF && r.density>0);
     bool specular=continuation || !visibleSource || !hy_trace_specular(m);
-    return hy_clean(hy_response(m,v,r.direction,specular)*hy_incident(r));
+    float3 glossy=hy_lobes(m,v,r.direction,specular,unitLight);
+    float3 flux=hy_incident(r);
+    unitLight*=flux;
+    return glossy*flux;
 }
-float3 hy_one_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,bool knownDiffuse=false) {
+float3 hy_evaluate(HySurface m,float3 v,TiEmitterRay r) {
+    float3 unitLight;
+    float3 glossy=hy_emitter_lobes(m,v,r,false,unitLight);
+    return hy_clean(glossy+hy_diffuse(m)*unitLight);
+}
+
+// For a spherical source, 1 / density = 2 pi (1 - cos(theta)).
+// Resolve the cap when its angular radius exceeds twice the GGX median
+// slope angle atan(alpha) at normal incidence. Decide before considering
+// the sampled direction. Spot falloff and occlusion must not gate this.
+void hy_resample_cap(HySurface m,float3 pos,float3 v,float3 albedo,float3 draw,uint seed,
+                     inout TiEmitterRay r,inout float3 light,inout float3 rgb,inout float weight) {
+#if !TI_DIRECTIONAL_ANALYTICS && !TI_DISTANT
+    float a=max(0.002f,m.rough*m.rough),a2=a*a;
+    [branch]if(r.direct_only && (4*HY_PI*a2)*r.density<1+a2){
+        uint key=uint(draw.x)-1u;
+        uint kind=TI_LOAD(emitters,ti_emitter_at(key,0)).w==2?2u:1u;
+        // Use a separate domain so path continuation keeps its random dimensions.
+        uint coin=hy_hash(seed^0x7919a99du);
+        // The unit-albedo term is a separate output even for dark materials.
+        float chosen=ti_luma(rgb+light),sum=chosen;
+        // Four uniform marginal draws on the same light. Rotate opposite
+        // ways in radial area and azimuth, then trace just the selected ray.
+        [loop]for(uint i=1u;i<4u;i++){
+            float2 u=frac(draw.yz+float(i)*float2(0.25f,0.75f));
+            TiEmitterRay candidate=ti_light_ray(key,kind,pos,u-0.5f);
+            float3 diffuse;
+            float3 value=hy_emitter_lobes(m,v,candidate,true,diffuse);
+            value+=albedo*diffuse;
+            float score=ti_luma(value+diffuse);
+            sum+=score;
+            if(hy_next(coin)*sum<score){
+                chosen=score;
+                r=candidate;
+                rgb=value;
+                light=diffuse;
+            }
+        }
+        // Include zero-contribution draws in the mean. The same correction
+        // applies to the returned radiance and the irradiance cache record.
+        if(chosen>0)weight*=0.25f*(sum/chosen);
+    }
+#endif
+}
+
+// Split only the diffuse term of the same light sample and visibility
+// test. Emission and the angle-dependent specular response stay local.
+float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,bool knownDiffuse,
+                       out float3 irradiance,bool reflectedConnection=false,bool traceEmitters=false) {
+    irradiance=0;
+    float3 albedo=knownDiffuse?0:hy_diffuse(m);
     float3 c=0;
     if(any(HY_RADIANCE>0)) {
         float3 d=hy_sun_direction(hy_draw(seed));
-        float3 rgb=HY_RADIANCE*hy_response(m,v,d);
+        float3 light;
+        float3 glossy=hy_lobes(m,v,d,true,light);
+        float3 rgb=HY_RADIANCE*(glossy+albedo*light);
         if(any(rgb>0)){
             TiEmitterRay sun=(TiEmitterRay)0;
             sun.direction=d; sun.distance_to_light=HY_INF; sun.endpoint=~0u;
-            c+=rgb*hy_visible(pos,m.g,id,sun);
+            float visibility=hy_visible(pos,m.g,id,sun);
+            c+=rgb*visibility;
+            irradiance+=HY_RADIANCE*light*visibility;
         }
     }
     if(settings.region.z>0u) {
@@ -141,13 +198,59 @@ float3 hy_one_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,boo
         }
 #else
         float weight;
-        uint key=ti_light_select(pos,m.n,hy_draw(seed),weight);
-        float4 sample_data=float4(float(key+1),hy_draw(seed),weight);
-        TiEmitterRay r=ti_replay(sample_data,pos);
+        // The static power table alone can starve local fixtures in the
+        // presence of large luminous meshes. Mix it with a uniform draw
+        // over the analytic prefix. Both draws can choose the same light.
+        float2 choice=hy_draw(seed);
+        uint key;
+        uint count=settings.region.z, fixtures=settings.features.w;
+        if(traceEmitters) {
+            // The continuation samples mesh emission and the environment.
+            // Analytic lights have no intersectable surface.
+            if(fixtures==0u)return hy_clean(c);
+            // Stratify the analytic prefix and reuse the two-light spatial
+            // proxy. Sample one candidate, not one shadow per candidate.
+            uint n=min(fixtures,max(1u,settings.features.x));
+            float stride=float(fixtures)/float(n);
+            uint coin=hy_hash(seed^0xdd7f0123u);
+            uint pick=0u;
+            float total=0,chosen=0;
+            [loop]for(uint i=0u;i<n;++i) {
+                uint k=min(uint((float(i)+choice.y)*stride),fixtures-1u);
+                float score=ti_pair_score(k,pos,m.n);
+                total+=score;
+                if(hy_next(coin)*total<score) {
+                    pick=k;
+                    chosen=score;
+                }
+            }
+            // Retain the same defensive uniform component as the direct
+            // two-light selector, including when the proxy misses a light.
+            if(total<=0 || choice.x<0.05f) {
+                uint i=min(uint(hy_next(coin)*float(n)),n-1u);
+                pick=min(uint((float(i)+choice.y)*stride),fixtures-1u);
+                chosen=ti_pair_score(pick,pos,m.n);
+            }
+            key=pick;
+            weight=total>0?stride/(0.05f/float(n)+0.95f*(chosen/total)):float(fixtures);
+        }else if(count>2u && fixtures>0u && fixtures<count) {
+            if(choice.x<0.5f)key=min(uint(choice.y*float(fixtures)),fixtures-1u);
+            else key=ti_static_draw(light_distribution,count,choice.y,weight);
+            float mass=ti_static_mass(light_distribution,count,key);
+            weight=2/(mass+(key<fixtures?rcp(float(fixtures)):0));
+        }else key=ti_light_select(pos,m.n,choice,weight);
+        float4 draw=float4(float(key+1),hy_draw(seed),weight);
+        TiEmitterRay r=ti_replay(draw,pos);
 #endif
-        if(knownDiffuse)m.color=0;
-        float3 rgb=hy_evaluate(m,v,r,true);
-        if(any(rgb>0))c+=rgb*weight*hy_visible(pos,m.g,id,r);
+        float3 light;
+        float3 glossy=hy_emitter_lobes(m,v,r,!reflectedConnection,light);
+        float3 rgb=glossy+albedo*light;
+        hy_resample_cap(m,pos,v,albedo,draw.xyz,seed,r,light,rgb,weight);
+        if(any(rgb>0)){
+            float visibility=weight*hy_visible(pos,m.g,id,r);
+            c+=rgb*visibility;
+            irradiance+=light*visibility;
+        }
     }
     return hy_clean(c);
 }
@@ -158,7 +261,9 @@ bool hy_closest(float3 pos,float3 d,uint2 id,float3 geom,out TiHit h) {
     id=~0u;
 #endif
     if(!ti_trace_from(pos,d,0,HY_INF,8u,id,~0u,h,geom))return false;
+#if !TI_RESOLVE_AT_MATERIAL
     ti_resolve_geometry(h,d,true);
+#endif
     return true;
 }
 #endif

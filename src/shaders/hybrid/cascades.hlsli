@@ -1,4 +1,5 @@
-// Diffuse split radiance cascades. Construct only at visible receivers.
+// Split radiance cascades after Freeman, Sannikov and Pitt-Francis
+// (H1 in docs/native/research-credits.md). Construct at visible receivers.
 // A ray with its first hit in interval k deposits transmission in levels
 // below k and radiance in k. It says nothing about any farther interval.
 #define HY_LEVELS TI_RAW(0u).w
@@ -81,6 +82,60 @@ void hy_add(uint addr,float x) {
     if(high!=0u)frame_grid.InterlockedAdd(addr+4u,high);
 }
 
+// Separate paths with different motion (Zimmer et al., M5). A clear
+// thin sheet with unit transmission has no primary diffuse lobe.
+// Its otherwise unused probe can feed the rear diffuse surface to RELAX,
+// before optics consumes the result. A zero tag leaves the normal glass
+// walker in charge of misses, layered media, masks and smooth reflectors.
+#if HY_SHEET_GUIDES
+void hy_rear_probe(uint2 p,HySurface pane) {
+    TI_STORE(p,float4(0,0,0,0));
+    float3 start=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
+    float3 v=normalize(HY_CAMERA-start);
+    uint2 id=uint2(TI_LOAD(receivers,hy_plane(p,1u)).xy);
+    TiHit hit;
+    if(dot(v,pane.g)<=0 || !hy_closest(start,-v,id,pane.g,hit))return;
+    float2 cone=ti_advance_cone(ti_camera_cone(start),hit.t,pane.rough*pane.rough,1);
+    HySurface m=hy_decode(hit,v,false,cone.x);
+    float3 albedo=hy_diffuse(m);
+    if(m.live<=0 || m.transmit>0 || m.back>0 || any(m.emission>0) || !any(albedo>0) ||
+       m.depth<=0 || m.depth>=HY_NRD_RANGE || ti_luma(m.f0)>=ti_luma(albedo))return;
+    float cosT;
+    float f=ti_glass_fresnel(saturate(dot(pane.n,v)),1/pane.eta,cosT);
+    float3 beta=pane.color*((1-f)/(1+f));
+    uint3 q=uint3(saturate(beta*albedo)*255+0.5f);
+    if(!any(q))return;
+    uint seed=hy_seed(p,0xada46a1bu);
+    bool visible=false;
+#if !HY_SAMPLES
+    visible=settings.region.z>settings.features.w;
+#endif
+    float3 irr;
+    float3 direct=hy_sample_light(m,hit.position,v,uint2(hit.obj,hit.prim),seed,false,irr,false,visible);
+    float3 highlight=max(0,direct-albedo*irr);
+    float3 indirect;
+    bool diffuse;
+    float distance;
+    float3 next=hy_extend(hit,m,v,hy_seed(p,0x936a870cu),
+                          visible?HY_VISIBLE_EMITTERS:HY_TRANSMITTED_MATTE,
+                          TI_RAW(20u).w-1u,diffuse,indirect,distance,p);
+    if(diffuse)irr+=next/max(albedo,1.e-6f);
+    else highlight+=next;
+    float3 previous=hit.position;
+    bool valid=true;
+#if HY_SOFTWARE
+    previous=hy_prior(hit,valid);
+#endif
+    float4 clip=hy_project(16u,previous);
+    valid=valid && clip.w>0 && clip.z>=0 && clip.z<=clip.w;
+    float2 mv=valid?hy_pixel(clip)-float2(p):float2(HY_INF,HY_INF);
+    hy_write_guides(p,m,mv);
+    feedback_out[p]=float4(hy_clean(irr),distance);
+    uint packed=q.x|(q.y<<8u)|(q.z<<16u);
+    TI_STORE(p,float4(hy_clean(beta*highlight),-float(packed)));
+}
+#endif
+
 void hy_probe(uint2 launch) {
     uint index=hy_task_index(launch);
     uint2 counts=next_queue.Load2(0u);
@@ -90,44 +145,74 @@ void hy_probe(uint2 launch) {
     uint item=next_queue.Load(16u+index*4u);
     uint2 p=hy_coord(item&HY_PIXEL_MASK);
     HySurface m=hy_load(gbuf,p);
+#if HY_SHEET_GUIDES
+    if(hy_rear_candidate(m)) {
+        hy_rear_probe(p,m);
+        return;
+    }
+#endif
     float3 value=0;
     float t=HY_INF;
     bool joint=(item&HY_JOINT)!=0;
     float3 emitted=0;
-    bool resume=false;
+    bool resume=false,sampledSheet=false;
+    float3 firstLight=0;
     if(any(hy_diffuse(m)>0)){
         float3 pos=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
         uint2 id=uint2(TI_LOAD(receivers,hy_plane(p,1u)).xy);
         uint seed=hy_seed(p,0x8ca02747u);
         float2 u=hy_draw(seed);
-        float3 d=hy_cone(m.n,sqrt(1-u.y),u.x);
+        float3 eye=normalize(HY_CAMERA-pos);
+        float3 d=joint?normalize(hy_joint_direction(p,m,eye,u)):hy_cone(m.n,sqrt(1-u.y),u.x);
         TiHit hit;
-        if(dot(d,m.g)<=0)t=0;
+        if(dot(d,m.g)<=0 || (joint && dot(m.n,d)<=0))t=0;
         else if(hy_closest(pos,d,id,m.g,hit)){
             t=hit.t;
-            HySurface bounce=hy_decode(hit,-d,false,ti_camera_cone(pos).x);
+            // A replayed optical hit must see the same direction and mip
+            // footprint as the probe which classified its interface.
+            float spread=joint?m.rough*m.rough:0;
+            float diameter=ti_advance_cone(ti_camera_cone(pos),hit.t,spread,1).x;
+            HySurface bounce=hy_decode(hit,-d,false,diameter);
             // The diffuse estimate gets direct emitters from NEE. Keep them
             // separate so only the reflection signal sees the ray's emission.
             if(joint)emitted=bounce.emission;
             resume=bounce.live>0 && bounce.transmit>0 && bounce.metal<1;
-            if(bounce.live>0)value=hy_one_light(bounce,hit.position,-d,uint2(hit.obj,hit.prim),seed);
-            if(moreBounces && any(hy_diffuse(bounce)>0) && bounce.back==0){
-                float2 sample2=hy_draw(seed);
-                float3 continuation=hy_cone(bounce.n,sqrt(1-sample2.y),sample2.x);
-                TiHit second;
-                if(dot(continuation,bounce.g)>0 && hy_closest(hit.position,continuation,uint2(hit.obj,hit.prim),bounce.g,second)){
-                    HySurface other=hy_decode(second,-continuation,false,ti_camera_cone(hit.position).x);
-                    if(other.live>0){
-                        float3 more=hy_one_light(other,second.position,-continuation,uint2(second.obj,second.prim),seed);
-                        float3 attenuation=hy_diffuse(bounce)*(1-hy_fresnel(bounce.f0,dot(bounce.n,-d)));
-                        value+=attenuation*more*8;
+            // The current emission and direct lighting survive even if we
+            // skip tracing through a secondary sheet. Draw the transmission
+            // and the diffuse extension independently, with inverse probability
+            // applied only to the contribution beyond that interface.
+            // Closed media and oriented boundaries always reach the walker.
+            sampledSheet=joint && resume && hy_joint_filtered(m) && TI_RAW(23u).z!=0u &&
+                asfloat(TI_RAW(20u).z)<1 && (bounce.boundary&6u)==0u;
+            uint ticket=hy_seed(p,0x3cb4fe91u);
+            if(sampledSheet && hy_next(ticket)>=rcp(float(HY_PROBE_PERIOD)))resume=false;
+            float3 direct=0;
+            bool connect=bounce.transmit==0 && hy_connect_glossy(bounce);
+            if(bounce.live>0)
+                value=hy_sample_light(bounce,hit.position,-d,uint2(hit.obj,hit.prim),seed,false,direct,connect);
+            firstLight=value;
+            if(moreBounces && bounce.live>0){
+                bool diffuse;
+                float3 indirect;
+                float unusedT;
+                value+=float(HY_PROBE_PERIOD)*hy_extend(hit,bounce,-d,seed,HY_MIXED,TI_RAW(20u).w,diffuse,indirect,unusedT);
+                if(HY_REUSE_SLOTS>0u && diffuse && bounce.back==0) {
+                    uint a=hy_claim_irradiance(bounce,hit.position);
+                    if(a!=0u){
+                        hy_deposit(a,direct);
+                        hy_deposit_indirect(a,indirect);
                     }
                 }
             }
         }else if(joint)emitted=hy_sky(d);
         if(joint) {
-            if(resume)hy_enqueue_optics(p.x+p.y*HY_SIZE.x);
-            float3 radiance=hy_cos_weight(m,normalize(HY_CAMERA-pos),d)*(emitted+value);
+            if(resume)hy_resume((p.x+p.y*HY_SIZE.x)|(sampledSheet?HY_SAMPLED_SHEET:0u));
+            float weight=hy_joint_weight(m,eye,d);
+            // At a sampled interface only the walker estimates transmission
+            // for the glossy signal. The probe extension still feeds GI.
+            float3 optical=sampledSheet?firstLight:value;
+            float3 radiance=hy_cos_weight(m,eye,d)*(emitted+optical)*weight;
+            value*=weight;
             if(!resume)feedback_out[p]=hy_reflected(hy_clean(radiance),t,t>=HY_INF?3:(t>0?2:0));
         }
         uint direction=min(uint(u.x*HY_DIRS),HY_DIRS-1u);
@@ -308,16 +393,25 @@ float4 hy_gather(uint2 p, HySurface m) {
     }
     float confidence=saturate(total.w/max(support*float(HY_DIRS),1e-8f));
     float3 light=total.w>0?total.xyz/total.w:0;
-    // With reconstruction, prefer the local ray over interpolation from
-    // poorly observed angular bins. Leave unfiltered transport unchanged.
+    // Angular coverage above controls occlusion. For the NRD input we
+    // also need absolute spatial support. A lone trilinear corner can
+    // cover every direction but contribute almost no weight here.
     bool filtered=TI_RAW(23u).w==2u && m.depth<HY_NRD_RANGE;
-    if(any(hy_diffuse(m)>0) && (total.w<=0 || (filtered && confidence<1))){
-        uint2 at=TI_LOAD(ambient,p).w>1.5f?hy_probe_anchor(p):p;
+    if(any(hy_diffuse(m)>0) && (total.w<=0 || filtered)){
+        float tag=TI_LOAD(ambient,p).w;
+        uint2 at=tag>1.5f?(hy_probe_anchor(p)^(tag>2.5f?1u.xx:0u.xx)):p;
         float3 local=TI_LOAD(bounce_ray,at).rgb;
-        light=lerp(local,light,confidence);
+        // Large projected cells would spread a shared outlier over more
+        // pixels than the filter can decorrelate. Give one local estimate
+        // the weight of a fully supported neighborhood, without a new ray.
+        float diameter=(2*HY_DIRECT_KERNEL.x+1)*hy_pixel_width(m.depth);
+        float covered=total.w*min(1,diameter/HY_PITCH);
+        light=lerp(local,light,covered/(covered+float(HY_DIRS)));
     }
     float3 v=hy_unit(HY_CAMERA-pos,m.n);
-    float3 weight=(1-m.back)*(1-hy_fresnel(m.f0,dot(m.n,v)));
+    // A broad lobe averages over visible facets instead of inheriting
+    // the grazing extinction of a perfectly smooth interface.
+    float3 weight=hy_matte_weight(m,dot(m.n,v));
     return float4(hy_clean(light*weight),confidence);
 }
 #endif

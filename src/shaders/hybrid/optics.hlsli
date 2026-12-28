@@ -1,20 +1,3 @@
-// Thin transparent layers, nested media and reflected paths share the
-// same interface and visible-normal sampling code as full path tracing.
-float3 hy_micro(HySurface m,float3 v,float2 xi) {
-    if(m.rough<0.001f)return m.n;
-    float3 t=hy_axis(m.n),b=cross(m.n,t);
-    float s,c;sincos(2*HY_PI*xi.y,s,c);
-    float3 h=ti_visible_normal(float3(dot(v,t),dot(v,b),max(1e-6f,dot(v,m.n))),
-                               (m.rough*m.rough).xx,sqrt(xi.x)*float2(c,s));
-    return hy_unit(t*h.x+b*h.y+m.n*h.z,m.n);
-}
-float hy_escape(HySurface m,float nv,float nl) {
-    // Ratio of height-correlated G2 to the view-side G1 in the VNDF PDF.
-    float a=m.rough*m.rough;float aa=a*a;
-    float v=sqrt(aa+(1-aa)*nv*nv);
-    float l=sqrt(aa+(1-aa)*nl*nl);
-    return saturate(nl*(nv+v)/max(1.e-9f,nl*v+nv*l));
-}
 #if HY_SAMPLES && !HY_SOFTWARE
 // When radiance is cheap to recover at a world hit, marching the whole
 // depth buffer before also tracing the ray can cost more than the reuse.
@@ -137,8 +120,15 @@ float hy_survival(HySurface next,float3 beta) {
     float3 bound=beta*next.color*((1-next.metal)*next.transmit);
     return clamp(max(bound.r,max(bound.g,bound.b))*16,0.125f,1);
 }
-float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,
-                 inout uint seed,out float distance,out float source) {
+float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,
+                 inout uint seed,out float distance,out float source,out float2 link) {
+    link=0;
+    bool reuse=hy_reuse_receiver(m);
+    // A straight thin sheet has a deterministic second hit, even when
+    // its front reflection is stochastic. Curved/refraction paths and
+    // stochastically selected branches cannot use this signal.
+    bool straight=transmit && reuse && (m.boundary&6u)==0u;
+    bool mirror=ti_luma(m.f0)>0.5f;
     float3 beta=1,result=0;
     TiMedia media=ti_media(1);
 #if TI_POINT_PROGRAM
@@ -171,6 +161,10 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         float eta=edge.from_ior/edge.to_ior;
         float cosT;
         float f=ti_glass_fresnel(volume?vh:nv,eta,cosT);
+        // Match ti_interface_f. A thin sheet stands in for both boundaries
+        // and their internal reflections. A volume or a single oriented
+        // interface already has its own refraction event.
+        if(edge.op==0u)f=2*f/(1+f);
         float3 d;
         bool through=transmit||step>0;
         bool embedded=media.depth>0u;
@@ -193,11 +187,13 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
                 crossed++;
             }
         }else{
-            d=reflect(-v,micro);
+            // Joint probes pass their original direction. A half-vector
+            // round trip can move a grazing ray to another primitive.
+            d=joint&&step==0u?micro:reflect(-v,micro);
             float nl=dot(m.n,d);
             if(nl<=0 || dot(d,m.g)<=0)break;
-            float3 F=lerp(hy_fresnel(m.f0,vh),f.xxx,(1-m.metal)*m.transmit);
-            beta*=joint&&step==0u ? hy_cos_weight(m,v,d):F*hy_escape(m,nv,nl);
+            float3 F=hy_interface(m,vh,m.transmit,f);
+            beta*=joint&&step==0u ? hy_cos_weight(m,v,d)*hy_joint_weight(m,v,d):F*hy_escape(m,nv,nl);
         }
         if(!any(beta>0) || dot(d,d)<0.5f)break;
         d=normalize(d);
@@ -238,12 +234,15 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         if(screen){result+=beta*screenColor;break;}
         if(!found){result+=beta*hy_sky(d);break;}
         cone=ti_advance_cone(cone,len,m.rough*m.rough,through?eta:1);
+        float3 frontResponse=straight && step==0u?hy_interface(m,nv,m.transmit,f):0;
         h=next;
         v=-d;
         m=hy_decode(h,v,false,cone.x);
         bool follow=m.live>0 && m.transmit>0 && m.metal<1 && step<maxCross;
         float probability=1;
-        if(stochastic && follow && (m.boundary&2u)==0u){
+        if(sampledSheet && step==0u){
+            probability=rcp(float(HY_PROBE_PERIOD));
+        }else if(stochastic && follow && (m.boundary&2u)==0u){
             probability=hy_survival(m,beta);
             uint choice=hy_seed(p,0x3cb4fe91u+step*0x2c1b3c6du);
 #if HY_CONTINUE
@@ -253,12 +252,36 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         }
 #if HY_REFLECT_FIRST
         if(follow){
-            hy_defer((p.x+p.y*HY_SIZE.x)|HY_SPEC);
+            hy_resume((p.x+p.y*HY_SIZE.x)|HY_SPEC);
             break;
         }
 #endif
-        result+=beta*m.emission;
+        bool local=straight && step==0u && m.transmit==0;
+        float3 emission=beta*m.emission;
+        if(local && any(emission>0)) {
+            float2 packed=hy_link(HY_IR_BASE,emission);
+            if(packed.x>0) {
+                link=float2(-float(uint(packed.x)>>17u),packed.y);
+                emission=0;
+            }
+        }
+        result+=emission;
         if(m.live<=0)break;
+        if(local && link.x==0 && any(hy_diffuse(m)+m.f0>0)) {
+            // Factor out both lobes of the displayed pixel. Including the
+            // pane Fresnel keeps black receivers from erasing reflections.
+            float3 response=frontResponse+beta*(hy_diffuse(m)+hy_interface(m,abs(dot(m.n,v))));
+            uint3 q=uint3(clamp(response,0.025f,1)*255+0.5f);
+            // Two 9-bit coordinates, hemisphere and four bits of roughness
+            // fit in the 23 bits remaining after the response tag. REBLUR
+            // expects the specular width, not the width of diffuse light.
+            uint2 uv=uint2(saturate(hy_planar(m.n))*511+0.5f);
+            float weightBehind=ti_luma(beta*(hy_diffuse(m)+m.f0));
+            float weight=ti_luma(frontResponse);
+            float rough=lerp(sourceRoughness,m.rough,weightBehind/max(1.e-6f,weightBehind+weight));
+            uint normal=uv.x|(uv.y<<9u)|(uint(m.n.z<0)<<18u)|(uint(saturate(rough)*15+0.5f)<<19u);
+            link=float2(HY_RESPONSE_TAG-float(normal),q.x|(q.y<<8u)|(q.z<<16u));
+        }
         bool knownDiffuse=false;
 #if HY_FILTERED
         float3 lit;
@@ -267,14 +290,78 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
             if(knownDiffuse)result+=beta*lit;
         }
 #endif
-        result+=beta*hy_one_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse);
+        float3 irradiance;
+        // An image seen in a sharp mirror can itself be a glossy reflection.
+        // Continue the dominant glossy lobe. Keep virtual lights in NEE.
+        // Count visible emitters along this lobe only once, on the new ray.
+        bool glossy=sourceRoughness<0.08f && (!transmit || local) && step==0u && m.transmit==0 && hy_trace_specular(m)
+            && m.rough*m.rough<0.08f && ti_luma(m.f0)>=ti_luma(hy_diffuse(m));
+        bool terminal=false;
+#if !HY_SAMPLES
+        // When the first reflection sees a glossy opaque surface, a power
+        // draw for an emissive triangle can miss a narrow lobe. Connect it
+        // through its visible normals. Keep the original diffuse light draw.
+        terminal=!through && reuse && !glossy && m.transmit==0 && hy_trace_specular(m) &&
+                 settings.region.z>settings.features.w && media.depth==0u;
+#endif
+        // A dominant glossy lobe does not make the base black. A mirror
+        // can reveal a surface which has no primary diffuse probes.
+        bool mixedReflection=glossy && !transmit && !knownDiffuse && reuse && media.depth==0u &&
+                  m.back==0 && any(hy_diffuse(m)>0);
+        glossy=glossy || terminal;
+        bool matte=local && !glossy && any(hy_diffuse(m)>0) && media.depth==0u;
+        bool traceEmitters=false;
+#if !HY_SAMPLES
+        // Without a directionally resampled pool, a tiny luminous triangle
+        // may carry a very large inverse probability. Sample its solid angle
+        // with the BSDF continuation instead of a second competing estimate.
+        traceEmitters=matte && settings.region.z>settings.features.w;
+#endif
+        float3 direct=hy_sample_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse,irradiance,glossy,traceEmitters);
+        uint address=0;
+        if(reuse && !local && !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {
+            uint a=hy_claim_irradiance(m,h.position);
+            if(a!=0u) {
+                link=hy_link(a,beta*hy_diffuse(m));
+                if(link.x!=0) {
+                    hy_deposit(a,irradiance);
+                    // A strong, sharp reflector can reveal surfaces with
+                    // no camera probes. Take only a subset of samples for
+                    // the conditional diffuse mean. Count black samples too.
+                    uint phase=hy_seed(p>>3u,0xbad809acu);
+                    bool take=transmit?all((p&7u)==uint2(phase&7u,(phase>>3u)&7u)):
+                        mirror && (hy_seed(p,0xa5d6e389u)&1u)==0u;
+                    if(mixedReflection || (!glossy && take && media.depth==0u))address=a;
+                    direct=max(0,direct-hy_diffuse(m)*irradiance);
+                }
+            }
+        }
+        // A curved receiver seen directly behind the sheet cannot use a
+        // piecewise constant world-cell mean without showing cell edges.
+        if(glossy || address!=0u || matte){
+            uint extra=hy_seed(p,glossy?0x925c893fu:0x936a870cu);
+            bool sampled;
+            float3 indirect;
+            uint mode=glossy?HY_GLOSSY:(matte?HY_TRANSMITTED_MATTE:HY_MATTE);
+            if(traceEmitters)mode=HY_VISIBLE_EMITTERS;
+            if(terminal)mode=HY_SPECULAR_LIGHT;
+            if(mixedReflection)mode=HY_REFLECTED_MIXED;
+            float unusedT;
+            float3 extraLight=hy_extend(h,m,v,extra,mode,maxCross-crossed,sampled,indirect,unusedT,p);
+            // Only the diffuse part can be shared. Glossy samples stay
+            // local. An unclaimed cell keeps the complete sample here.
+            if(address!=0u)hy_deposit_indirect(address,indirect);
+            if(address==0u || !sampled)direct+=extraLight;
+        }
+        result+=beta*direct;
         if(!follow)break;
         beta/=probability;
         micro=hy_micro(m,v,hy_draw(seed));
     }
     return hy_clean(result);
 }
-void hy_shade(uint2 p,bool spec,bool glass,bool joint) {
+void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
+    float4 links=0;
     float3 r=0,t=0;
     float hit=0,source=0;
     HySurface m=hy_load(gbuf,p);
@@ -286,13 +373,12 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint) {
     float3 v=normalize(HY_CAMERA-h.position);
     uint seed=hy_seed(p,0xa1c569afu);
     float3 micro=hy_micro(m,v,hy_draw(seed));
-    // The third random dimension selects the sparse ray in hy_job.
+    // The third random dimension selects the sparse ray in hy_prepare.
     if(spec)seed+=0x9e3779b9u;
     if(joint) {
         seed=hy_seed(p,0x8ca02747u);
         float2 u=hy_draw(seed);
-        float3 d=hy_cone(m.n,sqrt(1-u.y),u.x);
-        micro=hy_unit(v+d,m.n);
+        micro=hy_joint_direction(p,m,v,u);
     }
     // In Beauty, transmitted highlights would bypass specular reconstruction
     // entirely if the separate diagnostic layer were added after the filter.
@@ -300,6 +386,16 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint) {
     bool combined=spec && glass && TI_RAW(23u).z!=0u && TI_RAW(23u).y==2u && m.depth<HY_NRD_RANGE;
     float transHit=0;
     uint first=spec?0u:1u,last=glass?1u:0u;
+    float3 rear=0;
+#if HY_FILTERED
+    if(hy_rear_candidate(m)) {
+        float4 sampleBehind=TI_LOAD(bounce_ray,p);
+        if(sampleBehind.w<0) {
+            last=0u;
+            rear=sampleBehind.rgb;
+        }
+    }
+#endif
     float probability=1;
     // Mirror-like interfaces and full density keep both paths. For a rough
     // interface choose one lobe using an independent dimension. Both have
@@ -315,40 +411,39 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint) {
     }
     [loop]for(uint branch=first;branch<=last;++branch){
         float len,kind;
-        float3 value=hy_follow(p,h,m,v,micro,branch==1u,joint,seed,len,kind);
-        if(branch==0u){ r=value;hit=len;source=kind; }
-        else { t=value;transHit=len; }
+        float2 link;
+        float3 value=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,seed,len,kind,link);
+        if(branch==0u){ r=value;hit=len;source=kind;links.xy=link; }
+        else { t=value;transHit=len;links.zw=link; }
     }
     if(combined){
-        if(ti_luma(t)>ti_luma(r))hit=transHit;
+        // A noisy luminance comparison would switch the hit-distance
+        // guide between the foreground reflection and the glass interior.
+        if(hit<=0)hit=transHit;
         r=(r+t)/probability;
         t=0;
     }
-    feedback_out[p]=hy_reflected(r,hit,source);
-    if(glass)TI_STORE(p,float4(t,0));
+    feedback_out[p]=hy_reflected(r+rear,hit,source);
+    // In the combined signal the transmission plane is otherwise unused.
+    if(hy_reuse_receiver(m))TI_STORE(p,links);
+    else if(glass)TI_STORE(p,float4(t,0));
 }
 void hy_optics(uint2 launch) {
     uint index=hy_task_index(launch);
 #if HY_CONTINUE
     if(index>=next_queue.Load(12u))return;
-    uint item=next_queue.Load(16u+4u*index);
+    uint item=next_queue.Load(16u+4u*hy_continuation_index(index));
 #else
     if(index>=next_queue.Load(8u))return;
     uint item=next_queue.Load(16u+4u*(HY_SIZE.x*HY_SIZE.y+index));
 #endif
     uint2 p=hy_coord(item&HY_PIXEL_MASK);
-    // No flags denotes a joint probe which reached another interface.
+    // Neither spec nor glass denotes a probe that reached another interface.
     bool resume=(item&(HY_GLASS|HY_SPEC))==0u;
 #if HY_REFLECT_FIRST
-    // The joint cosine query already classified its hit as transmissive.
-    // Send it straight to the medium walker instead of querying it twice.
-    if((item&HY_GLASS)!=0u || resume) {
-        hy_defer(item);
-        TI_STORE(p,float4(0,0,0,0));
-        return;
-    }
-    hy_shade(p,true,false,false);
+    // Glass primaries and resumed probes already occupy the back.
+    hy_shade(p,true,false,false,false);
 #else
-    hy_shade(p,resume||(item&HY_SPEC)!=0u,(item&HY_GLASS)!=0u,resume);
+    hy_shade(p,resume||(item&HY_SPEC)!=0u,(item&HY_GLASS)!=0u,resume,(item&HY_SAMPLED_SHEET)!=0u);
 #endif
 }
