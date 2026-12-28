@@ -121,21 +121,42 @@ pub(in crate::native) struct Corners {
 // Vulkan ray traversal uses the hierarchical microtriangle order. Interleave
 // edge parity and orientation bits, visiting both halves of interior cells.
 // https://docs.vulkan.org/spec/latest/chapters/raytraversal.html
-fn index(u: usize, v: usize, upper: usize) -> usize {
+const fn index(u: usize, v: usize, upper: usize) -> usize {
     let even = (u ^ (u + v + upper)) & (N - 1);
     let toggles = (u ^ v) & even;
     let mut parity = toggles;
-    for shift in [1, 2, 4] {
-        parity ^= parity >> shift;
-    }
+    parity ^= parity >> 1;
+    parity ^= parity >> 2;
+    parity ^= parity >> 4;
     let odd = ((parity ^ u) & !even) | toggles;
     let mut result = 0;
-    for bit in 0..LEVEL {
+    let mut bit = 0;
+    while bit < LEVEL {
         result |= ((even >> bit) & 1) << (2 * bit);
         result |= ((odd >> bit) & 1) << (2 * bit + 1);
+        bit += 1;
     }
     result
 }
+
+// Inverse of index(), shared by all charts. Four consecutive entries
+// are the children of one parent and occupy exactly one output byte.
+static MICRO_TRIANGLES: [[u8; 3]; N * N] = {
+    let mut slots = [[0; 3]; N * N];
+    let mut v = 0;
+    while v < N {
+        let mut u = 0;
+        while u + v < N {
+            slots[index(u, v, 0)] = [u as u8, v as u8, 0];
+            if u + v + 1 < N {
+                slots[index(u, v, 1)] = [u as u8, v as u8, 1];
+            }
+            u += 1;
+        }
+        v += 1;
+    }
+    slots
+};
 
 // For 0/1 corner UVs each component is constant, one barycentric
 // coordinate, or its complement. A microtriangle fits in one UV tile.

@@ -27,7 +27,7 @@ HySurface hy_decode(TiHit hit,float3 v,bool primary,float diameter) {
     return m;
 }
 #if HY_GBUFFER
-void hy_gbuffer(uint2 p) {
+HySurface hy_gbuffer(uint2 p) {
     float4 position=TI_LOAD(receivers,hy_plane(p,3));
     HySurface m=(HySurface)0;
     if(position.w>0) {
@@ -39,11 +39,23 @@ void hy_gbuffer(uint2 p) {
         h.obj=uint(face.x); h.prim=uint(face.y); h.uv=face.zw;
         m=hy_decode(h,normalize(HY_CAMERA-h.position),true,ti_camera_cone(h.position).x);
     }
+#if HY_NRD_GUIDES
+    hy_denoise_guides(p,m);
+#endif
     TI_STORE(p,float4(m.n,m.depth));
+#if HY_COMPACT
+    // 14-bit object, 10-bit material, three interface flags and liveness.
+    // Bit 28 keeps the bitcast finite and normal for every payload.
+    uint payload=0x10000000u|(uint(m.slot)<<14u)|(uint(m.row)<<4u)|(m.boundary<<1u)|uint(m.live);
+    TI_STORE(hy_tile(p,1),float4(m.color,asfloat(payload)));
+    TI_STORE(hy_tile(p,2),float4(m.emission,0));
+#else
     TI_STORE(hy_tile(p,1),float4(m.color,m.metal));
     TI_STORE(hy_tile(p,2),float4(m.f0,m.rough));
     TI_STORE(hy_tile(p,3),float4(m.emission,m.transmit));
     TI_STORE(hy_tile(p,4),float4(m.g,m.eta));
     TI_STORE(hy_tile(p,5),float4(m.back,m.row,m.live+2*float(m.boundary),m.slot));
+#endif
+    return m;
 }
 #endif

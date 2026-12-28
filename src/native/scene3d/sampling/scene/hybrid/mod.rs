@@ -252,6 +252,24 @@ impl Renderer {
                 .set_viewport_environment(None, settings.environment)?;
         }
         let palette = state.hits.sync_palette(scene, false)?;
+        let world = if backend == Intersection::Software {
+            World::Compute(software::Scene::prepare(&mut state.software, ctx, scene)?)
+        } else {
+            state.software = None;
+            World::Device(scene.transport_queries(&mut state.queries)?)
+        };
+        let query = world.bound();
+        let material = state.hits.hybrid_palette()?;
+        // Slot and material numbers in compact G-buffers are always lossless.
+        // An authored point program can change a lobe even with the same atlas.
+        let compact = material.standard
+            && material.point_dielectric
+            && material.program.is_none()
+            && frame::fits_compact(query.instances().len(), scene.materials.len());
+        let layout_changed =
+            state
+                .render
+                .configure_surfaces(&self.device, shading_size, compact)?;
         let changed = state.lights.update(&rest)?;
         state
             .lights
@@ -262,7 +280,8 @@ impl Renderer {
         // The directional key is evaluated again at every receiver and is
         // never part of the reservoir's emitter ID space. Animating the sun
         // must not keep restarting all temporal filters on their first frame.
-        if changed
+        if layout_changed
+            || changed
             || state.key.is_some() != key.is_some()
             || palette != PaletteChange::Unchanged
             || !settings.shares_history(&state.settings)
@@ -283,13 +302,6 @@ impl Renderer {
         } else {
             (vp, [0.; 2])
         };
-        let world = if backend == Intersection::Software {
-            World::Compute(software::Scene::prepare(&mut state.software, ctx, scene)?)
-        } else {
-            state.software = None;
-            World::Device(scene.transport_queries(&mut state.queries)?)
-        };
-        let query = world.bound();
         let camera = PrimaryCamera {
             view_projection: vp,
             mask: super::CAMERA_MASK,
@@ -305,6 +317,7 @@ impl Renderer {
         });
         let input = frame::Input {
             scene: query,
+            properties: compact.then_some(scene.materials),
             view,
             projection,
             primary: camera,

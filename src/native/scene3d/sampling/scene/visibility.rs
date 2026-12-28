@@ -499,6 +499,15 @@ impl GpuVisibility {
         )?;
         Ok(Some(batch.submit()?))
     }
+    // Surface classification is available after sync_palette. The pixel
+    // results exposed by palette() remain gated on a valid primary pass.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn hybrid_palette(&self) -> Result<&super::material::Evaluation> {
+        self.material
+            .as_ref()
+            .ok_or_else(|| invalid("missing hybrid palette"))
+    }
+
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) fn hybrid_primary(
         &mut self,
@@ -517,10 +526,7 @@ impl GpuVisibility {
         {
             // Rasterization needs only the uploaded material classification.
             // The current hit/material pair is published after resolving the IDs.
-            let palette = self
-                .material
-                .as_ref()
-                .ok_or_else(|| invalid("missing hybrid palette"))?;
+            let palette = self.hybrid_palette()?;
             let (draw, count) = pass.draw(scene, camera, bits, &palette.solid_rows)?;
             jobs.push(draw.measured("Hybrid visibility", started, count));
             Some((pass.ids(), bits))

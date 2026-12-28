@@ -189,8 +189,9 @@ pub struct Settings {
     pub occlusion: Occlusion,
     pub shadows: Denoiser,
     pub specular: Denoiser,
-    /// Filter the diffuse part of reservoir direct light independently.
-    /// NRD uses RELAX when available and spatial filtering otherwise.
+    /// Filter diffuse reservoir lighting. When available, RELAX also filters
+    /// the indirect diffuse signal in the combined view. The spatial fallback
+    /// filters reservoir lighting only.
     pub diffuse: Denoiser,
     /// Per-filter controls for NRD and local reconstruction.
     pub filters: super::FilterSettings,

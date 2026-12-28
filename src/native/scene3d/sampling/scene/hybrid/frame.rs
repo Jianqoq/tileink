@@ -4,6 +4,7 @@ use super::super::{
     GpuLights, GpuVisibility, Light, LightKind, Result, SamplingDevice, TraceScene, invalid,
 };
 use super::Denoiser;
+use super::program::{Cutouts, LightingTypes, Surface};
 use super::{
     Mat4, Previous, PrimaryCamera, Settings, View,
     program::{Pass, Programs},
@@ -15,6 +16,7 @@ use std::time::Instant;
 
 pub(super) struct Input<'a> {
     pub scene: &'a dyn TraceScene,
+    pub properties: Option<&'a [super::pbr::Material]>,
     pub view: View,
     pub projection: Mat4,
     pub primary: PrimaryCamera,
@@ -27,6 +29,11 @@ pub(super) struct Input<'a> {
     pub lights: &'a GpuLights,
 }
 
+// surface.hlsli uses 14 slot bits and 10 material bits in a finite f32.
+pub(super) const fn fits_compact(slots: usize, rows: usize) -> bool {
+    slots <= 1 << 14 && rows > 0 && rows <= 1 << 10
+}
+
 struct Images {
     g: NativeTexture,
     reservoirs: NativeTexture,
@@ -34,7 +41,7 @@ struct Images {
 impl Images {
     fn new(device: &SamplingDevice, [w, h]: [u32; 2]) -> Result<Self> {
         Ok(Self {
-            g: texture(device, [3 * w, 2 * h])?,
+            g: texture(device, [3 * w, h])?,
             reservoirs: texture(device, [w, 2 * h])?,
         })
     }
@@ -44,12 +51,13 @@ pub(super) struct Lighting {
     programs: Programs,
     current: Images,
     previous: Images,
-    spatial: NativeTexture,
     direct: NativeTexture,
     ambient: NativeTexture,
     probes: Option<super::probes::Probes>,
+    queue: super::probes::Work,
     base: NativeTexture,
     optics: Option<[NativeTexture; 2]>,
+    rays: NativeTexture,
     color: NativeTexture,
     aa: super::reconstruction::Reconstruction,
     filters: super::denoise::Filters,
@@ -206,7 +214,11 @@ impl Input<'_> {
         .map(f32::to_bits);
         raw[23] = [
             active[0] as u32,
-            active[1] as u32,
+            if s.view == super::ViewMode::ReflectionSource {
+                s.specular as u32
+            } else {
+                active[1] as u32
+            },
             u32::from(s.view == super::ViewMode::Beauty),
             active[2] as u32,
         ];
@@ -222,7 +234,17 @@ impl Input<'_> {
             }
             let table = program.table.borrow();
             raw[33][0] = table.len() as u32;
+            raw[33][3] = 1;
             raw.extend_from_slice(&table);
+        }
+        if let Some(properties) = self.properties {
+            // Compact surfaces exclude graphs, varying lobes and point programs.
+            // Use the same fixed precision as the material table.
+            raw.extend(
+                properties
+                    .iter()
+                    .map(|m| [m.roughness, m.ior, m.specular, m.transmission].map(f32::to_bits)),
+            );
         }
         Ok(bytemuck::cast_slice(&raw).to_vec())
     }
@@ -238,26 +260,45 @@ impl Lighting {
             programs: Programs::default(),
             current: Images::new(device, size)?,
             previous: Images::new(device, size)?,
-            spatial: texture(device, [w, h * 2])?,
             direct: texture(device, [w, h * 2])?,
             ambient: texture(device, size)?,
             probes: None,
+            queue: super::probes::Work::new(device, size)?,
             base: texture(device, size)?,
             optics: None,
+            rays: texture(device, size)?,
             color: texture(device, size)?,
             aa: super::reconstruction::Reconstruction::default(),
             filters: super::denoise::Filters::default(),
             active: [Denoiser::Off; 3],
         })
     }
+    pub fn configure_surfaces(
+        &mut self,
+        device: &SamplingDevice,
+        [w, h]: [u32; 2],
+        compact: bool,
+    ) -> Result<bool> {
+        let size = [3 * w, if compact { h } else { 2 * h }];
+        if self.current.g.size == size {
+            return Ok(false);
+        }
+        // Allocate the entire new pair before invalidating the old history.
+        let current = texture(device, size)?;
+        let previous = texture(device, size)?;
+        self.current.g = current;
+        self.previous.g = previous;
+        Ok(true)
+    }
     pub fn bytes(&self) -> u64 {
         let bytes = |t: &NativeTexture| u64::from(t.size[0]) * u64::from(t.size[1]) * 16;
         2 * (bytes(&self.current.g) + bytes(&self.current.reservoirs))
-            + bytes(&self.spatial)
             + bytes(&self.direct)
             + bytes(&self.ambient)
+            + self.queue.bytes()
             + self.probes.as_ref().map_or(0, super::probes::Probes::bytes)
             + bytes(&self.base)
+            + bytes(&self.rays)
             + self
                 .optics
                 .as_ref()
@@ -290,6 +331,30 @@ impl Lighting {
         let mut layout = input.scene.descriptors();
         layout.pages = palette.pages_count();
         let settings = input.settings;
+        let opacity = input.scene.opacity();
+        self.programs.types = LightingTypes {
+            compact: input.properties.is_some(),
+            surface: if !palette.standard || !palette.point_color {
+                Surface::General
+            } else if palette.point_dielectric {
+                Surface::PointDielectric
+            } else {
+                Surface::PointColor
+            },
+            cutouts: if layout.software || !opacity.point_cutouts() {
+                Cutouts::General
+            } else if opacity.has_uv_table() {
+                Cutouts::IndexedPoint
+            } else {
+                Cutouts::Point
+            },
+            directional: lights.directional_analytics(),
+            flat_sky: lights
+                .extra
+                .environment
+                .as_ref()
+                .is_some_and(|s| s.extent == [1, 1, 0, 0]),
+        };
         let mut cfg = lights.lighting_params(size);
         cfg[0][2] = set.active;
         cfg[0][3] = input.index;
@@ -355,121 +420,135 @@ impl Lighting {
             geometry,
             lighting: [emitters, distribution, sky],
         };
-        let g = frame.run(&mut b, Pass::GBuffer, &[receivers], &self.current.g)?;
+        let guides = self.filters.begin(&mut b, input)?;
         let (old_g, old_r) = if input.previous.is_some() {
             (
                 b.import_texture(&self.previous.g)?,
                 b.import_texture(&self.previous.reservoirs)?,
             )
         } else {
-            (g, receivers)
+            (receivers, receivers)
         };
-        let initial = frame.run(
+        let initial = b.overwrite_texture(&self.current.reservoirs)?;
+        let mut attrs = vec![receivers, old_g, old_r, initial];
+        if let Some(t) = &guides {
+            attrs.extend(t.guides);
+        }
+        let g = frame.run(
             &mut b,
-            Pass::Initial,
-            &[receivers, g, old_g, old_r],
-            &self.current.reservoirs,
+            Pass::GBuffer(guides.is_some()),
+            &attrs,
+            &self.current.g,
         )?;
-        let selected = if settings.direct.neighbors > 0 && settings.direct.spatial_radius > 0. {
-            frame.run(
-                &mut b,
-                Pass::Spatial,
-                &[receivers, g, initial],
-                &self.spatial,
-            )?
-        } else {
-            initial
+        let signal = |i: usize| {
+            guides
+                .as_ref()
+                .filter(|_| self.active[i] == Denoiser::Nrd)
+                .map(|t| t.input)
         };
-        let direct = frame.run(
-            &mut b,
-            Pass::Direct,
-            &[receivers, g, selected],
-            &self.direct,
-        )?;
-        let guides = self
+        let mut di = vec![receivers, g, initial];
+        di.extend(signal(0));
+        let direct = frame.run(&mut b, Pass::Direct(di.len() > 3), &di, &self.direct)?;
+        let shadow = self
             .filters
-            .begin(&mut b, &mut frame, input, receivers, g)?;
-        let shadow = self.filters.record(
-            &mut b,
-            &mut frame,
-            guides.as_ref(),
-            Signal::Penumbra,
-            [g, direct],
-        )?;
+            .record(&mut b, guides.as_ref(), Signal::Penumbra)?;
+        let queue = self.queue.reset(&mut b)?;
+        let reflect = b.overwrite_texture(&self.rays)?;
+        let mut ao = vec![receivers, g, direct, queue, reflect];
+        // With cascades we can reuse one RELAX pass for both diffuse signals.
+        // Wait for the grid to finish before writing the shared input.
+        if settings.indirect.levels == 0 {
+            ao.extend(signal(2));
+        }
         let ambient = frame.run_with_filter(
             &mut b,
-            Pass::Ambient(shadow.is_some()),
-            &[receivers, g, direct],
+            Pass::Ambient(shadow.is_some(), ao.len() > 5),
+            &ao,
             shadow,
             &self.ambient,
         )?;
-        let indirect = if settings.indirect.levels > 0 {
+        let (grid, bounce_ray) = if settings.indirect.levels > 0 {
             let probes =
                 super::probes::Probes::acquire(&mut self.probes, device, size, settings.indirect)?;
             let grid = probes.reset(&mut b)?;
-            let ray = frame.run(&mut b, Pass::Probe, &[receivers, g, grid], &probes.ray)?;
+            let ray = frame.run(
+                &mut b,
+                Pass::Probe,
+                &[receivers, g, grid, queue, reflect],
+                &probes.ray,
+            )?;
             for level in (0..settings.indirect.levels).rev() {
                 let params = b.buffer(bytemuck::bytes_of(&[level, 0, 0, 0]).to_vec())?;
                 let merge = frame.programs.get(Pass::Merge, size, layout, None)?;
                 b.record(merge, &[config, raw, receivers, g, grid, params])?;
             }
-            frame.run(
-                &mut b,
-                Pass::Gather,
-                &[receivers, g, grid, ray],
-                &probes.irradiance,
-            )?
+            (Some(grid), ray)
         } else {
             self.probes = None;
-            ambient
+            (None, ambient)
         };
+        if let (Some(grid), Some(input)) = (grid, signal(2)) {
+            frame.multi(
+                &mut b,
+                Pass::DiffuseSignal,
+                &[g, direct, ambient, receivers, grid, bounce_ray, input],
+            )?;
+        }
         // Ambient has consumed the transient SIGMA output.
-        let diffuse = self.filters.record(
-            &mut b,
-            &mut frame,
-            guides.as_ref(),
-            Signal::Diffuse,
-            [g, direct],
-        )?;
+        let diffuse = self
+            .filters
+            .record(&mut b, guides.as_ref(), Signal::Diffuse)?;
+        let mut base_inputs = vec![g, direct, ambient, receivers];
+        if let Some(grid) = grid {
+            base_inputs.extend([grid, bounce_ray]);
+        }
         let base = frame.run_with_filter(
             &mut b,
-            Pass::Base(diffuse.is_some()),
-            &[g, direct, ambient, indirect, receivers],
+            Pass::Base {
+                diffuse: diffuse.is_some(),
+                indirect: grid.is_some(),
+            },
+            &base_inputs,
             diffuse,
             &self.base,
         )?;
         let (optical, resolved) = if settings.reflections.is_some() {
             if self.optics.is_none() {
-                self.optics = Some([
-                    texture(device, [size[0], 2 * size[1]])?,
-                    texture(device, size)?,
-                ]);
+                self.optics = Some([texture(device, size)?, texture(device, size)?]);
             }
             let pair = self
                 .optics
                 .as_ref()
                 .ok_or_else(|| invalid("missing hybrid optics"))?;
-            let optical = frame.run(&mut b, Pass::Optics, &[receivers, g, base], &pair[0])?;
-            let resolved = frame.run(&mut b, Pass::Resolve, &[g, optical], &pair[1])?;
+            let optical = frame.run_with_filter(
+                &mut b,
+                Pass::Optics(diffuse.is_some()),
+                &[receivers, g, base, queue, reflect],
+                diffuse,
+                &pair[0],
+            )?;
+            let resolved = if settings.view == super::ViewMode::ReflectionSource {
+                // Return the actual source of each traced ray. Filtering or
+                // interpolating labels would invent hits on unsampled pixels.
+                reflect
+            } else {
+                let mut args = vec![g, reflect];
+                args.extend(signal(1));
+                frame.run(&mut b, Pass::Resolve(args.len() > 2), &args, &pair[1])?
+            };
             (optical, resolved)
         } else {
             self.optics = None;
             (direct, base)
         };
-        // Base has consumed RELAX. The same scratch images can now hold REBLUR.
-        let specular = self.filters.record(
-            &mut b,
-            &mut frame,
-            guides.as_ref(),
-            Signal::Specular,
-            [g, resolved],
-        )?;
+        // Base and Optics have consumed RELAX. REBLUR can reuse its scratch images.
+        let specular = self
+            .filters
+            .record(&mut b, guides.as_ref(), Signal::Specular)?;
         let hdr = frame.run_with_filter(
             &mut b,
             Pass::Compose(specular.is_some()),
-            &[
-                receivers, g, selected, direct, ambient, indirect, base, optical, resolved,
-            ],
+            &[receivers, g, direct, ambient, base, optical, resolved],
             specular,
             &self.color,
         )?;
@@ -483,5 +562,18 @@ impl Lighting {
         jobs.push(b.submit()?.measured("Hybrid lighting", start, 0));
         std::mem::swap(&mut self.previous, &mut self.current);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fits_compact;
+
+    #[test]
+    fn hybrid_surface_tag_requires_lossless_ids() {
+        assert!(fits_compact(16384, 1024));
+        assert!(!fits_compact(16385, 1));
+        assert!(!fits_compact(1, 1025));
+        assert!(!fits_compact(1, 0));
     }
 }

@@ -375,9 +375,9 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
 // The sun/sky continuation has no medium, panel, mesh emitter or ray
 // differential that could consume geometry before material evaluation.
 #define TI_RESOLVE_AT_MATERIAL ((TI_LOCAL_CONE && TI_SINGLE_CUTOUT) || TI_DISTANT_PATH)
-// Share the attribute fetch with footprint projection. Keep the early
-// plane on mixed-stride DXIL paths where decoding can be more expensive.
-#if TI_HIT_DRIVEN && (defined(__spirv__) || TI_UNIFORM_POSE_STRIDE)
+// The point-sampled open-surface path needs no hit plane until shading.
+// Resolve it with the vertex attributes to avoid decoding the triangle twice.
+#if TI_HIT_DRIVEN && (defined(__spirv__) || TI_UNIFORM_POSE_STRIDE || TI_OPEN_HIT)
 #define TI_DEFER_HIT_PLANE 1
 #endif
 void ti_resolve_edges(inout TiHit h,float3 d,bool anchor,float3 a,float3 e,float3 f){
@@ -438,8 +438,8 @@ void ti_query_segment(inout TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q, RayDesc ray,
 #endif
     uint flags=source.x==0xffffffffu?primary_flags:RAY_FLAG_FORCE_NON_OPAQUE;
     q.TraceRayInline(scene_as,flags|(any_blocker?RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH:0),mask,ray);
-#if TI_HIT_QUEUE && TI_SURFACE_OFFSET && !defined(__spirv__)
-    // On DXIL keep the contact state out of the ordinary traversal loop.
+#if TI_HIT_QUEUE && TI_SURFACE_OFFSET && !defined(__spirv__) && !TI_OPEN_HIT
+    // Closed media carry more contact state. The open path uses one loop.
     // A separated origin removes the departure test, never the alpha test.
     [branch]if(source.x==~0u && enclosing==~0u){
         while(q.Proceed()){

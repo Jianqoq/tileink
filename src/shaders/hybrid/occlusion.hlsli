@@ -1,9 +1,8 @@
 // The horizon integral is evaluated analytically in each camera slice.
 // Integrate (a*cos(t) + b*sin(t))*sin(t) over the visible normal hemisphere.
-float hy_arc(float a,float b,float upper){
-    float x=min(upper,clamp(atan2(b,max(a,1.e-7f))+HY_PI*0.5f,0,HY_PI));
-    float s,c;sincos(2*x,s,c);
-    return max(0,0.25f*(a*(1-c)+b*(2*x-s)));
+float hy_arc(float a,float b,float h){
+    float s2=saturate(1-h*h);
+    return max(0,0.5f*(a*s2+b*(acos(h)-h*sqrt(s2))));
 }
 float hy_gtao(uint2 p,float3 pos,HySurface m,float radius){
     float width=hy_pixel_width(m.depth);
@@ -17,7 +16,10 @@ float hy_gtao(uint2 p,float3 pos,HySurface m,float radius){
     uint span=HY_AO_HALF==0 ? 5u : 2u*uint(HY_AO_HALF)+1u;
     uint2 strata=(2u*p.x+uint2(1u,span-1u)*p.y)%span;
     float2 phase=(float2(span*strata+strata.yx)+0.5f)/float(span*span);
-    const uint slices=3u,steps=8u;
+    // Oblique receivers compress the horizon across a pixel footprint.
+    // Keep all three slices there and wherever the spatial filter is narrow.
+    uint slices=HY_AO_HALF>=2 && a>=0.5f ? 1u : 3u;
+    const uint steps=8u;
     float open=0,visible=0;
     float3 dx=float3(asfloat(TI_RAW(7u).x),asfloat(TI_RAW(8u).x),asfloat(TI_RAW(9u).x))/HY_SIZE.x;
     float3 dy=-float3(asfloat(TI_RAW(7u).y),asfloat(TI_RAW(8u).y),asfloat(TI_RAW(9u).y))/HY_SIZE.y;
@@ -25,31 +27,32 @@ float hy_gtao(uint2 p,float3 pos,HySurface m,float radius){
         float s,c;sincos((i+phase.x)*(HY_PI/slices),s,c);
         float3 v=c*dx+s*dy;
         float3 tangent=hy_unit(v-view*dot(view,v),hy_axis(view));
+        float bt=dot(m.n,tangent);
+        float bound=-bt*rsqrt(max(1.e-10f,a*a+bt*bt));
+        open+=a+bt*asin(clamp(-bound,-1,1));
         [unroll]for(int side=-1;side<=1;side+=2){
-            float b=side*dot(m.n,tangent);
-            float start=-b*rsqrt(max(1.e-10f,a*a+b*b));
+            float b=side*bt;
+            float start=side*bound;
             float horizon=start;
             float offset=frac(phase.y+0.618033989f*i+(side>0?0.5f:0));
-            [loop]for(uint j=0;j<steps;j++){
+            [unroll]for(uint j=0;j<steps;j++){
                 float t=(j+offset)/steps;
                 // Blend linear and quadratic spacing. Pure quadratic
                 // leaves long gaps in the outer part of a grazing slice.
                 float distance=lerp(1.0f,pixels,0.5f*t*(1+t));
                 float2 q=round(float2(p)+side*float2(c,s)*distance);
-                if(!hy_inside(q))break;
-                float4 hit=TI_LOAD(receivers,hy_plane(uint2(q),3u));
-                if(hit.w==0)continue;
+                bool valid=all(q>=0) && all(q<HY_SIZE);
+                float4 hit=TI_LOAD(receivers,hy_plane(uint2(clamp(q,0,float2(HY_SIZE-1u))),3u));
                 float3 delta=hit.xyz-pos;
                 float d2=dot(delta,delta);
                 // Rounding the tap to a texel center changes its azimuth.
                 // A coplanar point never raises the geometric horizon.
-                if(!(d2>0 && d2<radius*radius) || dot(delta,m.g)<=width*0.001f)continue;
+                valid=valid && hit.w!=0 && d2>0 && d2<radius*radius && dot(delta,m.g)>width*0.001f;
                 float cosine=clamp(dot(delta,view)*rsqrt(d2),-1,1);
                 float fade=saturate(2*(1-d2/(radius*radius)));
-                horizon=max(horizon,lerp(start,cosine,fade));
+                horizon=max(horizon,valid?lerp(start,cosine,fade):start);
             }
-            open+=hy_arc(a,b,HY_PI);
-            visible+=hy_arc(a,b,acos(clamp(horizon,-1,1)));
+            visible+=hy_arc(a,b,clamp(horizon,-1,1));
         }
     }
     return open>1.e-5f?saturate(visible/open):1;
@@ -114,14 +117,57 @@ float hy_key_filter(uint2 p,HySurface m,float3 origin,float vis){
     return sum/weight;
 }
 #endif
+bool hy_job(uint2 p,HySurface m,out bool spec,out bool glass,out bool present) {
+    glass=m.live>0 && m.transmit>0 && TI_RAW(20u).w>0;
+    present=hy_trace_specular(m);
+    spec=false;
+    if(present){
+        uint seed=hy_seed(p,0xa1c569afu);
+        seed+=2u*0x9e3779b9u;
+        float rate=lerp(1,asfloat(TI_RAW(20u).z),smoothstep(0.08f,0.55f,m.rough));
+        // Keep a deterministic representative in every 2x2 group
+        // even at minimum density. Never mark a skipped ray as black.
+        uint2 representative=hy_probe_anchor(p);
+        HySurface neighbor=hy_load(gbuf,representative);
+        float4 kernel=HY_SPEC_KERNEL;
+        bool covered=neighbor.row==m.row && neighbor.slot==m.slot &&
+            dot(neighbor.n,m.n)>kernel.y && abs(neighbor.metal-m.metal)<=kernel.w &&
+            abs(neighbor.rough-m.rough)<=kernel.z && hy_trace_specular(neighbor) &&
+            abs(neighbor.depth-m.depth)<=4*m.depth/max(1.f,float(HY_SIZE.y)*asfloat(TI_RAW(22u).w));
+        spec=(!covered || glass || TI_RAW(23u).y==0u || all(p==representative) || hy_next(seed)<saturate((rate*4-1)/3));
+    }
+    return spec||glass;
+}
+void hy_prepare(uint2 p,HySurface m) {
+    uint id=p.x+p.y*HY_SIZE.x;
+    bool spec,glass,present;
+    bool active=hy_job(p,m,spec,glass,present);
+    bool joint=spec && hy_joint(m);
+    if(TI_RAW(0u).w!=0u){
+        uint2 anchor=hy_probe_anchor(p);
+        bool diffuse=any(hy_diffuse(m)>0);
+        float pitch=asfloat(TI_RAW(21u).x);
+        bool share=any(anchor!=p) && all(hy_home(p,pitch)==hy_home(anchor,pitch)) && any(hy_diffuse(hy_load(gbuf,anchor))>0);
+        if(diffuse && (!share||joint))
+            hy_enqueue_probe(joint?id|HY_JOINT:id,(hy_seed(p,0xb3294a4u)&7u)==0u);
+    }
+    if(TI_RAW(21u).w!=0u && !joint){
+        if(active)hy_enqueue_optics(id|(glass?HY_GLASS:0u)|(spec?HY_SPEC:0u));
+        else feedback_out[p]=float4(0,0,0,present?-1:0);
+    }
+}
 void hy_ambient(uint2 p){
     HySurface m=hy_load(gbuf,p);
+    hy_prepare(p,m);
+#if HY_PACK_SIGNAL
+    hy_diff_signal(p);
+#endif
     float4 r=asfloat(TI_RAW(5u));
     float ao=1,contact=1,vis=TI_LOAD(sunlight,p).w;
     if(m.live>0) {
         float3 origin=TI_LOAD(receivers,hy_plane(p,3)).xyz;
         ao=hy_gtao(p,origin,m,r.x);
-        contact=hy_contact(p,origin,m,r.y,r.z);
+        [branch] if(r.y>0)contact=hy_contact(p,origin,m,r.y,r.z);
 #if HY_FILTERED
         // Apply the coverage of transmitting layers to the reconstructed
         // binary shadow. Only an opaque hit belongs to the binary mask.

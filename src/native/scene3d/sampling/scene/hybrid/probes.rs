@@ -9,7 +9,6 @@ use crate::{
 
 pub(super) struct Probes {
     pub ray: NativeTexture,
-    pub irradiance: NativeTexture,
     clear: ShaderPipeline,
     buffer: Buffer,
     bytes: u32,
@@ -48,7 +47,6 @@ impl Probes {
                 buffer: Buffer::new(adapter, bytes as usize).map_err(NativeError::Recording)?,
                 clear: super::super::photons::clear_buckets([256, bytes / 4096])?,
                 ray: texture(d, size)?,
-                irradiance: texture(d, size)?,
                 bytes,
             });
         }
@@ -66,7 +64,42 @@ impl Probes {
         Ok(res)
     }
     pub fn bytes(&self) -> u64 {
-        u64::from(self.bytes) + u64::from(self.ray.size[0]) * u64::from(self.ray.size[1]) * 32
+        u64::from(self.bytes) + u64::from(self.ray.size[0]) * u64::from(self.ray.size[1]) * 16
+    }
+}
+
+pub(super) struct Work {
+    clear: ShaderPipeline,
+    buffer: Buffer,
+    bytes: u32,
+}
+
+impl Work {
+    pub fn new(device: &SamplingDevice, [w, h]: [u32; 2]) -> Result<Self> {
+        let adapter = &device.context.adapter;
+        let bytes = w
+            .checked_mul(h)
+            .and_then(|n| n.checked_mul(8))
+            .and_then(|n| n.checked_add(16))
+            .filter(|&n| n <= adapter.limits().storage_buffer_bytes)
+            .ok_or_else(|| invalid("hybrid work list exceeds device limits"))?;
+        Ok(Self {
+            clear: super::super::photons::clear_buckets([1, 1])?,
+            buffer: Buffer::new(adapter, bytes as usize).map_err(NativeError::Recording)?,
+            bytes,
+        })
+    }
+    pub fn reset(&self, b: &mut NativeShaderBatch) -> Result<NativeShaderResource> {
+        let res = b
+            .batch
+            .overwrite_buffer(&self.buffer)
+            .map(NativeShaderResource)
+            .map_err(NativeError::Recording)?;
+        b.record(&self.clear, &[res])?;
+        Ok(res)
+    }
+    pub fn bytes(&self) -> u64 {
+        self.bytes.into()
     }
 }
 

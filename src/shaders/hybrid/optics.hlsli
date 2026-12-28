@@ -86,9 +86,33 @@ bool hy_screen(uint2 p,float3 x,HySurface m,float3 d,uint steps,float offset,out
     return false;
 }
 
-// Use a short deterministic transmission chain. Reflection and transmission
-// are complementary lobes of a single interface, never both full energy.
-float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,
+#if HY_FILTERED
+// Accept demodulated diffuse light only at the actual hit on the visible
+// surface. View-dependent lighting still uses the outgoing reflection ray.
+bool hy_visible_irradiance(TiHit h,HySurface m,out float3 lit){
+    lit=0;
+    if(m.live<=0 || m.transmit>0 || m.metal>0.1f || m.back>0 || m.rough<0.35f)return false;
+    float4 clip=hy_project(12u,h.position);
+    if(clip.w<=0||clip.w>=HY_NRD_RANGE)return false;
+    float2 xy=hy_pixel(clip);
+    if(!hy_inside(xy))return false;
+    uint2 q=uint2(xy+0.5f);
+    float4 receiver=TI_LOAD(receivers,hy_plane(q,3u));
+    float3 delta=h.position-receiver.xyz;
+    float width=2*clip.w/max(1.e-6f,float(HY_SIZE.y)*asfloat(TI_RAW(22u).w));
+    if(receiver.w<=0 || dot(delta,delta)>4*width*width || abs(dot(delta,m.g))>0.25f*width)return false;
+    HySurface n=hy_load(gbuf,q);
+    if(n.depth<=0 || n.depth>=HY_NRD_RANGE || n.slot!=m.slot || n.row!=m.row ||
+       dot(n.n,m.n)<0.98f || dot(n.g,m.g)<0.99f ||
+       n.live<=0 || n.transmit>0 || n.metal>0.1f || n.rough<0.35f || n.back>0 || !any(hy_diffuse(n)>0))return false;
+    float3 f=TI_LOAD(hy_filtered,q).rgb;
+    if(!all(isfinite(f)))return false;
+    lit=hy_diffuse(m)*max(0,f);
+    return true;
+}
+#endif
+// Reflection and transmission are complementary lobes of a single interface.
+float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,
                  inout uint seed,out float distance,out float source) {
     float3 beta=1,result=0;
     TiMedia media=ti_media(1);
@@ -96,6 +120,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     media.region=ti_program_camera();
 #endif
     float2 cone=ti_camera_cone(h.position);
+    float sourceRoughness=m.rough;
     bool reflected=!transmit;
     distance=0;
     source=0;
@@ -134,7 +159,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
             float nl=dot(m.n,d);
             if(nl<=0 || dot(d,m.g)<=0)break;
             float3 F=lerp(hy_fresnel(m.f0,vh),f.xxx,(1-m.metal)*m.transmit);
-            beta*=F*hy_escape(m,nv,nl);
+            beta*=joint&&step==0u ? hy_cos_weight(m,v,d):F*hy_escape(m,nv,nl);
         }
         if(!any(beta>0) || dot(d,d)<0.5f)break;
         d=normalize(d);
@@ -142,12 +167,12 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         float3 screenColor=0;
         float len=0;
         bool screen=false;
-        if(!through && step==0 && !volume)
+        if(!through && step==0 && !volume && !joint)
             screen=hy_screen(p,origin,m,d,TI_RAW(20u).x,hy_next(seed),screenColor,len);
         TiHit next=(TiHit)0;
         bool found=false;
         if(!screen) {
-            found=ti_closest_from(origin,d,0,HY_INF,8u,uint2(h.obj,h.prim),next);
+            found=hy_closest(origin,d,uint2(h.obj,h.prim),m.g,next);
             len=found?next.t:HY_INF;
         }
         if(step==0u){
@@ -170,49 +195,56 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         m=hy_decode(h,v,false,cone.x);
         result+=beta*m.emission;
         if(m.live<=0)break;
-        result+=beta*hy_one_light(m,h.position,v,uint2(h.obj,h.prim),seed);
+        bool knownDiffuse=false;
+#if HY_FILTERED
+        float3 lit;
+        if(!through && step==0u && sourceRoughness<0.35f && TI_RAW(20u).x>0u && TI_RAW(24u).x!=0u){
+            knownDiffuse=hy_visible_irradiance(h,m,lit);
+            if(knownDiffuse)result+=beta*lit;
+        }
+#endif
+        result+=beta*hy_one_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse);
         if(m.transmit<=0 || m.metal>=1)break;
         micro=hy_micro(m,v,hy_draw(seed));
     }
     return hy_clean(result);
 }
-void hy_optics(uint2 p) {
+void hy_shade(uint2 p,bool spec,bool glass,bool joint) {
     float3 r=0,t=0;
     float hit=0,source=0;
     HySurface m=hy_load(gbuf,p);
-    bool spec=hy_trace_specular(m);
-    bool glass=m.live>0 && m.transmit>0 && TI_RAW(20u).w>0;
-    if(spec || glass){
-        float4 f=TI_LOAD(receivers,hy_plane(p,1u));
-        TiHit h=(TiHit)0;
-        h.obj=uint(f.x);h.prim=uint(f.y);h.uv=f.zw;
-        h.normal=m.g;h.position=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
-        h.t=TI_LOAD(receivers,p).w;
-        float3 v=normalize(HY_CAMERA-h.position);
-        uint seed=hy_seed(p,0xa1c569afu);
-        float3 micro=hy_micro(m,v,hy_draw(seed));
-        if(spec){
-            float rate=lerp(1,asfloat(TI_RAW(20u).z),smoothstep(0.08f,0.55f,m.rough));
-            // Keep a deterministic representative in every 2x2 group
-            // even at minimum density. Never mark a skipped ray as black.
-            uint phase=hy_hash(HY_FRAME^hy_hash((p.x>>1)+(p.y>>1)*HY_SIZE.x))&3u;
-            uint lane=(p.x&1u)|((p.y&1u)<<1u);
-            uint2 representative=(p&~1u)+uint2(phase&1u,phase>>1u);
-            HySurface neighbor=hy_load(gbuf,min(representative,HY_SIZE-1u));
-            float4 kernel=HY_SPEC_KERNEL;
-            bool covered=all(representative<HY_SIZE) && neighbor.row==m.row && neighbor.slot==m.slot &&
-                dot(neighbor.n,m.n)>kernel.y && abs(neighbor.metal-m.metal)<=kernel.w &&
-                abs(neighbor.rough-m.rough)<=kernel.z && hy_trace_specular(neighbor) &&
-                abs(neighbor.depth-m.depth)<=4*m.depth/max(1.f,float(HY_SIZE.y)*asfloat(TI_RAW(22u).w));
-            if(!covered || glass || TI_RAW(23u).y==0u || lane==phase || hy_next(seed)<saturate((rate*4-1)/3))
-                r=hy_follow(p,h,m,v,micro,false,seed,hit,source);
-            else hit=-1;
-        }
-        if(glass){
-            float ignored,kind;
-            t=hy_follow(p,h,m,v,micro,true,seed,ignored,kind);
-        }
+    float4 f=TI_LOAD(receivers,hy_plane(p,1u));
+    TiHit h=(TiHit)0;
+    h.obj=uint(f.x);h.prim=uint(f.y);h.uv=f.zw;
+    h.normal=m.g;h.position=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
+    h.t=TI_LOAD(receivers,p).w;
+    float3 v=normalize(HY_CAMERA-h.position);
+    uint seed=hy_seed(p,0xa1c569afu);
+    float3 micro=hy_micro(m,v,hy_draw(seed));
+    // The third random dimension selects the sparse ray in hy_job.
+    if(spec)seed+=0x9e3779b9u;
+    if(joint) {
+        seed=hy_seed(p,0x8ca02747u);
+        float2 u=hy_draw(seed);
+        float3 d=hy_cone(m.n,sqrt(1-u.y),u.x);
+        micro=hy_unit(v+d,m.n);
     }
-    TI_STORE(p,float4(r,hit));
-    TI_STORE(hy_plane(p,1u),float4(t,source));
+    [loop]for(uint branch=spec?0u:1u;branch<=(glass?1u:0u);++branch){
+        float len,kind;
+        float3 value=hy_follow(p,h,m,v,micro,branch==1u,joint,seed,len,kind);
+        if(branch==0u){ r=value;hit=len;source=kind; }
+        else t=value;
+    }
+
+    feedback_out[p]=hy_reflected(r,hit,source);
+    if(glass)TI_STORE(p,float4(t,0));
+}
+void hy_optics(uint2 launch) {
+    uint index=hy_task_index(launch);
+    if(index>=next_queue.Load(8u))return;
+    uint item=next_queue.Load(16u+4u*(HY_SIZE.x*HY_SIZE.y+index));
+    uint2 p=hy_coord(item&HY_PIXEL_MASK);
+    // No flags denotes a joint probe which reached another interface.
+    bool resume=(item&(HY_GLASS|HY_SPEC))==0u;
+    hy_shade(p,resume||(item&HY_SPEC)!=0u,(item&HY_GLASS)!=0u,resume);
 }

@@ -7,32 +7,94 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Pass {
-    GBuffer,
-    Initial,
-    Spatial,
-    Direct,
-    Ambient(bool),
-    DenoiseGuides,
-    Penumbra,
-    Diffuse,
-    Specular,
+    GBuffer(bool),
+    Direct(bool),
+    Ambient(bool, bool),
     Probe,
     Merge,
-    Gather,
-    Base(bool),
-    Optics,
-    Resolve,
+    DiffuseSignal,
+    Base { diffuse: bool, indirect: bool },
+    Optics(bool),
+    Resolve(bool),
     Compose(bool),
     Temporal,
     Guides,
     Reconstructed,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Surface {
+    #[default]
+    General,
+    PointColor,
+    PointDielectric,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Cutouts {
+    #[default]
+    General,
+    Point,
+    IndexedPoint,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct LightingTypes {
+    pub compact: bool,
+    pub surface: Surface,
+    pub cutouts: Cutouts,
+    pub directional: bool,
+    pub flat_sky: bool,
+}
+impl LightingTypes {
+    fn for_pass(self, pass: Pass) -> Self {
+        let mut types = if pass.lighting() {
+            self
+        } else {
+            Self::default()
+        };
+        let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe | Pass::Optics(_));
+        types.compact = self.compact && pass != Pass::Reconstructed;
+        types.surface = if surfaces {
+            self.surface
+        } else {
+            Surface::General
+        };
+        types
+    }
+
+    fn define(self, header: &mut String) {
+        if self.compact {
+            header.push_str("#define HY_COMPACT 1\n");
+        }
+        if self.surface != Surface::General {
+            header.push_str("#define TI_POINT_COLOR 1\n");
+            if self.surface == Surface::PointDielectric {
+                header.push_str("#define TI_ATLAS_DIELECTRIC 1\n");
+            }
+        }
+        if self.cutouts != Cutouts::General {
+            header.push_str("#define TI_POINT_CUTOUTS 1\n");
+            if self.cutouts == Cutouts::IndexedPoint {
+                header.push_str("#define TI_INDEXED_CUTOUTS 1\n");
+            }
+        }
+        if self.directional {
+            header.push_str("#define TI_DIRECTIONAL_ANALYTICS 1\n");
+        }
+        if self.flat_sky {
+            header.push_str("#define TI_FLAT_SKY 1\n");
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Programs {
+    pub types: LightingTypes,
     cached: HashMap<Pass, Program>,
 }
 struct Program {
+    types: LightingTypes,
     scene: Layout,
     point: Option<pbr::PointPathShader>,
     size: [u32; 2],
@@ -62,15 +124,18 @@ impl Programs {
         scene: Layout,
         point: Option<pbr::PointPathShader>,
     ) -> Result<&ShaderPipeline> {
-        if self
-            .cached
-            .get(&pass)
-            .is_none_or(|old| !old.scene.supports(scene) || old.point != point || old.size != size)
-        {
-            let pipeline = build(pass, size, scene, point)?;
+        let types = self.types.for_pass(pass);
+        if self.cached.get(&pass).is_none_or(|old| {
+            !old.scene.supports(scene)
+                || old.point != point
+                || old.size != size
+                || old.types != types
+        }) {
+            let pipeline = build(pass, size, scene, point, types)?;
             self.cached.insert(
                 pass,
                 Program {
+                    types,
                     scene,
                     point,
                     size,
@@ -88,32 +153,75 @@ impl Programs {
 impl Pass {
     pub const fn inputs(self) -> &'static [&'static str] {
         match self {
-            Self::GBuffer => &["receivers"],
-            Self::Initial => &["receivers", "gbuf", "previous_g", "previous_di"],
-            Self::Spatial | Self::Direct => &["receivers", "gbuf", "current_di"],
-            Self::DenoiseGuides => &[
+            Self::GBuffer(false) => &["receivers", "previous_g", "previous_di", "feedback_out"],
+            Self::GBuffer(true) => &[
                 "receivers",
-                "gbuf",
+                "previous_g",
+                "previous_di",
+                "feedback_out",
                 "hy_motion_out",
                 "hy_normal_out",
                 "hy_depth_out",
             ],
-            Self::Penumbra | Self::Diffuse => &["gbuf", "sunlight", "hy_signal_out"],
-            Self::Specular => &["gbuf", "resolved", "hy_signal_out"],
-            Self::Ambient(_) => &["receivers", "gbuf", "sunlight"],
-            Self::Probe => &["receivers", "gbuf", "frame_grid"],
+            Self::Direct(false) => &["receivers", "gbuf", "current_di"],
+            Self::Direct(true) => &["receivers", "gbuf", "current_di", "hy_signal_out"],
+            Self::Ambient(_, false) => &[
+                "receivers",
+                "gbuf",
+                "sunlight",
+                "next_queue",
+                "feedback_out",
+            ],
+            Self::Ambient(_, true) => &[
+                "receivers",
+                "gbuf",
+                "sunlight",
+                "next_queue",
+                "feedback_out",
+                "hy_signal_out",
+            ],
+            Self::Probe => &[
+                "receivers",
+                "gbuf",
+                "frame_grid",
+                "next_queue",
+                "feedback_out",
+            ],
+            Self::DiffuseSignal => &[
+                "gbuf",
+                "sunlight",
+                "ambient",
+                "receivers",
+                "frame_grid",
+                "bounce_ray",
+                "hy_signal_out",
+            ],
             Self::Merge => &["receivers", "gbuf", "frame_grid", "cache_read"],
-            Self::Gather => &["receivers", "gbuf", "frame_grid", "bounce_ray"],
-            Self::Base(_) => &["gbuf", "sunlight", "ambient", "irradiance", "receivers"],
-            Self::Optics => &["receivers", "gbuf", "base_hdr"],
-            Self::Resolve => &["gbuf", "optical"],
+            Self::Base { indirect: true, .. } => &[
+                "gbuf",
+                "sunlight",
+                "ambient",
+                "receivers",
+                "frame_grid",
+                "bounce_ray",
+            ],
+            Self::Base {
+                indirect: false, ..
+            } => &["gbuf", "sunlight", "ambient", "receivers"],
+            Self::Optics(_) => &[
+                "receivers",
+                "gbuf",
+                "base_hdr",
+                "next_queue",
+                "feedback_out",
+            ],
+            Self::Resolve(false) => &["gbuf", "optical"],
+            Self::Resolve(true) => &["gbuf", "optical", "hy_signal_out"],
             Self::Compose(_) => &[
                 "receivers",
                 "gbuf",
-                "current_di",
                 "sunlight",
                 "ambient",
-                "irradiance",
                 "base_hdr",
                 "optical",
                 "resolved",
@@ -139,7 +247,7 @@ impl Pass {
     pub const fn lighting(self) -> bool {
         matches!(
             self,
-            Self::Initial | Self::Spatial | Self::Direct | Self::Probe | Self::Optics
+            Self::GBuffer(_) | Self::Direct(_) | Self::Probe | Self::Optics(_)
         )
     }
     pub const fn geometry(self) -> bool {
@@ -148,34 +256,24 @@ impl Pass {
             Self::Temporal
                 | Self::Guides
                 | Self::Reconstructed
-                | Self::DenoiseGuides
-                | Self::Penumbra
-                | Self::Specular
-                | Self::Diffuse
-                | Self::Ambient(_)
+                | Self::Ambient(_, _)
                 | Self::Merge
-                | Self::Gather
-                | Self::Base(_)
-                | Self::Resolve
+                | Self::DiffuseSignal
+                | Self::Base { .. }
+                | Self::Resolve(_)
         )
     }
     const fn function(self) -> (&'static str, &'static str) {
         match self {
-            Self::GBuffer => ("HY_GBUFFER", "hy_gbuffer"),
-            Self::Initial => ("HY_INIT", "hy_init"),
-            Self::Spatial => ("HY_SPATIAL", "hy_spatial"),
-            Self::Direct => ("HY_DIRECT", "hy_direct"),
-            Self::DenoiseGuides => ("HY_NRD_GUIDES", "hy_denoise_guides"),
-            Self::Penumbra => ("HY_PENUMBRA", "hy_penumbra"),
-            Self::Specular => ("HY_SPEC_SIGNAL", "hy_spec_signal"),
-            Self::Diffuse => ("HY_DIFF_SIGNAL", "hy_diff_signal"),
-            Self::Ambient(_) => ("HY_AMBIENT", "hy_ambient"),
+            Self::GBuffer(_) => ("HY_GBUFFER", "hy_init"),
+            Self::Direct(_) => ("HY_DIRECT", "hy_direct"),
+            Self::Ambient(_, _) => ("HY_AMBIENT", "hy_ambient"),
             Self::Probe => ("HY_PROBE", "hy_probe"),
+            Self::DiffuseSignal => ("HY_COMBINED", "hy_diffuse_signal"),
             Self::Merge => ("HY_MERGE", "hy_merge_intervals"),
-            Self::Gather => ("HY_GATHER", "hy_gather"),
-            Self::Base(_) => ("HY_BASE", "hy_base"),
-            Self::Optics => ("HY_OPTICS", "hy_optics"),
-            Self::Resolve => ("HY_RESOLVE", "hy_resolve"),
+            Self::Base { .. } => ("HY_BASE", "hy_base"),
+            Self::Optics(_) => ("HY_OPTICS", "hy_optics"),
+            Self::Resolve(_) => ("HY_RESOLVE", "hy_resolve"),
             Self::Compose(_) => ("HY_COMPOSE", "hy_compose"),
             Self::Temporal => ("HY_TEMPORAL", "hy_temporal"),
             Self::Guides => ("HY_GUIDES", "hy_guides"),
@@ -189,6 +287,7 @@ fn build(
     size: [u32; 2],
     layout: Layout,
     point: Option<pbr::PointPathShader>,
+    types: LightingTypes,
 ) -> Result<ShaderPipeline> {
     let mut inputs = vec!["raw_data"];
     let layout = if pass.geometry() {
@@ -200,7 +299,10 @@ fn build(
     inputs.extend_from_slice(pass.inputs());
     let filtered = matches!(
         pass,
-        Pass::Ambient(true) | Pass::Base(true) | Pass::Compose(true)
+        Pass::Ambient(true, _)
+            | Pass::Base { diffuse: true, .. }
+            | Pass::Compose(true)
+            | Pass::Optics(true)
     );
     if filtered {
         inputs.push("hy_filtered");
@@ -218,6 +320,10 @@ fn build(
         u32::from(layout.pages == 0),
         super::filters::TABLE_START
     );
+    types.define(&mut header);
+    if matches!(pass, Pass::GBuffer(_)) {
+        header.push_str("#define HY_INIT 1\n");
+    }
     if filtered {
         header.push_str("#define HY_FILTERED 1\n");
     }
@@ -248,6 +354,17 @@ fn build(
         header.push_str(material::PATH_SURFACE);
     }
     header.push_str(shader!("common"));
+    if matches!(
+        pass,
+        Pass::Direct(true) | Pass::Ambient(_, true) | Pass::Resolve(true)
+    ) {
+        header.push_str("#define HY_PACK_SIGNAL 1\n");
+        header.push_str(shader!("denoise"));
+    }
+    if pass == Pass::GBuffer(true) {
+        header.push_str("#define HY_NRD_GUIDES 1\n");
+        header.push_str(shader!("denoise"));
+    }
     if pass.geometry() {
         header.push_str(shader!("surface"));
     }
@@ -257,13 +374,36 @@ fn build(
         header.push_str(shader!("lighting"));
         header.push_str(shader!("reservoir"));
     }
-    if matches!(pass, Pass::Probe | Pass::Merge | Pass::Gather) {
+    if matches!(
+        pass,
+        Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
+    ) {
+        header.push_str("#define HY_GATHER 1\n");
+    }
+    if matches!(
+        pass,
+        Pass::Ambient(..)
+            | Pass::Probe
+            | Pass::Merge
+            | Pass::Base { indirect: true, .. }
+            | Pass::DiffuseSignal
+            | Pass::Optics(_)
+    ) {
+        header.push_str(shader!("work"));
+    }
+    if matches!(
+        pass,
+        Pass::Probe | Pass::Merge | Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
+    ) {
         header.push_str(shader!("cascades"));
     }
-    if matches!(pass, Pass::Base(_) | Pass::Resolve) {
+    if matches!(
+        pass,
+        Pass::Base { .. } | Pass::DiffuseSignal | Pass::Resolve(_)
+    ) {
         header.push_str(shader!("resolve"));
     }
-    if pass == Pass::Optics {
+    if matches!(pass, Pass::Optics(_)) {
         header.push_str(concat!(
             "\n#define TI_OPTICAL_INTERFACE_ONLY 1\n",
             include_str!("../../../../../shaders/sampling/scene/media.hlsli"),
@@ -272,16 +412,10 @@ fn build(
         ));
         header.push_str(shader!("optics"));
     }
-    if matches!(
-        pass,
-        Pass::DenoiseGuides | Pass::Penumbra | Pass::Specular | Pass::Diffuse
-    ) {
-        header.push_str(shader!("denoise"));
-    }
     if matches!(pass, Pass::Compose(_)) {
         header.push_str(shader!("compose"));
     }
-    if matches!(pass, Pass::Ambient(_)) {
+    if matches!(pass, Pass::Ambient(_, _)) {
         header.push_str(shader!("occlusion"));
     }
     if pass == Pass::Temporal {
@@ -295,15 +429,7 @@ fn build(
     } else {
         "settings.region.xy"
     };
-    let launch = if matches!(
-        pass,
-        Pass::Merge
-            | Pass::Guides
-            | Pass::DenoiseGuides
-            | Pass::Penumbra
-            | Pass::Specular
-            | Pass::Diffuse
-    ) {
+    let launch = if matches!(pass, Pass::Merge | Pass::DiffuseSignal | Pass::Guides) {
         crate::scene3d::sampling::program::Launch::BufferUpdate
     } else {
         "".into()
@@ -360,30 +486,44 @@ mod tests {
                 check(kernel, if raster { "raster" } else { "camera" });
             }
             for stage in [
-                Pass::GBuffer,
-                Pass::Initial,
-                Pass::Spatial,
-                Pass::Direct,
-                Pass::Ambient(false),
-                Pass::Ambient(true),
-                Pass::DenoiseGuides,
-                Pass::Penumbra,
-                Pass::Diffuse,
-                Pass::Specular,
+                Pass::GBuffer(false),
+                Pass::GBuffer(true),
+                Pass::Direct(false),
+                Pass::Direct(true),
+                Pass::Ambient(false, false),
+                Pass::Ambient(true, false),
+                Pass::Ambient(false, true),
+                Pass::Ambient(true, true),
                 Pass::Probe,
                 Pass::Merge,
-                Pass::Gather,
-                Pass::Base(false),
-                Pass::Base(true),
-                Pass::Optics,
-                Pass::Resolve,
+                Pass::DiffuseSignal,
+                Pass::Base {
+                    diffuse: true,
+                    indirect: true,
+                },
+                Pass::Base {
+                    diffuse: true,
+                    indirect: false,
+                },
+                Pass::Base {
+                    diffuse: false,
+                    indirect: true,
+                },
+                Pass::Base {
+                    diffuse: false,
+                    indirect: false,
+                },
+                Pass::Optics(false),
+                Pass::Optics(true),
+                Pass::Resolve(false),
+                Pass::Resolve(true),
                 Pass::Compose(false),
                 Pass::Compose(true),
                 Pass::Temporal,
                 Pass::Guides,
                 Pass::Reconstructed,
             ] {
-                let kernel = build(stage, [17, 13], scene, None).unwrap();
+                let kernel = build(stage, [17, 13], scene, None, LightingTypes::default()).unwrap();
                 check(&kernel, stage.function().1);
             }
         }

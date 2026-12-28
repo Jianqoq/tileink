@@ -18,9 +18,9 @@ bool hy_accept(uint2 p,uint2 q,HySurface m){
     if(pos.w<=0)return m.depth<=0 && TI_LOAD(previous_g,q).w<=0;
     float z=hy_project(16u,pos.xyz).w;
     float4 prior=TI_LOAD(previous_g,q);
-    float4 ids=TI_LOAD(previous_g,hy_tile(q,5u));
+    HySurface old=hy_load(previous_g,q);
     return z>0 && abs(prior.w-z)<max(0.001f,0.0125f*z) && dot(prior.xyz,m.n)>0.92f &&
-           ids.w==m.slot && ids.y==m.row;
+           old.slot==m.slot && old.row==m.row;
 }
 void hy_temporal(uint2 dstPixel) {
     float2 size=float2(TI_RAW(24u).yz);

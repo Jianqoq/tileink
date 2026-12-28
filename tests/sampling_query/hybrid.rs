@@ -925,6 +925,110 @@ fn colored(rgb: [f32; 3]) -> pbr::Material {
         ..matte()
     }
 }
+/// A rough green receiver sees a red mesh light and blue sky through its
+/// dielectric lobe. Neither color can arrive through the diffuse albedo.
+/// Reusing a diffuse ray for reflection must keep these samples in the
+/// filtered reflection layer, including when only a quarter are traced.
+#[test]
+fn hybrid_shared_ray_keeps_visible_lights_out_of_unfiltered_direct() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            color: [0., 1., 0., 1.],
+            specular: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            exclude_from_nee: false,
+            color: [0., 0., 0., 1.],
+            emissive_strength: 2.,
+            ..colored([1., 0., 0.])
+        },
+    ];
+    let instances = [
+        pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        },
+        pbr::Instance {
+            geometry: &chain,
+            motion_id: 2,
+            material: 1,
+            model: Mat4::from_translation(Vec3::Z * 1.5) * Mat4::from_scale(Vec3::splat(0.4)),
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(96, 64)?;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut cfg = Settings {
+            intersection,
+            environment: [0., 0., 1.],
+            specular: Denoiser::Spatial,
+            reflections: Some(Reflections {
+                min_rate: 0.25,
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            indirect: Cascades {
+                levels: 2,
+                capacity: 128,
+                ..Default::default()
+            },
+            ..direct_only()
+        };
+        let mut sample = |options: Settings| -> Result<[f32; 2]> {
+            renderer
+                .render(&scene, &target, View::default(), options, &[])?
+                .wait()?;
+            let px = dev.read_f32(renderer.linear().unwrap())?;
+            let mut mean = [0.; 2];
+            for row in &px.as_chunks::<96>().0[20..44] {
+                for p in &row[32..64] {
+                    mean[0] += p[0] / (24. * 32.);
+                    mean[1] += p[2] / (24. * 32.);
+                }
+            }
+            Ok(mean)
+        };
+        cfg.view = ViewMode::Direct;
+        let direct = sample(cfg)?;
+        cfg.view = ViewMode::Reflections;
+        let reflection = sample(cfg)?;
+        assert!(
+            direct.into_iter().all(|v| v.abs() < 1e-5),
+            "{intersection:?} leaking direct {direct:?}, reflection {reflection:?}"
+        );
+        assert!(
+            reflection.into_iter().all(|v| v > 0.002),
+            "{intersection:?} missing reflection {reflection:?}"
+        );
+        cfg.view = ViewMode::Direct;
+        cfg.reflections = None;
+        let direct_only = sample(cfg)?;
+        assert!(
+            direct_only.into_iter().all(|v| v > 0.002),
+            "{intersection:?} disabled reflections lost direct specular {direct_only:?}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
 #[test]
 fn hybrid_mirror_glass_and_discrete_reflection_layers() -> Result<()> {
     let ctx = graphics::context()?;
@@ -1104,6 +1208,174 @@ fn hybrid_screen_hit_and_world_fallback_follow_the_same_direction() -> Result<()
                 },
                 "{mode:?} steps {steps}"
             );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// A single varying lobe invalidates the constant dielectric table. Change
+/// the map on the same renderer and verify both the data and history key.
+#[test]
+fn hybrid_surface_layout_follows_the_evaluated_palette() -> Result<()> {
+    use tileink::scene3d::AddressMode;
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    let page = ctx.create_texture(2, 1)?;
+    page.upload_rgba8(vec![255, 85, 255, 255, 255, 85, 255, 255])?
+        .wait()?;
+    let atlas = pbr::Atlas::from_gpu_layers(&page, 1)?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let items = [pbr::Instance {
+        geometry: &chain,
+        motion_id: 9,
+        material: 0,
+        model: Mat4::IDENTITY,
+    }];
+    let size = [67, 53];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let mut material = matte();
+    let map = pbr::Map {
+        image: 0,
+        uv: 0,
+        address: [AddressMode::Clamp; 2],
+        nearest: true,
+        minification: pbr::Minification::Nearest,
+        offset: [0.; 2],
+        scale: [1.; 2],
+        rotation: 0.,
+    };
+    material.maps[0] = Some(map);
+    material.maps[pbr::Slot::Emissive as usize] = Some(map);
+    material.roughness = 0.75;
+    for intersection in modes(&d) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut small = None;
+        for (varying, history) in [
+            (false, false),
+            (false, true),
+            (true, false),
+            (true, true),
+            (false, false),
+        ] {
+            material.maps[pbr::Slot::Surface as usize] = varying.then_some(map);
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: std::slice::from_ref(&material),
+                instances: &items,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let frame = renderer.render(
+                &scene,
+                &target,
+                View::default(),
+                Settings {
+                    intersection,
+                    view: ViewMode::Roughness,
+                    ..direct_only()
+                },
+                &[],
+            )?;
+            let bytes = frame.stats.surface_bytes;
+            frame.wait()?;
+            let report = renderer.report().unwrap();
+            assert_eq!(report.history_valid, history, "{report:?}");
+            let px = d.read_f32(renderer.linear().unwrap())?;
+            let got = px[26 * 67 + 33][0];
+            let expected = if varying { 0.25 } else { 0.75 };
+            assert!(
+                (got - expected).abs() < 1e-5,
+                "{intersection:?} {varying}: {got}"
+            );
+            let compact = *small.get_or_insert(bytes);
+            let extra = if varying { 2 * 3 * 16 * 67 * 53 } else { 0 };
+            assert_eq!(bytes, compact + extra, "{intersection:?} varying={varying}");
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// Every flat 2x2 quad has one eligible lane at minimum density. A joint
+/// cosine sample always escapes. A VNDF sample can face below the horizon
+/// and terminate without tracing. Neither may leave behind a stale label.
+#[test]
+fn hybrid_sparse_sources_do_not_inherit_a_previous_ray() -> Result<()> {
+    let ctx = graphics::context()?;
+    let d = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let items = [pbr::Instance {
+        geometry: &chain,
+        motion_id: 3,
+        material: 0,
+        model: Mat4::IDENTITY,
+    }];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            specular: 1.,
+            ..matte()
+        }],
+        instances: &items,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(65, 47)?;
+    for intersection in modes(&d) {
+        for levels in [0, 2] {
+            let mut renderer = Renderer::new(&ctx);
+            let options = Settings {
+                intersection,
+                view: ViewMode::ReflectionSource,
+                reflections: Some(Reflections {
+                    screen_steps: 0,
+                    min_rate: 0.25,
+                    ..Default::default()
+                }),
+                specular: Denoiser::Spatial,
+                indirect: Cascades {
+                    levels,
+                    capacity: 128,
+                    ..Default::default()
+                },
+                ..direct_only()
+            };
+            for _ in 0..4 {
+                renderer
+                    .render(&scene, &target, View::default(), options, &[])?
+                    .wait()?;
+                let px = d.read_f32(renderer.linear().unwrap())?;
+                let mut sky = 0;
+                for y in (14..34).step_by(2) {
+                    for x in (22..42).step_by(2) {
+                        let mut misses = 0;
+                        for i in [0, 1, 65, 66] {
+                            let value = px[y * 65 + x + i];
+                            if value == [0., 0., 1., 1.] {
+                                misses += 1;
+                            } else {
+                                assert_eq!(value, [0., 0., 0., 1.]);
+                            }
+                        }
+                        assert!(
+                            misses == 1 || (levels == 0 && misses == 0),
+                            "{intersection:?} {levels} at {x},{y}: {misses}"
+                        );
+                        sky += misses;
+                    }
+                }
+                assert!(
+                    sky > 0,
+                    "expected some traced sky rays for {intersection:?} {levels}"
+                );
+            }
         }
     }
     ctx.check_validation()?;

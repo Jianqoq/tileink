@@ -265,6 +265,20 @@ void ti_load_media(uint4 words,inout TiMedia media){
     }
 }
 #endif
+// Camera-only open surfaces fully replace all four guide planes. Only sky,
+// a rejected sample or an unlit hit needs the default planes in this pass.
+#define TI_LATE_SKY (TI_RTXPT && TI_PREPARE_GUIDES && TI_OPEN_ONLY)
+#if TI_RTXPT
+void ti_sky_guides(uint2 p,float3 view){
+    // Sky motion is angular. Camera translation does not move the sky.
+    uint2 row=uint2(0,settings.region.y);
+    float2 angular=ti_rtxpt_project(p,float4(-view,0),0);
+    secondary_out[p]=0;
+    secondary_out[p+row]=0;
+    secondary_out[p+2*row]=0;
+    secondary_out[p+3*row]=float4(angular,0,0);
+}
+#endif
 #if TI_HIT_DRIVEN
 // Recover the same 8x8 group and rank as ti_local_pop, also after SER.
 uint ti_hit_slot(){
@@ -439,17 +453,8 @@ float3 ti_reference(
 #endif
         float3 ray=ti_camera_ray(float2(film_pixel)+u,origin,far_t);
         view=-normalize(ray);
-#if TI_RTXPT && !TI_REUSE_GUIDES
-        if(index==0u){
-            // Until a finite surface replaces this sample the environment
-            // is at infinity. Camera translation must not move the sky.
-            uint2 row=uint2(0,settings.region.y);
-            float2 angular=ti_rtxpt_project(p,float4(-view,0),0);
-            secondary_out[p]=0;
-            secondary_out[p+row]=0;
-            secondary_out[p+2*row]=0;
-            secondary_out[p+3*row]=float4(angular,0,0);
-        }
+#if TI_RTXPT && !TI_REUSE_GUIDES && !TI_LATE_SKY
+        if(index==0u)ti_sky_guides(p,view);
 #endif
 #if TI_INLINE_PATH
         // This variant has no medium, mesh emitter or ray differential.
@@ -466,16 +471,28 @@ float3 ti_reference(
             if(data.w==0.0f){valid=false;return 0;}
             signals.emission=ti_camera_background(origin,-view);return signals.emission;
         }
-        if(data.x<0){
+        // With no closed media, every nonzero slot holds a triangle.
+        // Keep the SPIR-V branch to preserve its established rounding.
+        // A 32-bit byte address limits 12-byte index triples to < 0x7f000000.
+#if !TI_OPEN_HIT || defined(__spirv__)
+        if(data.x<0)
+#endif
+        {
             hit.obj=nee_output.Load(ti_at_pixel(p))-1u;
             hit.prim=asuint(data.x)-0x80800000u;
             hit.t=data.y;hit.uv=data.zw;
             ti_resolve_geometry(hit,-view,true);
-        }else if(!ti_closest(origin,-view,0,far_t,config.z,hit)){valid=false;return 0;}
+        }
+#if !TI_OPEN_HIT || defined(__spirv__)
+        else if(!ti_closest(origin,-view,0,far_t,config.z,hit)){valid=false;return 0;}
+#endif
 #else
         if(!ti_closest(origin,-view,0,far_t,config.z,hit)){
 #if TI_PREPARE_GUIDES
             TI_STORE(p,float4(0,0,0,1));
+#if TI_LATE_SKY
+            if(index==0u)ti_sky_guides(p,view);
+#endif
 #endif
             signals.emission=ti_camera_background(origin,-view);return signals.emission;
         }
@@ -634,6 +651,9 @@ float3 ti_reference(
 #endif
             float4 m[16],uv;
             if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_INLINE_PATH||TI_LOCAL_RESUME||bounce>0u)){
+#if TI_LATE_SKY
+                if(index==0u)ti_sky_guides(p,view);
+#endif
                 valid=false;
                 break;
             }
@@ -666,6 +686,10 @@ float3 ti_reference(
                 if(signals.rr_branch>=ti_rr_tracking)ti_rr_receiver(p,hit.t,true,signals);
                 if(TI_FIRST_HIT(bounce) && index==0u){
                     uint2 row=uint2(0,settings.region.y);
+#if TI_LATE_SKY
+                    secondary_out[p]=0;
+                    secondary_out[p+2*row]=0;
+#endif
                     float2 flow=ti_rtxpt_project(p,float4(hit.position+ti_rtxpt_delta(hit),1),0);
                     secondary_out[p+row]=float4(0,0,0,ti_rtxpt_depth(hit.position));
                     secondary_out[p+3*row]=float4(flow,0,0);

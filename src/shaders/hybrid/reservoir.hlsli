@@ -1,6 +1,10 @@
 // Each draw keeps a canonical light key and a unit-square sample. Its
 // response includes the area-to-solid-angle change at its own receiver.
 // Never reuse direction, visibility, or a PDF from a neighboring surface.
+float hy_class(HySurface m) {
+    uint3 q=uint3(round(float3(m.rough,m.metal,m.transmit)*127.0f));
+    return float((q.x|(q.y<<7u)|(q.z<<14u))+1u)*m.live;
+}
 struct HyPool {
     float3 selected;
     float target;
@@ -24,7 +28,9 @@ float4 hy_finish(HyPool pool) {
 }
 float hy_target(HySurface m,float3 pos,float3 eye,float4 sample_data) {
     if(!(sample_data.x>=1 && sample_data.x<=float(settings.region.z)))return 0;
-    TiEmitterRay r=ti_replay(sample_data,pos);
+    uint key=uint(sample_data.x)-1u;
+    uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
+    TiEmitterRay r=ti_light_ray(key,kind,pos,sample_data.yz-0.5f,true,true);
     // A light below this receiver's horizon can illuminate its neighbor.
     // Keep positive support for all canonical draws during resampling.
     // Only the final evaluated radiance, never this floor, reaches the film.
@@ -35,16 +41,29 @@ void hy_merge(inout HyPool pool,HySurface m,float3 pos,float3 eye,float4 draw,fl
     hy_offer(pool,draw.xyz,target,draw.w,count,hy_next(seed));
 }
 #if HY_INIT
-void hy_init(uint2 p) {
+groupshared float4 hy_draws[64];
+void hy_init(uint2 p){
+    // Three or more lights use a receiver-independent global CDF. Every
+    // lane sees distinct, uniformly shifted entries of the same pool.
+    // The two-light distribution depends on position. Tail groups cannot
+    // use a barrier because their missing lanes never enter this function.
+    bool blockProposals=settings.region.z>=3u && settings.features.x<=8u && all((p&~7u)+7u<HY_SIZE);
+    uint lane=(p.x&7u)+8u*(p.y&7u);
+    if(blockProposals) {
+        hy_draws[lane]=ti_propose(p,0,0,0u);
+        GroupMemoryBarrierWithGroupSync();
+    }
     HyPool pool=(HyPool)0;
     uint seed=hy_seed(p,0xf1e4b7u);
-    HySurface m=hy_load(gbuf,p);
+    HySurface m=hy_gbuffer(p);
     float prevCount=0;
     if(m.live>0 && settings.region.z>0u) {
         float3 pos=TI_LOAD(receivers,hy_plane(p,3)).xyz;
         float3 eye=normalize(HY_CAMERA-pos);
         [loop]for(uint i=0;i<settings.features.x;i++) {
-            float4 draw=ti_propose(p,pos,m.n,i);
+            float4 draw;
+            if(blockProposals)draw=hy_draws[(lane+i*17u)&63u];
+            else draw=ti_propose(p,pos,m.n,i);
             hy_merge(pool,m,pos,eye,draw,1,seed);
         }
         float2 prevPixel=float2(p)+TI_LOAD(receivers,hy_plane(p,2)).xy;
@@ -62,21 +81,21 @@ void hy_init(uint2 p) {
             }
         }
     }
-    TI_STORE(p,hy_finish(pool));
-    TI_STORE(hy_plane(p,1),float4(pool.count,prevCount,0,0));
+    feedback_out[p]=hy_finish(pool);
+    feedback_out[hy_plane(p,1)]=float4(pool.count,prevCount,pool.target,hy_class(m));
 }
 #endif
-#if HY_SPATIAL
-void hy_spatial(uint2 p) {
+#if HY_DIRECT
+float4 hy_spatial(uint2 p,HySurface m,out float3 stats) {
     HyPool pool=(HyPool)0;
     uint seed=hy_seed(p,0xf4c6a2u);
-    HySurface m=hy_load(gbuf,p);
     float4 meta=TI_LOAD(current_di,hy_plane(p,1));
+    stats=float3(float(meta.x>0),meta.y,0);
+    if(settings.features.z==0u || asfloat(TI_RAW(0u).y)<=0)return TI_LOAD(current_di,p);
     float neighbors=0;
     if(meta.x>0) {
-        float3 pos=TI_LOAD(receivers,hy_plane(p,3)).xyz;
-        float3 eye=normalize(HY_CAMERA-pos);
-        hy_merge(pool,m,pos,eye,TI_LOAD(current_di,p),meta.x,seed);
+        float4 own=TI_LOAD(current_di,p);
+        hy_offer(pool,own.xyz,meta.z,own.w,meta.x,hy_next(seed));
         float radius=asfloat(TI_RAW(0u).y);
         float phi=hy_next(seed);
         [loop]for(uint i=0;i<settings.features.z && radius>0;i++) {
@@ -84,17 +103,25 @@ void hy_spatial(uint2 p) {
             sincos((phi+float(i)*0.618033989f)*2*HY_PI,s,c);
             int2 q=int2(p)+int2(round(float2(s,c)*radius*sqrt((i+0.5f)/settings.features.z)));
             if(any(q<0)||any(q>=int2(HY_SIZE))||all(q==int2(p)))continue;
-            HySurface near=hy_load(gbuf,uint2(q));
-            if(near.live==0 || abs(near.depth-m.depth)>max(0.001f,m.depth*0.02f) ||
-                dot(m.n,near.n)<0.94f || abs(m.rough-near.rough)>0.1f ||
-                abs(near.metal-m.metal)>0.1f || abs(near.transmit-m.transmit)>0.1f)continue;
-            float count=TI_LOAD(current_di,hy_plane(uint2(q),1)).x;
-            hy_merge(pool,m,pos,eye,TI_LOAD(current_di,q),count,seed);
+            float4 other=TI_LOAD(current_di,hy_plane(uint2(q),1));
+            float4 guide=TI_LOAD(gbuf,uint2(q));
+            if(other.w<=0 || abs(guide.w-m.depth)>max(0.001f,m.depth*0.02f) ||
+                dot(m.n,guide.xyz)<0.94f)continue;
+            [branch]if(other.w!=meta.w) {
+                HySurface near=hy_load(gbuf,uint2(q));
+                if(abs(m.rough-near.rough)>0.1f || abs(near.metal-m.metal)>0.1f || abs(near.transmit-m.transmit)>0.1f)continue;
+            }
+            float count=other.x;
+            float4 offer=TI_LOAD(current_di,q);
+            // Reuse the proposal's score only to choose the reservoir.
+            // hy_finish divides by this same score, so it cancels out of
+            // the estimator. Evaluate radiance and visibility at p below.
+            hy_offer(pool,offer.xyz,other.z,offer.w,count,hy_next(seed));
             neighbors+=1;
         }
     }
-    TI_STORE(p,hy_finish(pool));
-    TI_STORE(hy_plane(p,1),float4(pool.count,meta.y,neighbors,0));
+    stats.z=neighbors;
+    return hy_finish(pool);
 }
 #endif
 #if HY_DIRECT
@@ -104,6 +131,7 @@ void hy_direct(uint2 p) {
     float3 diffuse=0;
     float distance=HY_INF;
     float3 key=0;
+    float3 stats=0;
     HyShadow shadow;
     shadow.visible=1; shadow.distance=0;
     if(m.live>0) {
@@ -114,15 +142,15 @@ void hy_direct(uint2 p) {
             uint seed=hy_seed(p,0xfd42a31u);
             float3 d=hy_sun_direction(hy_draw(seed));
             key=hy_response(m,eye,d)*HY_RADIANCE;
-            if(any(key>0))shadow=hy_shadow(pos,d,id);
+            if(any(key>0))shadow=hy_shadow(pos,d,id,m.g);
         }
-        float4 sample_data=TI_LOAD(current_di,p);
+        float4 sample_data=hy_spatial(p,m,stats);
         if(sample_data.w>0 && sample_data.x>=1 && sample_data.x<=float(settings.region.z)) {
             TiEmitterRay r=ti_replay(sample_data,pos);
             float3 c=hy_evaluate(m,eye,r);
             // Only the final, re-evaluated connection queries visibility.
             if(any(c>0)) {
-                float weight=sample_data.w*ti_light_visibility(pos,id,r);
+                float weight=sample_data.w*hy_visible(pos,m.g,id,r);
                 // Evaluate at unit diffuse reflectance. Even a zero channel in
                 // a colored texture must not contaminate its neighbors.
                 float3 albedo=hy_diffuse(m);
@@ -142,6 +170,10 @@ void hy_direct(uint2 p) {
         float4 z=ti_unproject(float4(xy,1,0));
         rgb=hy_sky(normalize(z.xyz-HY_CAMERA*z.w));
     }
+    if(TI_RAW(0u).z==10u) rgb=float3(stats.y/max(1,settings.features.x*settings.features.y),stats.z/max(1,settings.features.z),stats.x>0?0.25f:0);
+#if HY_PACK_SIGNAL
+    hy_penumbra(p,shadow.distance,shadow.visible);
+#endif
     TI_STORE(p,float4(hy_clean(rgb),shadow.visible));
     TI_STORE(hy_plane(p,1),float4(hy_clean(key),shadow.distance));
     if(HY_FILTER_DIFFUSE)TI_STORE(hy_plane(p,2),float4(hy_clean(diffuse),distance));

@@ -729,8 +729,7 @@ impl GpuReferenceTracer {
         // emitters. Keep their sampling, but exclude unsupported lobes
         // only when the entire active palette proves them absent.
         let dx12 = context.backend() == crate::NativeBackend::Dx12;
-        if !dx12
-            && features.point_color
+        if features.point_color
             && features.standard
             && features.prepare_guides
             && features.local_single

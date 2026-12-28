@@ -107,18 +107,41 @@ HySurface hy_load(TI_IMAGE image, uint2 p) {
     float4 a=TI_LOAD(image,p);
     float4 b=TI_LOAD(image,hy_tile(p,1));
     float4 c=TI_LOAD(image,hy_tile(p,2));
+    m.n=a.xyz; m.depth=a.w;
+#if HY_COMPACT
+    // Only enabled for proven per-material constants. No UNORM packing of
+    // geometric normals, albedo, emissive radiance or optical properties.
+    uint tag=asuint(b.w);
+    uint row=(tag>>4u)&1023u;
+    float4 prop=asfloat(TI_RAW(HY_TABLE_START+row));
+#if HY_RESOLVE || HY_RECONSTRUCTED
+    m.g=m.n;
+#else
+    m.g=TI_LOAD(receivers,p).xyz;
+#endif
+    m.color=b.xyz;
+    m.live=float(tag&1u);
+    m.boundary=(tag>>1u)&7u;
+    m.slot=float((tag>>14u)&0x3fffu);
+    m.row=float(row);
+    m.metal=0; m.rough=m.depth>0?saturate(prop.x):0;
+    m.eta=max(1,prop.y);
+    float f=(m.eta-1)/(m.eta+1);
+    m.f0=f*f*saturate(prop.z); m.transmit=m.depth>0?saturate(prop.w):0;
+    m.emission=c.rgb; m.back=0;
+#else
     float4 d=TI_LOAD(image,hy_tile(p,3));
     float4 e=TI_LOAD(image,hy_tile(p,4));
     float4 f=TI_LOAD(image,hy_tile(p,5));
-    m.n=a.xyz; m.depth=a.w;
     m.color=b.xyz; m.metal=b.w;
     m.f0=c.xyz; m.rough=c.w;
     m.emission=d.xyz; m.transmit=d.w;
     m.g=e.xyz; m.eta=e.w;
     m.back=f.x; m.row=f.y; m.live=float(uint(f.z)&1u); m.boundary=uint(f.z)>>1u; m.slot=f.w;
+#endif
     return m;
 }
-#if HY_BASE || HY_AMBIENT
+#if HY_BASE || HY_AMBIENT || HY_COMBINED
 float hy_pixel_width(float depth){
     return 2*depth/max(1.e-6f,float(HY_SIZE.y)*asfloat(TI_RAW(22u).w));
 }
@@ -160,4 +183,23 @@ float3 hy_response(HySurface m,float3 v,float3 l,bool specular=true) {
     float V=0.5f/max(nl*sqrt(a2+(1-a2)*nv*nv)+nv*sqrt(a2+(1-a2)*nl*nl),1e-8f);
     float3 F=hy_fresnel(m.f0,dot(h,l));
     return nl*(diffuse*(1-m.back)*(1-F)+(specular?D*V*F:0));
+}
+// For broad opaque lobes one cosine ray can also estimate reflection.
+// hy_cos_weight is the microfacet response divided by cos(theta)/pi.
+// A second interface resumes the optical walk with that same direction.
+bool hy_joint(HySurface m){
+    return TI_RAW(33u).w==0u && TI_RAW(0u).w!=0u && m.rough>=0.55f && m.transmit==0 && any(hy_diffuse(m)>0) &&
+        (m.boundary&2u)==0u && hy_trace_specular(m);
+}
+float3 hy_cos_weight(HySurface m,float3 v,float3 l) {
+    float nl=dot(m.n,l);
+    if(dot(m.g,l)<=0||nl<=0)return 0;
+    float nv=max(dot(m.n,v),1e-4f);
+    float3 h=hy_unit(v+l,m.n);
+    float nh=saturate(dot(m.n,h));
+    float a=m.rough*m.rough;
+    float a2=a*a;
+    float d=(1-nh*nh)+a2*nh*nh;
+    float V=0.5f/max(nl*sqrt(a2+(1-a2)*nv*nv)+nv*sqrt(a2+(1-a2)*nl*nl),1e-8f);
+    return (a2*V/(d*d))*hy_fresnel(m.f0,dot(h,l));
 }

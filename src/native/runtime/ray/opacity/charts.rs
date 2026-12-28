@@ -1,6 +1,6 @@
 //! Static cutouts with repeated, arbitrary UV triangles. The chart table
 //! never depends on the material, so it can survive edits to the atlas.
-use super::{Coverage, MAP_BYTES, N, bc7::Bounds, index};
+use super::{Coverage, MAP_BYTES, MICRO_TRIANGLES, N, bc7::Bounds};
 use std::{collections::HashMap, rc::Rc};
 
 type UvTriangle = [[f32; 2]; 3];
@@ -178,34 +178,61 @@ impl AlphaTest {
                 Source::Nearest(data) => data.all([l, t], [r, b], 1),
             }
         };
-        for v in 0..N {
-            for u in 0..N - v {
-                for upper in 0..=usize::from(u + v + 1 < N) {
-                    // Opposite corners of a bounding box can be outside the
-                    // triangle. Refine once at bake time, keeping one GPU state.
-                    // The cell at the right-angle vertex contains both orientations.
-                    let (a, b) = (2 * u, 2 * v);
-                    if clear(u, v, upper, 1.)
-                        || (clear(a + 1, b, upper, 0.5)
-                            && clear(a, b + 1, upper, 0.5)
-                            && clear(a + upper, b + upper, 0, 0.5)
-                            && clear(a + upper, b + upper, 1, 0.5))
-                    {
-                        let i = index(u, v, upper);
-                        dst[i / 4] &= !(3 << (2 * (i % 4)));
-                    } else if let Some(threshold) = self.opaque {
-                        let (l, r) = x(u, v, upper, 1.);
-                        let (t, b) = y(u, v, upper, 1.);
-                        let solid = match &self.bounds {
-                            Source::Blocks(data) => data.opaque([l, t], [r, b], threshold),
-                            Source::Nearest(data) => data.all([l, t], [r, b], 2),
-                        };
-                        if solid {
-                            // The initial unknown state is 10. Flip both bits to 01.
-                            let i = index(u, v, upper);
-                            dst[i / 4] ^= 3 << (2 * (i % 4));
+        // A nearest-sampled footprint proven uniform at level L-1
+        // classifies a complete byte. Recompute the texel guard at the
+        // parent scale. Mixed or unsupported regions retain all four tests.
+        for (points, byte) in MICRO_TRIANGLES.as_chunks::<4>().0.iter().zip(dst) {
+            if let Source::Nearest(data) = &self.bounds {
+                let [u, v, upper] = points[0].map(usize::from);
+                let parent = ((u & 1) + (v & 1) + upper) / 2;
+                let (l, r) = x(u / 2, v / 2, parent, 2.);
+                let (t, b) = y(u / 2, v / 2, parent, 2.);
+                match data.uniform([l, t], [r, b]) {
+                    1 => {
+                        *byte = 0;
+                        continue;
+                    }
+                    2 if self.opaque.is_some() => {
+                        *byte = 0x55;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            for (i, &[u, v, upper]) in points.iter().enumerate() {
+                let (u, v, upper) = (usize::from(u), usize::from(v), usize::from(upper));
+                let (l, r) = x(u, v, upper, 1.);
+                let (t, b) = y(u, v, upper, 1.);
+                let coverage = match &self.bounds {
+                    Source::Blocks(data) => {
+                        if data.transparent([l, t], [r, b], self.limit) {
+                            1
+                        } else if self
+                            .opaque
+                            .is_some_and(|threshold| data.opaque([l, t], [r, b], threshold))
+                        {
+                            2
+                        } else {
+                            0
                         }
                     }
+                    Source::Nearest(data) => data.uniform([l, t], [r, b]),
+                };
+                // Opposite corners may lie outside the triangle. Only
+                // refine uncertain transparent footprints.
+                let (a, b) = (2 * u, 2 * v);
+                let mask = 3 << (2 * i);
+                if coverage == 1
+                    || (coverage != 2
+                        && clear(a + 1, b, upper, 0.5)
+                        && clear(a, b + 1, upper, 0.5)
+                        && clear(a + upper, b + upper, 0, 0.5)
+                        && clear(a + upper, b + upper, 1, 0.5))
+                {
+                    *byte &= !mask;
+                } else if coverage == 2 && self.opaque.is_some() {
+                    // Change the initial unknown state (10) to opaque (01).
+                    *byte ^= mask;
                 }
             }
         }
@@ -243,7 +270,28 @@ impl Indexed {
 
 #[cfg(test)]
 mod tests {
+    use super::super::index;
     use super::*;
+
+    #[test]
+    fn cutout_siblings_cover_the_parent_once_in_hardware_order() {
+        for (i, family) in MICRO_TRIANGLES.as_chunks::<4>().0.iter().enumerate() {
+            let [x, y, top] = family[0].map(usize::from);
+            let (a, b) = (x & !1, y & !1);
+            let side = ((x & 1) + (y & 1) + top) / 2;
+            let mut expected = [
+                [a + 1, b, side],
+                [a, b + 1, side],
+                [a + side, b + side, 0],
+                [a + side, b + side, 1],
+            ];
+            expected.sort_unstable_by_key(|&[u, v, upper]| index(u, v, upper));
+            for (j, &[u, v, upper]) in expected.iter().enumerate() {
+                assert_eq!(index(u, v, upper), 4 * i + j);
+                assert_eq!(family[j].map(usize::from), [u, v, upper]);
+            }
+        }
+    }
 
     #[test]
     fn cutout_map_index_preserves_corner_order_and_caps_low_reuse() {

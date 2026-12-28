@@ -1,8 +1,7 @@
 // Five-image Tileink NRD ABI. These conversions operate on linear signals.
 // The independent transmission and emission terms never enter the filters.
 #if HY_NRD_GUIDES
-void hy_denoise_guides(uint2 p) {
-    HySurface m=hy_load(gbuf,p);
+void hy_denoise_guides(uint2 p,HySurface m) {
     float2 v=TI_LOAD(receivers,hy_plane(p,2)).xy;
     v+=asfloat(TI_RAW(1u).zw)-asfloat(TI_RAW(22u).xy);
     float2 mv=HY_HISTORY && m.depth>0 && all(abs(v)<1e6f) ? clamp(v/float2(HY_SIZE),-2,2) : 0;
@@ -18,10 +17,8 @@ void hy_denoise_guides(uint2 p) {
     hy_depth_out[p]=float4(m.live>0?min(m.depth,65504):65504,0,0,0);
 }
 #endif
-#if HY_PENUMBRA
-void hy_penumbra(uint2 p) {
-    float t=TI_LOAD(sunlight,hy_plane(p,1)).w;
-    float lit=TI_LOAD(sunlight,p).w;
+#if HY_DIRECT && HY_PACK_SIGNAL
+void hy_penumbra(uint2 p, float t,float lit) {
     float radius=0.5f*asfloat(TI_RAW(4u).w)*t;
     // SIGMA_SHADOW is binary. A transmitting hit is open for this mask.
     // Treating it as blocked darkens its fully lit neighbors even if we
@@ -30,7 +27,7 @@ void hy_penumbra(uint2 p) {
     hy_signal_out[p]=float4(value,0,0,0);
 }
 #endif
-#if HY_DIFF_SIGNAL
+#if HY_AMBIENT && HY_PACK_SIGNAL
 void hy_diff_signal(uint2 p) {
     // RELAX accepts linear radiance and the actual light distance, in
     // world units. The primary camera depth is already a separate guide.
@@ -38,10 +35,8 @@ void hy_diff_signal(uint2 p) {
     hy_signal_out[p]=float4(min(light.xyz,65504),clamp(light.w,1.e-5f,65504));
 }
 #endif
-#if HY_SPEC_SIGNAL
-void hy_spec_signal(uint2 p) {
-    HySurface m=hy_load(gbuf,p);
-    float4 ray=TI_LOAD(resolved,p);
+#if HY_RESOLVE && HY_PACK_SIGNAL
+void hy_spec_signal(uint2 p,HySurface m,float4 ray) {
     float3 rgb=clamp(ray.rgb/max(0.025f,m.f0),0,65504);
     float luma=dot(rgb,float3(0.25f,0.5f,0.25f));
     float spread=sqrt(m.rough)*(1-exp2(-200*m.rough*m.rough));

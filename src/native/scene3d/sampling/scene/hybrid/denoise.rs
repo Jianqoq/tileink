@@ -1,10 +1,6 @@
 //! SIGMA, RELAX and REBLUR share motion, normal and depth guides and
 //! transient input/output images. Each owns an independent history.
-use super::{
-    Denoiser, LightKind, Result, SamplingDevice,
-    frame::{Frame, Input},
-    program::Pass,
-};
+use super::{Denoiser, LightKind, Result, SamplingDevice, frame::Input};
 use crate::native::runtime::reconstruction::{
     Parameters, Pass as External, Session,
     nrd_sdk::{self, Camera, Signal},
@@ -31,8 +27,8 @@ struct Images {
 }
 
 pub(super) struct Bindings {
-    guides: [Res; 3],
-    input: Res,
+    pub guides: [Res; 3],
+    pub input: Res,
     output: Res,
     current: Camera,
     previous: Camera,
@@ -57,7 +53,7 @@ impl Filters {
         if frame.key.is_none() || settings.direct.angular_radius <= 0. {
             requested[0] = Denoiser::Off;
         }
-        if settings.reflections.is_none() {
+        if settings.reflections.is_none() || settings.view == super::ViewMode::ReflectionSource {
             requested[1] = Denoiser::Off;
         }
         let ctx = &device.context;
@@ -110,10 +106,7 @@ impl Filters {
     pub fn begin(
         &mut self,
         b: &mut NativeShaderBatch,
-        frame: &mut Frame<'_>,
         input: &Input<'_>,
-        receivers: Res,
-        g: Res,
     ) -> Result<Option<Bindings>> {
         let Some(images) = self.guides.as_deref() else {
             return Ok(None);
@@ -121,11 +114,6 @@ impl Filters {
         let motion = b.overwrite_texture(&images.motion)?;
         let normal = b.overwrite_texture(&images.normal)?;
         let depth = b.overwrite_texture(&images.depth)?;
-        frame.multi(
-            b,
-            Pass::DenoiseGuides,
-            &[receivers, g, motion, normal, depth],
-        )?;
         let current = Camera {
             view: input.view.camera.to_cols_array(),
             projection: input.projection.to_cols_array(),
@@ -154,20 +142,17 @@ impl Filters {
     pub fn record(
         &self,
         b: &mut NativeShaderBatch,
-        frame: &mut Frame<'_>,
         targets: Option<&Bindings>,
         signal: Signal,
-        source: [Res; 2],
     ) -> Result<Option<Res>> {
-        let (index, pass) = match signal {
-            Signal::Penumbra => (0, Pass::Penumbra),
-            Signal::Specular => (1, Pass::Specular),
-            Signal::Diffuse => (2, Pass::Diffuse),
+        let index = match signal {
+            Signal::Penumbra => 0,
+            Signal::Specular => 1,
+            Signal::Diffuse => 2,
         };
         let (Some(t), Some(session)) = (targets, &self.sessions[index]) else {
             return Ok(None);
         };
-        frame.multi(b, pass, &[source[0], source[1], t.input])?;
         let [motion, normal, z] = t.guides;
         b.batch
             .reconstruct(External {
