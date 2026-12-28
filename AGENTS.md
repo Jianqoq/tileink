@@ -4,6 +4,12 @@ High-quality offline rendering and real-time game rendering are equally importan
 
 Deliver the requested behavior against the project's contracts. Choose the implementation and refactoring scope that make the result correct and maintainable. Preserve unrelated work. Fix the underlying cause and distinguish any remaining workaround from a verified fix.
 
+## Research and credit
+
+- Before choosing a technical fix or starting an experiment, consult primary sources online and check the project's earlier findings. Establish what the sources support and what the local evidence shows before deciding on an approach. Do not guess at changes or sweep parameters to find a result.
+- Credit every work consulted for the decision, including background reading and approaches not adopted. Cite it where the reasoning or implementation is described. Record the authors or maintaining team, title, year or version when available, original link, and the specific idea or limitation used. Identify independent implementations, adaptations and direct reuse. Keep measurements and inferences separate from the authors' findings.
+- Apply this workflow to **both 2D and 3D**, including shared code, shaders, tests, examples and documentation. Keep [CREDITS.md](CREDITS.md) and its linked subject lists in sync with the relevant design or experiment report. Cite the source near non-obvious implementations. Credit does not replace third-party license obligations.
+
 ## Third-party code and SDKs
 
 - Reuse open-source code directly when its license permits the intended use and distribution. Check the terms for the exact files and version, record their origin, and preserve required notices, attribution and licenses.

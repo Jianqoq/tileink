@@ -44,6 +44,7 @@ uint ti_pascal(uint v){
     v^=(v<<8u)&0xff00ff00u;
     return v^((v<<16u)&0xffff0000u);
 }
+// PCG permutation, O'Neill and Jarzynski & Olano (A25 in the research credits).
 uint ti_pcg(uint key){
     uint s=key*747796405u+2891336453u;
     uint v=(s^(s>>(4u+(s>>28u))))*277803737u;

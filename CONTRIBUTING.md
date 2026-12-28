@@ -3,6 +3,10 @@
 Thank you for helping improve Tileink. The project is early-stage, so changes should favor clear,
 correct semantics and long-term maintainability over compatibility shims or fixture-specific fixes.
 
+## Sources and credit
+
+For 2D, 3D and shared work, consult original papers, specifications or upstream documentation online before choosing a solution. Check existing project results first. Cite every work consulted for the decision, including alternatives that were rejected. Update [CREDITS.md](CREDITS.md) or the relevant linked list with the authors or maintaining team, title, year or version, source and contribution. Cite the work where the decision is explained. Keep project measurements distinct from published results and preserve any required third-party notices.
+
 ## Development workflow
 
 1. Fork the repository and create a focused branch from `main`.

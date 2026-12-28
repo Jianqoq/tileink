@@ -1,5 +1,6 @@
 //! Scalar f64 SVG noise oracle, independent of GPU upload and shader helpers.
 //! Uses the reference Park–Miller generator and bilinear cubic interpolation.
+//! W3C SVG Working Group, SVG 1.1 (2011). See also CREDITS.md, V6.
 //! <https://www.w3.org/TR/SVG11/filters.html#feTurbulenceElement>
 pub struct Noise {
     permutation: [usize; 256],

@@ -1,7 +1,8 @@
 """Rebuild the scalar spatiotemporal void-and-cluster masks for Tileink.
 
 Only samples on the same time slice or temporal line interact (Wolfe et al.,
-2022). Three independent permutations avoid interpreting adjacent ranks as
+2021, 2022, A24 and A6 in docs/native/research-credits.md). Three
+independent permutations avoid interpreting adjacent ranks as
 coordinates of a vector. The low bits are dithered when sampling. This tool
 needs NumPy, which is not a renderer or build dependency.
 """

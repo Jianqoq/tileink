@@ -71,6 +71,7 @@ Run `cargo run --release --example texture_producer` to sample a moving GPU inpu
 
 Development documentation:
 
+- [2D and 3D research, implementation and asset credits](CREDITS.md)
 - [Clippy quality policy, exceptions, and complete audit reports](docs/development/clippy.md)
 - [Scene model and rendering pipeline](website/docs/intro.md)
 - [Native API compatibility and regression baselines](NATIVE_API_CONTRACT.md#compatibility-and-regression-baselines)

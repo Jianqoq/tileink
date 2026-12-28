@@ -183,6 +183,7 @@ fn raster_harmony_lcd_glyph_image(
 pub(super) fn harmony_lcd_outline_shifts(mode: TextSubpixelMode) -> [f32; 3] {
     match mode {
         TextSubpixelMode::None => unreachable!("Harmony LCD requires RGB or BGR"),
+        // FreeType Project, Subpixel Rendering (CREDITS.md, T1).
         // FreeType Harmony's default geometry is RGB subpixels at -21/64, 0,
         // and +21/64 px. Each channel renders the outline shifted in the
         // opposite direction. Their pixel-area integration supplies the required

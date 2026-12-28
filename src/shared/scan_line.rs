@@ -70,6 +70,7 @@ fn plan_scan_line(line: Line, bbox: TileBbox) -> Option<ScanLinePlan> {
     let x0 = xt0 * sign + if is_positive_slope { 0.0 } else { -1.0 };
 
     let xmin = s0.0.min(s1.0);
+    // The Vello Authors, path_count (CREDITS.md, V1).
     // Match Vello path_count: a segment whose upper endpoint only touches the
     // clipped top tile boundary is outside the scanned tile range. This epsilon
     // is intentionally much smaller than tile snapping epsilon so genuine

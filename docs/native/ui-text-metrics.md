@@ -1,5 +1,7 @@
 # Shared UI text metrics
 
+See [T1 in the research credits](../../CREDITS.md#text-and-layout) for the FreeType Project’s Harmony geometry and [B3](../../CREDITS.md#libraries-used-in-the-2d-implementation) for the text and mask libraries.
+
 High-level `TextContext::layout` and `layout_buffer` use one line-placement rule exposed by
 `text_layout_runs`. It borrows the existing shaped buffer and cached paragraph layouts. It does
 not allocate another buffer, reshape text, round glyph advances, change line heights, or modify
@@ -157,11 +159,11 @@ unchanged. All examples built, and seven non-interactive image-example runs pass
 
 ## Ellipsis soft-break source boundaries
 
-The text shaper is pinned to official pop-os/cosmic-text merge revision
-5ea7aae78611652a6c88ba84d8ef3e3099fb32cf. Its merged
-[upstream fix #535](https://github.com/pop-os/cosmic-text/pull/535) is not in the
-0.19.0 registry release. Both gfx_ui and Tileink use this same source identity;
-a consumer does not need a workspace patch or a local fork.
+The original check used pop-os/cosmic-text revision
+5ea7aae78611652a6c88ba84d8ef3e3099fb32cf. The fix by zignis in
+[upstream PR #535](https://github.com/pop-os/cosmic-text/pull/535) was absent
+from the 0.19.0 registry release. See [T3 and B3](../../CREDITS.md#text-and-layout)
+for the original credit and the dependency used in the current review.
 
 The former release moved a discarded wrap-space onto the last ellipsized line.
 That shifted the line's first painted character and consumed room needed by

@@ -21,6 +21,7 @@ pub(super) const fn composite_operator(operator: ft::CompositeOperator) -> Compo
         ft::CompositeOperator::Out => CompositeOperator::Out,
         ft::CompositeOperator::Atop => CompositeOperator::Atop,
         ft::CompositeOperator::Xor => CompositeOperator::Xor,
+        // Porter and Duff (1984) and W3C Compositing Level 1 (CREDITS.md, V4).
         // Porter-Duff lighter is the clamped sum of both premultiplied inputs.
         ft::CompositeOperator::Lighter => CompositeOperator::Arithmetic {
             k1: 0.,

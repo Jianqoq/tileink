@@ -1,5 +1,7 @@
 # Adjacent-edge circular corner geometry
 
+The shared scale follows the W3C CSS Working Group’s definition of overlapping curves, edited by Elika J. Etemad and Brad Kemper. See [V2 in the research credits](../../CREDITS.md#rasterization-color-and-filters).
+
 Native rectangles preserve circular corners using the CSS Backgrounds 3
 [overlapping-curves rule](https://www.w3.org/TR/css-backgrounds-3/#corner-overlap).
 A shared factor constrains adjacent sums. An individual valid radius can extend
