@@ -46,6 +46,24 @@ pub struct HostRayFeatures<'a> {
     pub dynamic_rendering: bool,
 }
 
+/// Optional Vulkan features enabled by a graphics host, independent of
+/// ray queries. Leave any unverified groups disabled. Extension names must
+/// list those actually enabled on the imported logical device.
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Vulkan logical device feature declarations"
+)]
+pub struct HostGraphicsFeatures<'a> {
+    pub instance_api_version: u32,
+    pub extensions: &'a [&'a std::ffi::CStr],
+    pub geometry_shader: bool,
+    pub shader_int16: bool,
+    pub shader_float16: bool,
+    pub shader_storage_image_extended_formats: bool,
+    pub shader_storage_image_write_without_format: bool,
+}
+
 impl NativeContext {
     /// Import a host-owned compute-capable Vulkan queue.
     ///
@@ -81,6 +99,30 @@ impl NativeContext {
     ) -> Result<Self, NativeError> {
         let enabled = crate::native::runtime::vulkan::device::host_rays(&descriptor, features)
             .map_err(NativeError::Initialization)?;
+        Self::import_vulkan(descriptor, enabled)
+    }
+
+    /// Import a queue used for graphics and optional reconstruction. Hosts
+    /// without hardware tracing can enable raster and FSR independently.
+    ///
+    /// # Safety
+    /// The lifetime and serialization rules of [`Self::from_vulkan`] apply.
+    /// Declare only features enabled at creation of this exact logical device.
+    ///
+    /// # Errors
+    /// Returns an error if the required queue or requested ray features are missing.
+    pub unsafe fn from_vulkan_with_rendering(
+        descriptor: ContextDescriptor,
+        rays: Option<HostRayFeatures<'_>>,
+        graphics: HostGraphicsFeatures<'_>,
+    ) -> Result<Self, NativeError> {
+        use crate::native::runtime::vulkan::device;
+        let mut enabled = if let Some(rays) = rays {
+            device::host_rays(&descriptor, rays).map_err(NativeError::Initialization)?
+        } else {
+            device::Enabled::default()
+        };
+        device::host_graphics(&descriptor, graphics, &mut enabled);
         Self::import_vulkan(descriptor, enabled)
     }
 

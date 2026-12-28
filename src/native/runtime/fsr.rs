@@ -4,6 +4,7 @@
 use super::{Device, Frame, Result};
 use std::{ffi::c_void, ptr};
 type Handle = *mut c_void;
+type Query = unsafe extern "C" fn(*mut Handle, *mut ProviderQuery) -> u32;
 type Create = unsafe extern "C" fn(*mut Handle, *mut CreateDesc, Handle) -> u32;
 type Dispatch = unsafe extern "C" fn(*mut Handle, &DispatchDesc) -> u32;
 type Destroy = unsafe extern "C" fn(*mut Handle, Handle) -> u32;
@@ -68,6 +69,48 @@ struct DispatchDesc {
     meters: f32,
     flags: u32,
 }
+#[repr(C)]
+struct ProviderQuery {
+    header: Header,
+    id: u64,
+    name: *const std::ffi::c_char,
+}
+
+// Query the provider selected by the live context. The SDK and the
+// upscaler have independent version numbers, and file names can be reused.
+fn provider_version(query: Option<Query>, context: &mut Handle) -> Option<[u32; 3]> {
+    let mut desc = ProviderQuery {
+        header: Header {
+            kind: 6,
+            next: ptr::null_mut(),
+        },
+        id: 0,
+        name: ptr::null(),
+    };
+    // SAFETY: same library and context used for creation, with a writable
+    // ffxQueryGetProviderVersion descriptor for the duration of the call.
+    if unsafe { query?(context, &raw mut desc) } != 0 || desc.name.is_null() {
+        return None;
+    }
+    // SAFETY: on success the provider owns a NUL-terminated display name.
+    // Copy only numeric components, never let an SDK string escape here.
+    let name = unsafe { std::ffi::CStr::from_ptr(desc.name) };
+    version_components(name.to_str().ok()?)
+}
+
+fn version_components(name: &str) -> Option<[u32; 3]> {
+    name.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .find_map(|word| {
+            let mut it = word.split('.');
+            let v = [
+                it.next()?.parse().ok()?,
+                it.next()?.parse().ok()?,
+                it.next()?.parse().ok()?,
+            ];
+            (it.next().is_none() && v[0] != 0).then_some(v)
+        })
+}
+
 struct Api {
     #[cfg(all(
         windows,
@@ -76,6 +119,7 @@ struct Api {
     ))]
     _module: libloading::Library,
     create: Create,
+    query: Option<Query>,
     dispatch: Dispatch,
     destroy: Destroy,
 }
@@ -110,6 +154,7 @@ fn api(vulkan: bool) -> Option<&'static Api> {
                 let lib = libloading::Library::new(path).ok()?;
                 Some(Api {
                     create: *lib.get(b"ffxCreateContext").ok()?,
+                    query: lib.get::<Query>(b"ffxQuery").ok().map(|symbol| *symbol),
                     dispatch: *lib.get(b"ffxDispatch").ok()?,
                     destroy: *lib.get(b"ffxDestroyContext").ok()?,
                     _module: lib,
@@ -130,6 +175,7 @@ fn api(_: bool) -> Option<&'static Api> {
 pub(super) struct Upscaler {
     context: Handle,
     api: &'static Api,
+    pub(super) version: Option<[u32; 3]>,
     input: [u32; 2],
     output: [u32; 2],
     vulkan: bool,
@@ -166,6 +212,7 @@ impl Upscaler {
         // owns the device and all in-flight command buffers retain the session.
         let result = unsafe { (api.create)(&raw mut context, &raw mut desc, ptr::null_mut()) };
         (result == 0 && !context.is_null()).then(|| Self {
+            version: provider_version(api.query, &mut context),
             context,
             api,
             input,
@@ -237,6 +284,7 @@ impl Drop for Upscaler {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn fidelityfx_v1_1_4_abi_layout() {
+    assert_eq!(size_of::<ProviderQuery>(), 32);
     assert_eq!(size_of::<Resource>(), 48);
     assert_eq!(size_of::<CreateDesc>(), 48);
     assert_eq!(std::mem::offset_of!(DispatchDesc, output), 312);
@@ -251,4 +299,14 @@ fn imported_vulkan_without_fsr_extensions_never_enters_sdk() {
         ..Default::default()
     };
     assert!(Upscaler::new(&d, [1920, 1080], [1920, 1080]).is_none());
+}
+
+#[test]
+fn provider_version_is_optional_and_does_not_assume_an_sdk_release() {
+    assert_eq!(version_components("3.1.4"), Some([3, 1, 4]));
+    assert_eq!(version_components("FSR 3.1.5 (VK)"), Some([3, 1, 5]));
+    assert_eq!(version_components("3.1"), None);
+    assert_eq!(version_components("3.1.4.6"), None);
+    assert_eq!(version_components("unknown"), None);
+    assert_eq!(provider_version(None, &mut ptr::null_mut()), None);
 }

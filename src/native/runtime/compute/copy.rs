@@ -16,15 +16,21 @@ pub struct TextureCopy {
 pub enum Command {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     BuildScene(ResourceId, Option<ResourceId>, Vec<ResourceId>),
-    Reconstruct,
+    Reconstruct(usize),
     Dispatch(usize),
     CopyTexture(TextureCopy),
 }
 
 impl ComputeBatch {
     pub(crate) fn reconstruct(&mut self, pass: super::super::reconstruction::Pass) -> Result<()> {
-        if self.reconstruction.is_some() {
-            return Err("only one external reconstruction per command buffer".into());
+        // A shadow filter and a specular filter may precede one final
+        // reconstruction. Advancing a temporal session twice is never valid.
+        if self
+            .reconstructions
+            .iter()
+            .any(|p| !p.is_denoiser() || std::rc::Rc::ptr_eq(&p.session, &pass.session))
+        {
+            return Err("repeated session or filter after final reconstruction".into());
         }
         if pass.images.len() != pass.session.image_count() {
             return Err("invalid reconstruction image count".into());
@@ -45,8 +51,9 @@ impl ComputeBatch {
                 return Err("invalid reconstruction guide format or extent".into());
             }
         }
-        self.reconstruction = Some(pass);
-        self.commands.push(Command::Reconstruct);
+        self.commands
+            .push(Command::Reconstruct(self.reconstructions.len()));
+        self.reconstructions.push(pass);
         Ok(())
     }
     /// Snapshot the overlapping source before writing any destination pixels.

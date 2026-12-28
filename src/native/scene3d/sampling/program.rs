@@ -91,6 +91,7 @@ fn lighting_bindings_skip_material_and_mesh_slots() {
         transport_masks: false,
         clustered: false,
         grouped: false,
+        software: false,
     };
     let mut names = vec!["opacity_maps", "path_maps"];
     names.extend([
@@ -147,15 +148,22 @@ pub(super) fn configured_kernel<'a>(
             "next_queue" | "local_counts" | "path_state" | "frame_grid" | "nee_output"
             | "launch" | "photon_grid" | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
             "scene_as" => (R::Acceleration, B::Acceleration),
-            "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" | "cache_read" => {
-                (R::Buffer, B::ReadBuffer)
-            }
+            "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" | "cache_read"
+            | "soft_data" | "soft_top" => (R::Buffer, B::ReadBuffer),
             "film_signals" | "nrc_records" | "path_layers" => {
                 (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT))
             }
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
             }
+            "hy_normal_out" => (
+                R::Texture(F::Rgb10a2Unorm),
+                B::WriteTexture(F::Rgb10a2Unorm),
+            ),
+            "hy_motion_out" | "hy_depth_out" | "hy_hdr_out" | "hy_signal_out" => {
+                (R::Texture(F::Rgba16Float), B::WriteTexture(F::Rgba16Float))
+            }
+            "hy_upscaled" | "hy_filtered" => (R::Texture(F::Rgba16Float), B::Texture),
             "ti_mask" | "raster_ids" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };
@@ -290,6 +298,9 @@ pub(super) fn configured_kernel<'a>(
     }
     if descriptors.nee_exclusions {
         dx.push_str("#define TI_NEE_EXCLUSIONS 1\n");
+    }
+    if descriptors.software {
+        dx.push_str(include_str!("../../../shaders/hybrid/mesh_access.hlsli"));
     }
     dx.push_str(functions);
     dx.push('\n');

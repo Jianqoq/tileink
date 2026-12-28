@@ -1,7 +1,9 @@
 //! Enable the same optional features on compute and presentation devices.
 //! Physical support alone never proves a host enabled an extension.
 use super::{Result, vk};
-use crate::native_interop::vulkan::{ContextDescriptor, HostRayFeatures, PresentationOptions};
+use crate::native_interop::vulkan::{
+    ContextDescriptor, HostGraphicsFeatures, HostRayFeatures, PresentationOptions,
+};
 
 #[test]
 fn window_queue_request_preserves_distinct_queues_and_never_exceeds_the_family() {
@@ -60,7 +62,123 @@ pub(in crate::native) struct Enabled {
     pub ngx: bool,
     pub nrc: bool,
     pub multi_draw: bool,
+    /// SPIR-V fragment `PrimitiveId` needs Geometry capability on this logical device.
+    pub primitive_id: bool,
     pub fsr: bool,
+    pub denoiser_io: bool,
+}
+
+fn host_graphics_contract(
+    features: HostGraphicsFeatures<'_>,
+    api: u32,
+    graphics_queue: bool,
+    memory_query: bool,
+    enabled: &mut Enabled,
+) {
+    enabled.primitive_id = graphics_queue && features.geometry_shader;
+    enabled.denoiser_io = api.min(features.instance_api_version) >= vk::API_VERSION_1_2
+        && features.shader_storage_image_extended_formats
+        && features.shader_storage_image_write_without_format;
+    enabled.fsr = cfg!(windows)
+        && enabled.denoiser_io
+        && memory_query
+        && features.shader_int16
+        && features.shader_float16
+        && [
+            ash::khr::get_memory_requirements2::NAME,
+            ash::khr::dedicated_allocation::NAME,
+        ]
+        .iter()
+        .all(|name| features.extensions.contains(name));
+}
+
+pub(in crate::native) fn host_graphics(
+    descriptor: &ContextDescriptor,
+    mut features: HostGraphicsFeatures<'_>,
+    enabled: &mut Enabled,
+) {
+    let gpu = descriptor.physical_device;
+    let instance = &descriptor.instance;
+    // SAFETY: the caller retains the exact parent instance and device.
+    // Physical support can disqualify a declaration, never enable one.
+    unsafe {
+        let api = instance.get_physical_device_properties(gpu).api_version;
+        let core = instance.get_physical_device_features(gpu);
+        let graphics = instance
+            .get_physical_device_queue_family_properties(gpu)
+            .get(descriptor.queue_family as usize)
+            .is_some_and(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS));
+        features.geometry_shader &= core.geometry_shader != 0;
+        features.shader_int16 &= core.shader_int16 != 0;
+        features.shader_storage_image_extended_formats &=
+            core.shader_storage_image_extended_formats != 0;
+        features.shader_storage_image_write_without_format &=
+            core.shader_storage_image_write_without_format != 0;
+        if features.shader_float16 && api.min(features.instance_api_version) >= vk::API_VERSION_1_2
+        {
+            let mut half = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+            instance.get_physical_device_features2(
+                gpu,
+                &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut half),
+            );
+            features.shader_float16 = half.shader_float16 != 0;
+        }
+        let memory = [
+            c"vkGetBufferMemoryRequirements2KHR",
+            c"vkGetImageMemoryRequirements2KHR",
+        ]
+        .iter()
+        .all(|name| {
+            instance
+                .get_device_proc_addr(descriptor.device.handle(), name.as_ptr())
+                .is_some()
+        });
+        host_graphics_contract(features, api, graphics, memory, enabled);
+    }
+}
+
+#[test]
+fn host_graphics_features_are_independent_and_require_logical_device_proof() {
+    let mut out = Enabled::default();
+    let api = vk::API_VERSION_1_2;
+    let full = HostGraphicsFeatures {
+        instance_api_version: api,
+        extensions: &[
+            ash::khr::get_memory_requirements2::NAME,
+            ash::khr::dedicated_allocation::NAME,
+        ],
+        geometry_shader: true,
+        shader_int16: true,
+        shader_float16: true,
+        shader_storage_image_extended_formats: true,
+        shader_storage_image_write_without_format: true,
+    };
+    host_graphics_contract(full, api, true, true, &mut out);
+    assert!(out.primitive_id && out.denoiser_io && !out.ray_queries);
+    assert_eq!(out.fsr, cfg!(windows));
+    for f in [
+        HostGraphicsFeatures {
+            extensions: &[],
+            ..full
+        },
+        HostGraphicsFeatures {
+            shader_float16: false,
+            ..full
+        },
+        HostGraphicsFeatures {
+            shader_int16: false,
+            ..full
+        },
+    ] {
+        host_graphics_contract(f, api, false, true, &mut out);
+        assert!(out.denoiser_io && !out.primitive_id && !out.fsr);
+    }
+    host_graphics_contract(full, api, true, false, &mut out);
+    assert!(!out.fsr && out.primitive_id);
+    host_graphics_contract(full, vk::API_VERSION_1_1, true, true, &mut out);
+    assert!(!out.fsr && !out.denoiser_io);
+    host_graphics_contract(HostGraphicsFeatures::default(), api, true, true, &mut out);
+    assert!(!out.fsr && !out.denoiser_io && !out.primitive_id);
 }
 
 fn host_ray_contract(
@@ -382,6 +500,7 @@ pub(in crate::native) unsafe fn create(
             float16.shader_int8 = 0;
         }
         let core = vk::PhysicalDeviceFeatures::default()
+            .geometry_shader(supported.geometry_shader != 0)
             .pipeline_statistics_query(supported.pipeline_statistics_query != 0)
             .shader_int16(fsr)
             .shader_int64(supported.shader_int64 != 0)
@@ -778,7 +897,10 @@ pub(in crate::native) unsafe fn create(
                 ngx,
                 nrc,
                 fsr,
+                denoiser_io: core.shader_storage_image_extended_formats != 0
+                    && core.shader_storage_image_write_without_format != 0,
                 multi_draw: core.multi_draw_indirect != 0,
+                primitive_id: core.geometry_shader != 0,
             },
         ))
     }

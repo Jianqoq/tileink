@@ -134,11 +134,9 @@ impl ComputeBatch {
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 super::Command::BuildScene(..) => {}
                 super::Command::CopyTexture(copy) => written[copy.destination.index()] = true,
-                super::Command::Reconstruct => {
-                    if let Some(pass) = &self.reconstruction {
-                        for id in pass.outputs() {
-                            written[id.index()] = true;
-                        }
+                super::Command::Reconstruct(index) => {
+                    for id in self.reconstructions[*index].outputs() {
+                        written[id.index()] = true;
                     }
                 }
                 super::Command::Dispatch(index) => {

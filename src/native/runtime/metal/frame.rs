@@ -66,7 +66,7 @@ impl Frame {
                     }
                     drop(encoding);
                 }
-                Command::Reconstruct => return Err("no Metal reconstruction SDK".into()),
+                Command::Reconstruct(_) => return Err("no Metal reconstruction SDK".into()),
                 Command::Dispatch(index) => {
                     let pass = &batch.passes()[*index];
                     if batch.skip_initialization(pass) {

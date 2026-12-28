@@ -1,3 +1,6 @@
+#ifndef TI_MESH
+#define TI_MESH(slot) mesh_buffers[NonUniformResourceIndex(slot)]
+#endif
 float3 safe_unit(float3 v,float3 fallback){
     float d=dot(v,v);
     return d>1e-20f && isfinite(d)?v*rsqrt(d):fallback;
@@ -27,7 +30,7 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     if(!rebuild)tri=hit.vertices;
     else
 #endif
-    tri=mesh_buffers[NonUniformResourceIndex(slot+1)].Load3(12*uint(id.y));
+    tri=TI_MESH(slot+1).Load3(12*uint(id.y));
     uint stream=info.w<0?slot+2:slot;
     // Negative layouts carry the bind stride and an optional tangent bit.
 #if TI_UNIFORM_POSE_STRIDE
@@ -44,8 +47,8 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
         if(!rebuild)x[i]=0;
         else
 #endif
-        x[i]=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v));
-        float3 ni=asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load3(v+(info.w<0?16:12)));
+        x[i]=asfloat(TI_MESH(stream).Load3(v));
+        float3 ni=asfloat(TI_MESH(stream).Load3(v+(info.w<0?16:12)));
         n+=w[i]*ni;
 #ifdef TI_PATH_SURFACE
         vertex_n[i]=ni;
@@ -58,17 +61,17 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
         uint shift=6u*(uint(id.y)&3u)+2u*i;
         if(corners==0u)
 #endif
-            uv[i]=float4(asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+24)),0,0);
+            uv[i]=float4(asfloat(TI_MESH(slot).Load2(base+24)),0,0);
 #if TI_SINGLE_CUTOUT
         else uv[i]=float4(float2((corners>>uint2(shift,shift+1u))&1u),0,0);
 #endif
         other[i]=0;
 #ifndef TI_BASIC_VERTEX
         if(stride>32){
-            if(vertex_stride!=32u)tangent+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(stream)].Load4(v+32));
-            color[i]=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+48));
-            uv[i].zw=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(base+64));
-            other[i]=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(base+72));
+            if(vertex_stride!=32u)tangent+=w[i]*asfloat(TI_MESH(stream).Load4(v+32));
+            color[i]=asfloat(TI_MESH(slot).Load4(base+48));
+            uv[i].zw=asfloat(TI_MESH(slot).Load2(base+64));
+            other[i]=asfloat(TI_MESH(slot).Load4(base+72));
         }else
 #endif
         color[i]=1;

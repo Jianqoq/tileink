@@ -57,7 +57,7 @@ impl Default for RayMetering {
 }
 
 impl RayMetering {
-    pub(super) fn validate(self) -> Result<()> {
+    pub(in crate::native::scene3d) fn validate(self) -> Result<()> {
         let [lo, hi] = self.percentiles;
         if !(lo >= 0.
             && hi <= 1.

@@ -1,3 +1,7 @@
+#ifndef TI_MESH
+#define TI_MESH(slot) mesh_buffers[NonUniformResourceIndex(slot)]
+#endif
+#if !HY_SOFTWARE
 #define TI_HARDWARE 1
 // SM 6.9 opts into micromaps per query. Older libraries use the PSO flag.
 #if TI_DXR_REORDER
@@ -24,6 +28,7 @@
 #define TI_CANDIDATE_TRIANGLE(q) (q).CandidatePrimitiveIndex()
 #define TI_COMMITTED_TRIANGLE(q) (q).CommittedPrimitiveIndex()
 #endif
+#endif
 // The private RAW layout omits velocity. Keep all hit fields at full precision.
 #if TI_SURFACE_HITS
 #define TI_POSITION_PLANE 2u
@@ -43,12 +48,12 @@ float3x4 ti_indexed_triangle(uint obj,uint prim,out float3 x,out float3 y,out fl
 #else
     uint stride=layout_info.w<0?(layout_info.w<-255?48u:32u):uint(layout_info.w);
 #endif
-    ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+    ids=TI_MESH(slot+1u).Load3(12u*prim);
     if(layout_info.w<0)slot+=2u;
     float3x4 world=float3x4(ti_table(objects,i+1u),ti_table(objects,i+2u),ti_table(objects,i+3u));
-    x=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.x));
-    y=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.y));
-    z=asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load3(stride*ids.z));
+    x=asfloat(TI_MESH(slot).Load3(stride*ids.x));
+    y=asfloat(TI_MESH(slot).Load3(stride*ids.y));
+    z=asfloat(TI_MESH(slot).Load3(stride*ids.z));
     return world;
 }
 
@@ -145,7 +150,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
 #if TI_REPEAT_BILINEAR
     uint stride=uint(abs(layout_info.w))&255u;
     uint slot=uint(layout_info.x)*3u;
-    uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+    uint3 ids=TI_MESH(slot+1u).Load3(12u*prim);
 #endif
 #endif
     float3 weights=float3(1.0f-bary.x-bary.y,bary);
@@ -163,7 +168,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
         uv+=weights[k]*float2((pattern>>uint2(2u*k,2u*k+1u))&1u);
 #else
     [unroll]for(uint k=0;k<3;k++)
-        uv+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(32u*ids[k]+24u));
+        uv+=weights[k]*asfloat(TI_MESH(slot).Load2(32u*ids[k]+24u));
 #endif
 #if TI_SINGLE_CUTOUT
     uint width,height;
@@ -205,10 +210,10 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
     {
         uint stride=uint(abs(layout_info.w))&255u;
         uint slot=uint(layout_info.x)*3u;
-        uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+        uint3 ids=TI_MESH(slot+1u).Load3(12u*prim);
         if(stride>32u){
             float alpha=0;
-            [unroll]for(uint k=0;k<3;k++)alpha+=weights[k]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load(stride*ids[k]+60u));
+            [unroll]for(uint k=0;k<3;k++)alpha+=weights[k]*asfloat(TI_MESH(slot).Load(stride*ids[k]+60u));
             opacity*=alpha;
         }
 #ifdef TI_MASKS
@@ -221,7 +226,7 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
             float2 uv=0;
             if(set_id==0u||stride>32u){
                 uint addr=set_id==0u?24u:64u+8u*(set_id-1u);
-                [unroll]for(uint j=0;j<3;j++)uv+=weights[j]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(stride*ids[j]+addr));
+                [unroll]for(uint j=0;j<3;j++)uv+=weights[j]*asfloat(TI_MESH(slot).Load2(stride*ids[j]+addr));
             }
 #if TI_POINT_CUTOUTS
             uint w,h;
@@ -280,7 +285,7 @@ struct TiHit{
 };
 // Only vertices with nonzero barycentric weight must be shared.
 bool ti_shared(uint slot,uint3 ids,float3 b,uint prim){
-    uint3 s=mesh_buffers[NonUniformResourceIndex(slot)].Load3(12u*prim);
+    uint3 s=TI_MESH(slot).Load3(12u*prim);
     return (b.x<=2e-6f||any(ids.x==s))&&(b.y<=2e-6f||any(ids.y==s))&&(b.z<=2e-6f||any(ids.z==s));
 }
 
@@ -346,7 +351,7 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
     float3 b=float3(1.0f-uv.x-uv.y,uv);
     if(min(b.x,min(b.y,b.z))>2e-6f)return false;
     uint slot=uint(ti_table(objects,1u+id.x*5u).x)*3u+1u;
-    uint3 ids=mesh_buffers[NonUniformResourceIndex(slot)].Load3(12u*id.y);
+    uint3 ids=TI_MESH(slot).Load3(12u*id.y);
     if(from)from=ti_shared(slot,ids,b,from_id.y);
     if(to)to=ti_shared(slot,ids,b,to_id.y);
     if(!from && !to)return false;
@@ -411,6 +416,7 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
     float slope=dot(area,d);
     return slope<0 && -slope*t<=dot(abs(area),abs(o))*2.38418579e-7f;
 }
+#if !HY_SOFTWARE
 // Tileink builds triangle BLASes, including for posed cutouts. The flag
 // only skips procedural AABBs. Proceed still exposes every non-opaque
 // triangle for endpoint and coverage tests. Limit this specialization to
@@ -573,3 +579,4 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #undef TI_PRIMITIVE_FLAGS
 #undef TI_TRIANGLE_QUERY
 #endif
+#endif // !HY_SOFTWARE

@@ -121,6 +121,9 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     uint4 hd=path_state.Load4(a0);
 #if TI_POINT_PROGRAM && !TI_LOCAL_CONE && !TI_LOCAL_SHORT && !TI_PRIMARY_QUEUE
     media.region=(hd.w>>16u)&255u;
+#ifdef TI_POINT_REFLECTION
+    media.image=hd.w&ti_image_mask;
+#endif
 #endif
 #if TI_TILE_RECORD
     hit.obj=hd.x>>12; hit.prim=hd.y;
@@ -289,6 +292,9 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
     uint flags=(media.depth<<2)|uint(atom);
 #if TI_POINT_PROGRAM
     flags|=(media.region&255u)<<16u;
+#ifdef TI_POINT_REFLECTION
+    flags|=media.image;
+#endif
 #endif
     // Bits 2..5 hold the depth of the eight-entry medium stack.
 #endif

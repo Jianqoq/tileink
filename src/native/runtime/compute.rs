@@ -115,7 +115,7 @@ fn independent_sky_cannot_overtake_a_previous_frame() {
 
 pub struct ComputeBatch {
     pub(crate) overlap: Overlap,
-    pub(crate) reconstruction: Option<super::reconstruction::Pass>,
+    pub(crate) reconstructions: Vec<super::reconstruction::Pass>,
     /// Optional persistent pair of GPU ticks, resolved after the last dispatch.
     /// Only the adaptive sampler sets it, to a dedicated 16-byte buffer.
     pub(in crate::native) clock_output: Option<ResourceId>,
@@ -159,7 +159,7 @@ impl ComputeBatch {
             .expect("native batch identity exhausted");
         Self {
             synchronization: None,
-            reconstruction: None,
+            reconstructions: Vec::new(),
             clock_output: None,
             timer: std::cell::OnceCell::new(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]

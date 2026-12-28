@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 #[derive(Clone)]
 pub struct Frame {
     pub(super) secondary: bool,
-    _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
+    _reconstruction: Box<[std::rc::Rc<super::super::reconstruction::Session>]>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
     profile: Option<std::rc::Rc<super::super::profile::Capture>>,
     graphics: Option<std::rc::Rc<super::graphics::Lease>>,
@@ -86,9 +86,10 @@ impl Frame {
                 timer: batch.timer.get().cloned(),
                 profile: batch.profile.get().cloned(),
                 _reconstruction: batch
-                    .reconstruction
-                    .as_ref()
-                    .map(|p| std::rc::Rc::clone(&p.session)),
+                    .reconstructions
+                    .iter()
+                    .map(|p| std::rc::Rc::clone(&p.session))
+                    .collect(),
                 graphics: None,
                 synchronization: synchronization.map(|(_, sync)| sync.clone()),
                 list,
@@ -217,17 +218,19 @@ impl Frame {
                         }
                         continue;
                     }
-                    crate::native::runtime::compute::Command::Reconstruct => {
+                    crate::native::runtime::compute::Command::Reconstruct(index) => {
                         use windows::core::Interface;
                         let pass = batch
-                            .reconstruction
-                            .as_ref()
+                            .reconstructions
+                            .get(*index)
                             .ok_or("missing reconstruction")?;
                         let mut handles = [0u64; super::super::reconstruction::RTXPT_FORMATS.len()];
                         for (key, id) in pass.images.iter().enumerate() {
                             let i = id.index();
                             let tex = gpu.get(i);
-                            let state = if key + 1 == pass.images.len() {
+                            // The NRD bridge borrows all guides in UAV state and
+                            // restores them on return. Other SDKs take SRVs.
+                            let state = if pass.is_denoiser() || key + 1 == pass.images.len() {
                                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS
                             } else {
                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE

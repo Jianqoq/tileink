@@ -67,6 +67,9 @@ void ti_pack_ray(out TiRayState path,uint addr,uint bounce,TiMedia media,
     uint flags=(bounce+1u)|(media.depth<<8u)|(x.delta!=0u?ti_delta:0u)|(face.x!=~0u?ti_contact:0u);
 #if TI_POINT_PROGRAM
     flags|=(media.region&255u)<<16u;
+#ifdef TI_POINT_REFLECTION
+    flags|=media.image;
+#endif
 #endif
     path.words[0]=asuint(float4(beta,x.pdf));
     path.words[1]=uint4(asuint(radiance),flags);

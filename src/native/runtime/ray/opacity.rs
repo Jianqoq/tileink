@@ -2,6 +2,8 @@
 //! cutoff for every material using the shared mask.
 use std::rc::Rc;
 mod bc7;
+mod coverage;
+pub(in crate::native) use coverage::Coverage;
 pub(in crate::native) mod charts;
 pub(in crate::native) use bc7::Bounds as BlockBounds;
 

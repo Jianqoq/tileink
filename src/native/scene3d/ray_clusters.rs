@@ -123,6 +123,10 @@ impl Mesh {
             ray_partition: Some(partition),
             lod: self.lod.clone(),
             pose_levels: self.pose_levels.clone(),
+            software: self
+                .software
+                .as_ref()
+                .map(|source| Rc::new(source.reindexed(&data))),
         })
     }
 }

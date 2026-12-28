@@ -84,6 +84,8 @@ impl Page {
             alpha_bounds: None,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             block_bounds: None,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            point_coverage: None,
             base: [16384 + slot as u32 + opaque, start as u32, w, h],
             mips: [bw, bh, page.pitch, levels.len() as u32 - 1],
         })

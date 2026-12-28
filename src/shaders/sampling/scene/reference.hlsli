@@ -308,6 +308,9 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
     TiMedia media=ti_read_stack(addr,(flags>>8u)&15u);
 #if TI_POINT_PROGRAM
     media.region=(flags>>16u)&255u;
+#ifdef TI_POINT_REFLECTION
+    media.image=flags&ti_image_mask;
+#endif
 #endif
     float3 view=-incoming;
     uint bounce=flags&255u;
@@ -1160,6 +1163,12 @@ float3 ti_reference(
             beta/=p_continue;
         }
 #endif
+#ifdef TI_POINT_REFLECTION
+        // A host-side image is visible through a chain of optical events.
+        // A diffuse or volume event breaks that chain for good.
+        if(x.delta==0u && x.spread>=1.0f)media.image=ti_indirect;
+        else if(x.through==0u && media.image==0u)media.image=ti_reflected;
+#endif
 #if TI_HIT_DRIVEN
         ti_pack_ray(path,addr,bounce,media,x,frame,view,l,dn,face,departure,cone,eta,beta,radiance,origin,signals,hit);
         return;
@@ -1195,18 +1204,33 @@ float3 ti_reference(
 #if !TI_SURFACE_ONLY
         if(!volume && media.depth>0u)enclosing=media.ids[ti_media_top(media.depth)];
 #endif
+#ifdef TI_POINT_REFLECTION
+        bool reflected=media.image==ti_reflected && (TI_POINT_REFLECTION);
+#endif
 #if TI_TERMINAL_VISIBILITY
         // Continue to apply closest-ray alpha cutoffs and self-hit rejection.
         // A miss still needs the original sky and MIS evaluation.
         bool terminal=bounce==settings.features.y;
         bool visibility_only=terminal;
+#ifdef TI_POINT_REFLECTION
+        // The first accepted candidate need not be the closest blocker.
+        visibility_only=visibility_only && !reflected;
+#endif
         found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure,visibility_only);
+#else
+        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure);
+#endif
+#ifdef TI_POINT_REFLECTION
+        // Run before saving a compact continuation. The preceding origin
+        // and exact segment length may no longer exist after the hand-off.
+        [branch] if(reflected)
+            ti_program_reflection(media.region,origin,x.dir,found?target.t:3.402823466e38f,beta,radiance);
+#endif
+#if TI_TERMINAL_VISIBILITY
         if(found && terminal){
             signals.segments=float(bounce+2u);
             break;
         }
-#else
-        found=ti_trace_from(origin,x.dir,0,3.402823466e38f,255u,face,enclosing,target,departure);
 #endif
 #if TI_ROULETTE && TI_FILTERED_PATH && TI_SURFACE_ONLY && !TI_LOCAL && !TI_FRAME_CACHE
         if(bounce==0u && found && x.delta==0u && TI_RAW(4).y!=0u

@@ -38,7 +38,7 @@ pub struct RayDisplay {
 }
 
 impl RayDisplay {
-    pub(super) fn validate(self) -> Result<()> {
+    pub(in crate::native::scene3d) fn validate(self) -> Result<()> {
         if let Some([lo, hi]) = self.auto_exposure
             && !(lo.is_finite() && hi.is_finite() && lo <= hi)
         {
@@ -48,7 +48,7 @@ impl RayDisplay {
     }
 }
 
-pub(super) struct Display {
+pub(in crate::native::scene3d) struct Display {
     settings: RayDisplay,
     pipeline: ShaderPipeline,
     histogram: Option<(RayMetering, Histogram)>,
@@ -57,7 +57,7 @@ pub(super) struct Display {
     surfaces: Rc<RefCell<SurfacePool>>,
 }
 impl Display {
-    pub(super) fn new(
+    pub(in crate::native::scene3d) fn new(
         ctx: &NativeContext,
         size: [u32; 2],
         settings: RayDisplay,
@@ -79,7 +79,7 @@ impl Display {
         let [mw, mh] = meter_size([w, h]);
         bytemuck::bytes_of(&[exposure, lo, hi, 1.0 / (mw as f32 * mh as f32)]).to_vec()
     }
-    pub(super) fn update(
+    pub(in crate::native::scene3d) fn update(
         &mut self,
         ctx: &NativeContext,
         size: [u32; 2],
@@ -107,7 +107,7 @@ impl Display {
         self.histogram.is_some()
     }
 
-    pub(super) fn reset_exposure(&self) {
+    pub(in crate::native::scene3d) fn reset_exposure(&self) {
         if let Some((_, h)) = &self.histogram {
             h.reset();
         }
@@ -136,7 +136,7 @@ fn meter_size([w, h]: [u32; 2]) -> [u32; 2] {
     [w, h].map(|n| 1 << n.max(1).ilog2())
 }
 
-pub(super) fn submit(
+pub(in crate::native::scene3d) fn submit(
     encode: &Display,
     ctx: &NativeContext,
     color: &NativeTexture,

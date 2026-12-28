@@ -11,6 +11,8 @@ pub(super) struct Image {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) alpha_bounds: Option<std::rc::Rc<crate::native::runtime::ray::opacity::AlphaBounds>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) point_coverage: Option<std::rc::Rc<crate::native::runtime::ray::opacity::Coverage>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) block_bounds: Option<std::rc::Rc<crate::native::runtime::ray::opacity::BlockBounds>>,
     pub(super) base: [u32; 4],
     pub(super) mips: [u32; 4],
@@ -290,6 +292,54 @@ impl Atlas {
         Ok(program)
     }
 
+    /// Declare immutable alpha texels of a producer-owned RGBA layer.
+    /// The stream covers a prefix of complete rows, four texels per byte,
+    /// least-significant pair first. 01 guarantees alpha zero, 10 guarantees
+    /// alpha one. 00 and 11 (and any omitted rows) always require a live test.
+    /// Mark every texel an animation or external update can touch unknown.
+    /// Rebind after a resource reload. Empty input clears the guarantees.
+    ///
+    /// Returns whether the device retained transparent coverage hints.
+    /// # Errors
+    /// Invalid layer, row count, or incompatible packing.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub fn set_cutout_coverage(
+        &mut self,
+        image: usize,
+        rows: u32,
+        bits: &[u8],
+    ) -> Result<bool, NativeError> {
+        let entry = self
+            .rects
+            .get_mut(image)
+            .ok_or_else(|| invalid("missing opacity layer"))?;
+        let [x, _, width, height] = entry.base;
+        if x >= 16384
+            || rows > height
+            || (u64::from(width) * u64::from(rows)).div_ceil(4) != bits.len() as u64
+        {
+            return Err(invalid("invalid static alpha coverage dimensions"));
+        }
+        entry.point_coverage = if self.image.context.adapter.opacity_micromaps() {
+            crate::native::runtime::ray::opacity::Coverage::masked([width, height], rows, bits)
+        } else {
+            None
+        };
+        Ok(entry.point_coverage.is_some())
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native::scene3d) fn point_coverage(
+        &self,
+        index: usize,
+        m: &super::Material,
+    ) -> Option<std::rc::Rc<crate::native::runtime::ray::opacity::Coverage>> {
+        self.at(self.slot(index))
+            .lookup(m.maps[0]?.image)?
+            .point_coverage
+            .clone()
+    }
+
     /// Mount equal-height, vertically stacked GPU images without a CPU copy.
     /// Color layers contain sRGB bytes, data layers linear UNORM. The producer
     /// must submit writes on this device before the consuming render.
@@ -313,6 +363,8 @@ impl Atlas {
                 alpha_bounds: None,
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 block_bounds: None,
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                point_coverage: None,
                 base: [0, i * h, w, h],
                 mips: [0; 4],
             })
@@ -503,6 +555,12 @@ impl Atlas {
             rects.push(Image {
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 block_bounds: None,
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                point_coverage: if ctx.adapter.opacity_micromaps() {
+                    crate::native::runtime::ray::opacity::Coverage::rgba([w, h], base)
+                } else {
+                    None
+                },
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 alpha_bounds: if ctx.adapter.opacity_micromaps() {
                     // Geometry is chosen after upload. Keep conservative partial

@@ -28,7 +28,7 @@ impl PassResources {
         if let Some(pass) = &batch.graphics {
             write[pass.target.index()] = true;
         }
-        if let Some(reconstruction) = &batch.reconstruction {
+        for reconstruction in &batch.reconstructions {
             for output in reconstruction.outputs() {
                 write[output.index()] = true;
             }

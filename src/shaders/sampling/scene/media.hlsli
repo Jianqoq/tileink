@@ -1,8 +1,17 @@
+#ifdef TI_POINT_REFLECTION
+// Both queue formats have the same two spare bits. No extra payload rows.
+static const uint ti_reflected=1u<<14;
+static const uint ti_indirect=1u<<15;
+static const uint ti_image_mask=ti_reflected|ti_indirect;
+#endif
 // Nested closed volumes are identified by the live instance, never by
 // material ID (two nested shells may share a material). No mutation at TIR.
 struct TiMedia {
 #if TI_POINT_PROGRAM
     uint region;
+#ifdef TI_POINT_REFLECTION
+    uint image;
+#endif
 #endif
 #if TI_SINGLE_SOLID
     uint ids[1];
@@ -213,6 +222,7 @@ float3 ti_scatter_origin(TiHit hit,bool through,bool solid,float3 view,bool arri
 float3 ti_depart(TiHit hit,bool through,bool solid){
     return ti_scatter_origin(hit,through,solid,0,false);
 }
+#if !TI_OPTICAL_INTERFACE_ONLY
 // Trace backward from the first hit. Each unmatched exit adds one
 // containing shell, including overlapping shells. Reverse the recovered
 // list so the nearest entry takes priority. No per-instance CPU state.
@@ -273,4 +283,5 @@ bool ti_interior(inout TiMedia m,float3 position,float3 view,uint2 face){
     }
     return false;
 }
+#endif
 #endif

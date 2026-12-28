@@ -1,6 +1,6 @@
 //! Static cutouts with repeated, arbitrary UV triangles. The chart table
 //! never depends on the material, so it can survive edits to the atlas.
-use super::{MAP_BYTES, N, bc7::Bounds, index};
+use super::{Coverage, MAP_BYTES, N, bc7::Bounds, index};
 use std::{collections::HashMap, rc::Rc};
 
 type UvTriangle = [[f32; 2]; 3];
@@ -72,19 +72,28 @@ impl Charts {
 }
 
 #[derive(Clone)]
+enum Source {
+    Blocks(Rc<Bounds>),
+    Nearest(Rc<Coverage>),
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Blocks(a), Self::Blocks(b)) => Rc::ptr_eq(a, b),
+            (Self::Nearest(a), Self::Nearest(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+impl Eq for Source {}
+
+#[derive(Clone, PartialEq, Eq)]
 pub(in crate::native) struct AlphaTest {
-    bounds: Rc<Bounds>,
+    bounds: Source,
     limit: u8,
     opaque: Option<u8>,
 }
-impl PartialEq for AlphaTest {
-    fn eq(&self, other: &Self) -> bool {
-        self.opaque == other.opaque
-            && self.limit == other.limit
-            && Rc::ptr_eq(&self.bounds, &other.bounds)
-    }
-}
-impl Eq for AlphaTest {}
 
 impl AlphaTest {
     pub(in crate::native) fn new(bounds: Rc<Bounds>, factor: f32, cutoff: f32) -> Option<Self> {
@@ -99,13 +108,35 @@ impl AlphaTest {
         let opaque =
             (limit..=255).find(|&a| factor * (f32::from(a) / 255.) > cutoff + 64. * f32::EPSILON);
         Some(Self {
-            bounds,
+            bounds: Source::Blocks(bounds),
             limit,
             opaque,
         })
     }
+    pub(in crate::native) fn nearest(
+        bounds: Rc<Coverage>,
+        factor: f32,
+        cutoff: f32,
+    ) -> Option<Self> {
+        let guard = 64. * f32::EPSILON;
+        if cutoff <= guard || factor <= 0. {
+            return None;
+        }
+        Some(Self {
+            bounds: Source::Nearest(bounds),
+            limit: 0,
+            opaque: (factor > cutoff + guard).then_some(255),
+        })
+    }
+    pub(in crate::native) const fn point_mask(&self) -> bool {
+        matches!(self.bounds, Source::Nearest(_))
+    }
     fn write_map(&self, corners: UvTriangle, dst: &mut [u8]) {
-        let size = self.bounds.size().map(f64::from);
+        let (size, pad) = match &self.bounds {
+            Source::Blocks(b) => (b.size(), 1),
+            Source::Nearest(b) => (b.size(), 0),
+        };
+        let size = size.map(f64::from);
         let axis = |k: usize| {
             let [a, b, c] = corners.map(|uv| f64::from(uv[k]) * size[k]);
             let magnitude = a.abs().max(b.abs()).max(c.abs()).max(size[k]);
@@ -120,7 +151,8 @@ impl AlphaTest {
             let min = 0f64.min(du).min(dv);
             let max = 0f64.max(du).max(dv);
             Some(move |u: usize, v: usize, upper: usize, scale: f64| {
-                let origin = a - 0.5 + du * scale * u as f64 + dv * scale * v as f64;
+                let origin =
+                    a - 0.5 * f64::from(pad) + du * scale * u as f64 + dv * scale * v as f64;
                 // The rounding guard is in texels and must not shrink with the triangle.
                 let min = min * scale - guard;
                 let max = max * scale + guard;
@@ -132,7 +164,7 @@ impl AlphaTest {
                     let opposite = origin + du * scale + dv * scale;
                     (opposite - max, opposite - min)
                 };
-                (lo.floor() as i32, hi.floor() as i32 + 1)
+                (lo.floor() as i32, hi.floor() as i32 + pad)
             })
         };
         let (Some(x), Some(y)) = (axis(0), axis(1)) else {
@@ -141,7 +173,10 @@ impl AlphaTest {
         let clear = |u, v, upper, scale| {
             let (l, r) = x(u, v, upper, scale);
             let (t, b) = y(u, v, upper, scale);
-            self.bounds.transparent([l, t], [r, b], self.limit)
+            match &self.bounds {
+                Source::Blocks(data) => data.transparent([l, t], [r, b], self.limit),
+                Source::Nearest(data) => data.all([l, t], [r, b], 1),
+            }
         };
         for v in 0..N {
             for u in 0..N - v {
@@ -161,7 +196,11 @@ impl AlphaTest {
                     } else if let Some(threshold) = self.opaque {
                         let (l, r) = x(u, v, upper, 1.);
                         let (t, b) = y(u, v, upper, 1.);
-                        if self.bounds.opaque([l, t], [r, b], threshold) {
+                        let solid = match &self.bounds {
+                            Source::Blocks(data) => data.opaque([l, t], [r, b], threshold),
+                            Source::Nearest(data) => data.all([l, t], [r, b], 2),
+                        };
+                        if solid {
                             // The initial unknown state is 10. Flip both bits to 01.
                             let i = index(u, v, upper);
                             dst[i / 4] ^= 3 << (2 * (i % 4));

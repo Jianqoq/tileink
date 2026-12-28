@@ -193,10 +193,12 @@ pub(super) fn compile<'a>(
                 }
             } else if !clustered
                 && mesh.lod.is_none()
-                && !mesh.extended
                 && let Some(charts) = &mesh.opacity_charts
                 && charts.map_eligible
                 && let Some(test) = opacity.block_test(alpha)
+                // Extended attribute charts are created only after proving
+                // that every vertex alpha is exactly one.
+                && (!mesh.extended || test.point_mask())
             {
                 Some(Cutout::Indexed(Indexed {
                     charts: Rc::clone(charts),

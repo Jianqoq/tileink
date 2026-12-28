@@ -6,7 +6,37 @@ title: Independent sampling
 
 `tileink::scene3d::sampling` manages sample counts, locations, probabilities and weights. Creating a plan requires no GPU dispatch. In Studio, enable ray tracing per viewport.
 
-Applications using one nearest-sampled color atlas can call `pbr::Atlas::set_point_path_program` to supply trusted HLSL for material detail, textured emission, sky radiance and medium boundaries. Each frame can update eight parameter rows and an optional data table. Keep resource packs data-only. See `docs/native/point-path.md` in the source tree.
+Applications using one nearest-sampled color atlas can call `pbr::Atlas::set_point_path_program` to supply trusted HLSL for material detail, textured emission, sky radiance and medium boundaries. Each frame can update eight parameter rows and an optional data table. The optional `TI_POINT_REFLECTION` hook calls `ti_program_reflection` to composite transient effects in front of the nearest hit on reflected rays. Keep resource packs data-only. See `docs/native/point-path.md` in the source tree.
+
+## Hybrid rendering
+
+On DX12 and Vulkan, keep one `scene3d::hybrid::Renderer` per camera. Pass the PBR scene, output texture, view, `hybrid::Settings` and lights to `render`. The returned frame exposes HDR before the display transform through `linear()`. Use `report()` to check the actual intersection path, triangle count with opacity micromaps, denoisers, reconstruction method and input and output sizes. Call `reset()` or advance `generation` on camera cuts.
+
+Primary visibility uses rasterization when available and camera rays otherwise. ReSTIR DI reuses direct light samples. The key light has its own shadow ray. Split Radiance Cascades and GTAO supply indirect light. Reflections start with a stochastic screen trace. A miss continues in the same direction against the scene. Set `ssr_steps` to zero to skip the screen trace. Hardware queries take priority. Static and rigid meshes can also use the software BVH if their source data is retained. GPU-only deformation is unsupported on that path.
+
+Use `ViewMode::AmbientOcclusion` to inspect local occlusion. GTAO interleaves samples across a 5×5 neighborhood by default and combines occlusion values only on compatible normals and receiver planes. Set `filters.ao.radius` to zero to inspect unfiltered occlusion or `occlusion.radius` to zero to disable GTAO. Use `ViewMode::Indirect` to inspect indirect lighting interpolated on the receiving surface.
+
+Select one reconstruction method. TSR accepts a per-axis scale of 50%–100%. DLSS offers DLAA, Quality, Balanced and Performance. FSR 3.1.4 offers Native AA, Quality, Balanced and Performance. Check `fsr_version` for the version reported by the active provider. It is empty when unavailable. Missing upscalers fall back to TSR. Diagnostic views run directly at output resolution.
+
+### Denoising by signal
+
+Set `Settings.shadows`, `diffuse` and `specular` independently for the key light’s soft shadows, direct diffuse lighting and reflections. Each accepts `Denoiser::Off`, `Spatial` (the default) or `Nrd`. Hybrid denoising runs separately from final anti-aliasing and does not use RR.
+
+Under `Settings.filters.nrd`, use `common` for shared controls, `sigma` for shadows, `relax` for direct diffuse lighting and `reblur` for reflections. The built-in spatial filters use `filters.shadow`, `direct`, `ao` and `reflection`. This example requests four RELAX iterations and sets a spatial fallback radius.
+
+```rust
+use tileink::scene3d::hybrid::{Denoiser, Settings};
+
+let mut settings = Settings {
+    diffuse: Denoiser::Nrd,
+    ..Settings::default()
+};
+settings.filters.nrd.relax.iterations = 4;
+settings.filters.direct.radius = 2;
+settings.filters.validate()?;
+```
+
+Custom NRD parameters require Tileink bridge ABI 5. If the library is missing or an older bridge cannot honor an override, only affected signals fall back to spatial filtering. Check `report()` for the active methods. Set `filters.nrd.common.split_screen = 0.5` to compare the input on the left with the output on the right for signals running NRD. Changing filter settings resets history.
 
 ## GPU light transport
 

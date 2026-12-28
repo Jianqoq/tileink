@@ -12,7 +12,7 @@ use std::time::Instant;
 mod layers;
 mod meter;
 pub use meter::{EyeAdaptation, RayMetering};
-mod output;
+pub(in crate::native::scene3d) mod output;
 mod progressive;
 use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
 pub use layers::RayView;
@@ -381,27 +381,8 @@ impl Viewport {
     fn sync(&mut self, scene: &Scene<'_>, sources: &[Light]) -> Result<()> {
         let changed = self.hits.sync_palette(scene, self.screen_materials)?;
         let relit = self.lights.update(sources)?;
-        let mesh = &mut self.mesh_lights;
-        mesh.clear();
-        let mut mapped = false;
-        for item in scene.instances {
-            let m = scene
-                .materials
-                .get(item.material)
-                .ok_or_else(|| invalid("missing ray material"))?;
-            if m.ray_visibility != super::RayVisibility::CameraOnly
-                && m.emissive_strength > 0.
-                && m.emissive != [0.; 3]
-            {
-                mapped |= m.maps[super::Slot::Emissive as usize].is_some();
-                mesh.push(MeshLight {
-                    instance: item.motion_id,
-                    emission: m.emissive.map(|c| c * m.emissive_strength),
-                    two_sided: m.double_sided && !m.front_emission_only,
-                });
-            }
-        }
-        self.lights.set_material_lights(mesh, mapped)?;
+        self.lights
+            .sync_material_lights(scene, &mut self.mesh_lights)?;
         if changed == PaletteChange::Emission
             && !relit
             && self.plan.motion == RayMotion::Secondary

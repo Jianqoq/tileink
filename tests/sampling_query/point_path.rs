@@ -250,6 +250,113 @@ fn point_path_emitter_uses_the_lookup_on_direct_light_samples() -> Result<()> {
     Ok(())
 }
 
+/// An image carried by a mirror chain is bounded by the closest hit,
+/// including through a queue split. A diffuse first bounce cannot start
+/// the image again by hitting a mirror behind the camera.
+#[test]
+fn point_path_reflection_reports_the_closest_segment_once() -> Result<()> {
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let base = ctx.create_texture(1, 1)?;
+    base.upload_rgba8(vec![255; 4])?.wait()?;
+    let mut atlas = pbr::Atlas::from_gpu_layers(&base, 1)?;
+    let program = atlas.set_point_path_base_program(pbr::PointPathShader {
+        emission: None,
+        path: "
+            uint ti_program_camera(){return 37u;}
+            uint ti_program_cross(uint id,uint row,bool front){return id;}
+            void ti_program_segment(uint id,bool primary,float3 o,float3 d,float t,
+                uint2 p,uint i,inout float3 b,inout float3 l){}
+            float3 ti_program_sky(float3 d,float3 base){return base;}
+            void ti_program_surface(float3 p,float2 uv,float4 tangent,uint row,inout float4 m[16]){}
+            #define TI_POINT_REFLECTION (TI_POINT_COUNT!=0u)
+            void ti_program_reflection(uint id,float3 o,float3 d,float t,inout float3 b,inout float3 l){
+                if(abs(o.z)>0.01f || d.z<=0 || id!=37u)l.z+=1;
+                else if(t>1e10f)l.x+=1;
+                else if(abs(o.z+t*d.z-1.0f)<0.01f)l.y+=1;
+                else l.z+=1;
+                b=0;
+            }
+        ",
+    })?;
+    let mut mirror = material();
+    mirror.specular = 1.;
+    mirror.metallic = 1.;
+    mirror.roughness = 0.;
+    mirror.emissive = [0.; 3];
+    mirror.emissive_strength = 0.;
+    mirror.maps[pbr::Slot::Emissive as usize] = None;
+    let mut diffuse = mirror.clone();
+    diffuse.specular = 0.;
+    diffuse.metallic = 0.;
+    diffuse.roughness = 1.;
+    let mut wall = mirror.clone();
+    wall.ray_visibility = pbr::RayVisibility::Secondary;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let geometry = LodChain::new(&mesh);
+    let instances = [0., 1., 2.].map(|z| pbr::Instance {
+        geometry: &geometry,
+        material: usize::from(z > 0.),
+        motion_id: z as u64 + 1,
+        model: Mat4::from_translation(Vec3::Z * z),
+    });
+    let target = ctx.create_texture(32, 32)?;
+    for entry in [PathEntry::Compute, PathEntry::RayGeneration] {
+        let mut renderer = Renderer3D::new(&ctx);
+        renderer.set_path_entry(entry);
+        for (count, enabled, first, expected) in [
+            (1, true, &mirror, [1., 0., 0.]),
+            (3, true, &mirror, [0., 1., 0.]),
+            (3, false, &mirror, [0.; 3]),
+            (3, true, &diffuse, [0.; 3]),
+        ] {
+            let scene = pbr::Scene {
+                instances: &instances[..count],
+                materials: &[first.clone(), wall.clone()],
+                atlas: &atlas,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            program.set_table(if enabled { &[[0; 4]] } else { &[] })?;
+            scene
+                .render_rays(
+                    &mut renderer,
+                    &target,
+                    [32, 32],
+                    View::default(),
+                    pbr::RaySettings {
+                        mode: TransportMode::Path,
+                        single_frame: true,
+                        samples: 1,
+                        bounces: 2,
+                        environment: [0.; 3],
+                        ..Default::default()
+                    },
+                    &[],
+                )?
+                .wait()?;
+            let pixels = device.read_f32(
+                renderer
+                    .ray_transport_output()
+                    .ok_or("missing reflection")?,
+            )?;
+            for y in 12..20 {
+                for x in 12..20 {
+                    let actual = &pixels[y * 32 + x][..3];
+                    assert_eq!(
+                        actual, expected,
+                        "{entry:?} hit count={count} enabled={enabled} at {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A ray that reflects at an open interface stays in the incident region.
 /// A transmitted ray reaches the other side. Check both finite segments
 /// and misses so that a dropped region in the continuation queue is visible.

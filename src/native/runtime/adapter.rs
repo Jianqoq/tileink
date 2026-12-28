@@ -405,6 +405,25 @@ impl Adapter {
             Device::Metal(_) => None,
         }
     }
+    pub(in crate::native) fn denoiser_io(&self) -> bool {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(_) => true,
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.enabled.denoiser_io,
+            #[cfg(feature = "metal")]
+            Device::Metal(_) => false,
+        }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(in crate::native) fn raster_primitive_id(&self) -> bool {
+        match &*self.0.device.borrow() {
+            #[cfg(feature = "dx12")]
+            Device::Dx12(_) => true,
+            #[cfg(feature = "vulkan")]
+            Device::Vulkan(d) => d.enabled.primitive_id,
+        }
+    }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(in crate::native) fn opacity_micromaps(&self) -> bool {
         match &*self.0.device.borrow() {

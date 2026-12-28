@@ -43,6 +43,7 @@ float ti_glass_fresnel(float cosine,float eta,out float transmitted){
     float2 f=(a-b)/(a+b);
     return saturate(0.5f*dot(f,f));
 }
+#if !TI_OPTICAL_INTERFACE_ONLY
 // Airy interference for unpolarized dielectric film. Three wavelength
 // samples control proposal selection only, never the eventual spectral BSDF.
 float ti_film(float cosine,float ratio,float film,float nm){
@@ -243,4 +244,5 @@ float ti_bsdf_pdf(TiLobes l,float3 view,float3 dir,float3 g){
     float both=dot(dir,g)*z>0 && ti_view_cosine(view,l.n)>0 ? abs(z)*0.31830988618f*(z>0?l.tail.y:1-l.tail.y):0;
     return lerp(ti_single_pdf(l,view,dir,g),both,p);
 }
+#endif
 #endif

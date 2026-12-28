@@ -2,7 +2,7 @@
 use super::*;
 use tileink::scene3d::{AddressMode, Msaa, Renderer3D, View, pbr};
 
-fn alpha_atlas(ctx: &NativeContext, reverse: bool) -> Result<pbr::Atlas> {
+pub(super) fn alpha_atlas(ctx: &NativeContext, reverse: bool) -> Result<pbr::Atlas> {
     // Mode 6 with identical alpha endpoints per block and zero indices.
     // One opaque half and one half with alpha 64/255. Invert the texture
     // without changing any of the UVs, vertex buffers or instance IDs.
@@ -27,7 +27,7 @@ fn alpha_atlas(ctx: &NativeContext, reverse: bool) -> Result<pbr::Atlas> {
     Ok(atlas)
 }
 
-fn repeated_mask() -> pbr::Material {
+pub(super) fn repeated_mask() -> pbr::Material {
     let mut mat = pbr::Material::default();
     mat.maps[0] = Some(pbr::Map {
         image: 0,
@@ -42,6 +42,20 @@ fn repeated_mask() -> pbr::Material {
     mat
 }
 
+pub(super) fn tiled_vertices() -> (Vec<Vertex>, Vec<u32>) {
+    let mut points = Vec::new();
+    let mut indices = Vec::new();
+    for i in 0..16 {
+        points.extend(vertices().map(|mut v| {
+            v.uv = [v.position[0] / 8. - 0.5, v.position[1] / 8. + 0.625];
+            v.position[0] += 10. * i as f32;
+            v
+        }));
+        indices.extend([0, 1, 2, 0, 2, 3].map(|j| 4 * i + j));
+    }
+    (points, indices)
+}
+
 #[test]
 fn static_bc7_cutout_follows_each_binding_and_repeat_seam() -> Result<()> {
     let Some((ctx, d)) = device()? else {
@@ -53,16 +67,7 @@ fn static_bc7_cutout_follows_each_binding_and_repeat_seam() -> Result<()> {
     }
     let left = alpha_atlas(&ctx, false)?;
     let right = alpha_atlas(&ctx, true)?;
-    let mut points = Vec::new();
-    let mut indices = Vec::new();
-    for i in 0..16 {
-        points.extend(vertices().map(|mut v| {
-            v.uv = [v.position[0] / 8. - 0.5, v.position[1] / 8. + 0.625];
-            v.position[0] += 10. * i as f32;
-            v
-        }));
-        indices.extend([0, 1, 2, 0, 2, 3].map(|j| 4 * i + j));
-    }
+    let (points, indices) = tiled_vertices();
     let mesh = Mesh::new(&ctx, &points, &indices)?;
     let chain = LodChain::new(&mesh);
     let mut mat = repeated_mask();

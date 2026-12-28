@@ -103,6 +103,17 @@ pub(super) struct Resolution {
     pub index: u32,
 }
 impl Resolution {
+    pub(super) fn select(&mut self, mode: SuperResolution) -> bool {
+        if self.mode == mode {
+            return false;
+        }
+        *self = Self {
+            mode,
+            ..Default::default()
+        };
+        true
+    }
+
     /// Only the built-in RR pass can change extent between transport and
     /// display. RAW, third-party same-size chains and unsupported requests
     /// keep native input. Raster and RR use distinct NGX bridge instances.
@@ -155,13 +166,7 @@ impl Renderer3D {
     /// DLAA both keep RR at native resolution. Submit the scene after changing
     /// modes, before sending any pose-only updates.
     pub fn set_super_resolution(&mut self, mode: SuperResolution) {
-        if self.resolution.mode != mode {
-            self.resolution = Resolution {
-                mode,
-                cached: None,
-                cached_ray: None,
-                index: 0,
-            };
+        if self.resolution.select(mode) {
             self.reset_history();
             if let Some(v) = &mut self.rays {
                 v.invalidate_rr_extent();

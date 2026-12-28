@@ -1,3 +1,6 @@
+#ifndef TI_MESH
+#define TI_MESH(slot) mesh_buffers[NonUniformResourceIndex(slot)]
+#endif
 // Use the material's UV set, wrap, transform, filtering and RGB decoding.
 // A point on an emitter has no camera-space texture differentials.
 #if (TI_BUILD_MAPS || TI_INTEGRATE) && defined(TI_PATH_IMAGES) && !TI_BASE_MAP_ONLY
@@ -5,15 +8,15 @@ float3 ti_emissive_map(uint row,uint obj,uint prim,float2 bary){
     float4 info=ti_table(objects,1u+obj*5u);
     uint slot=uint(info.x)*3u;
     uint stride=uint(abs(info.w))&255u;
-    uint3 ids=mesh_buffers[NonUniformResourceIndex(slot+1u)].Load3(12u*prim);
+    uint3 ids=TI_MESH(slot+1u).Load3(12u*prim);
     float3 w=float3(1-bary.x-bary.y,bary);
     Varying v=(Varying)0;
     [unroll]for(uint i=0;i<3;++i){
         uint a=stride*ids[i];
-        v.uv01.xy+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(a+24u));
+        v.uv01.xy+=w[i]*asfloat(TI_MESH(slot).Load2(a+24u));
         if(stride>32u){
-            v.uv01.zw+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load2(a+64u));
-            v.uv23+=w[i]*asfloat(mesh_buffers[NonUniformResourceIndex(slot)].Load4(a+72u));
+            v.uv01.zw+=w[i]*asfloat(TI_MESH(slot).Load2(a+64u));
+            v.uv23+=w[i]*asfloat(TI_MESH(slot).Load4(a+72u));
         }
     }
 #if TI_POINT_COLOR || TI_POINT_EMISSION

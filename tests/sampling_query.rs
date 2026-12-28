@@ -9,6 +9,8 @@ mod coverage;
 mod cutouts;
 #[path = "support/graphics.rs"]
 mod graphics;
+#[path = "sampling_query/hybrid.rs"]
+mod hybrid_tests;
 #[path = "sampling_query/integration.rs"]
 mod integration;
 #[path = "sampling_query/light_bindings.rs"]

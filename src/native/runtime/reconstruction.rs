@@ -5,6 +5,8 @@
 mod fsr;
 #[path = "nrc_sdk.rs"]
 mod nrc_sdk;
+#[path = "nrd_sdk.rs"]
+pub(crate) mod nrd_sdk;
 #[path = "ray_sdk.rs"]
 pub(crate) mod ray_sdk;
 use super::{Result, compute::ResourceId};
@@ -185,6 +187,7 @@ pub(crate) struct Session {
     pub output: [u32; 2],
 }
 enum Engine {
+    Nrd(nrd_sdk::Denoiser),
     Nrc(nrc_sdk::Cache),
     Fsr(fsr::Upscaler),
     Native(Native),
@@ -196,6 +199,21 @@ struct Native {
     _runtime: Rc<Runtime>,
 }
 impl Session {
+    pub(crate) fn denoise(
+        ctx: &crate::NativeContext,
+        size: [u32; 2],
+        signal: nrd_sdk::Signal,
+    ) -> Option<Rc<Self>> {
+        if !ctx.adapter.denoiser_io() {
+            return None;
+        }
+        let device = ctx.adapter.reconstruction_device()?;
+        Some(Rc::new(Self {
+            engine: Engine::Nrd(nrd_sdk::Denoiser::new(&device, size, signal)?),
+            size,
+            output: size,
+        }))
+    }
     pub(crate) fn nrc(
         ctx: &crate::NativeContext,
         size: [u32; 2],
@@ -237,6 +255,7 @@ impl Session {
     }
     pub(crate) const fn rr_formats(&self) -> Option<&'static [crate::ShaderTextureFormat]> {
         match &self.engine {
+            Engine::Nrd(_) => Some(&nrd_sdk::FORMATS),
             Engine::Filter(_) => Some(&RTXPT_FORMATS),
             Engine::Nrc(_) => Some(&[crate::ShaderTextureFormat::Rgba32Float; 3]),
             _ => None,
@@ -244,12 +263,19 @@ impl Session {
     }
     pub(crate) const fn image_count(&self) -> usize {
         match self.engine {
+            Engine::Nrd(_) => nrd_sdk::FORMATS.len(),
             Engine::Filter(_) => RTXPT_FORMATS.len(),
             Engine::Nrc(_) => 3,
             _ => 4,
         }
     }
 
+    pub(crate) const fn fsr_version(&self) -> Option<[u32; 3]> {
+        match &self.engine {
+            Engine::Fsr(fsr) => fsr.version,
+            _ => None,
+        }
+    }
     pub fn fsr(ctx: &crate::NativeContext, size: [u32; 2], output: [u32; 2]) -> Option<Rc<Self>> {
         let device = ctx.adapter.reconstruction_device()?;
         let engine = Engine::Fsr(fsr::Upscaler::new(&device, size, output)?);
@@ -303,6 +329,7 @@ pub(crate) const RTXPT_FORMATS: [crate::ShaderTextureFormat; 8] = {
 
 /// Only carry the camera state consumed by this particular SDK.
 pub(crate) enum Parameters {
+    Denoise(Box<nrd_sdk::Frame>),
     Nrc(u32),
     Upscale(Frame),
     Filter(Box<ray_sdk::Frame>),
@@ -314,6 +341,9 @@ pub(crate) struct Pass {
     pub images: Box<[ResourceId]>,
 }
 impl Pass {
+    pub fn is_denoiser(&self) -> bool {
+        matches!(self.session.engine, Engine::Nrd(_))
+    }
     pub fn outputs(&self) -> &[ResourceId] {
         &self.images[self.images.len() - 1..]
     }
@@ -325,6 +355,9 @@ impl Pass {
             return Err("reconstruction frame budget or guide count exceeded".into());
         }
         let (s, frame) = match (&s.engine, &self.params) {
+            (Engine::Nrd(filter), Parameters::Denoise(frame)) => {
+                return filter.record(frame, s.size, command, images);
+            }
             (Engine::Nrc(cache), Parameters::Nrc(index)) => {
                 return cache.record(command, images, *index);
             }

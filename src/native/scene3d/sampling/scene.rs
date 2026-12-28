@@ -6,6 +6,8 @@ use super::{
 use crate::native::runtime::ray::Acceleration;
 use crate::{NativeError, NativeShaderBatch, NativeShaderResource, ShaderPipeline};
 use std::rc::Rc;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub mod hybrid;
 mod library;
 pub(super) use library::Library;
 mod environment;
@@ -48,10 +50,15 @@ pub(super) struct Layout {
     pub transport_masks: bool,
     pub clustered: bool,
     pub grouped: bool,
+    pub software: bool,
 }
 impl Layout {
     fn append_inputs(self, inputs: &mut Vec<&'static str>, material: bool) {
-        inputs.extend(INPUTS);
+        if self.software {
+            inputs.extend(["soft_data", "soft_top", "objects"]);
+        } else {
+            inputs.extend(INPUTS);
+        }
         if self.masks > 0 {
             inputs.push("opacity_maps");
         }
@@ -71,6 +78,7 @@ impl Layout {
             && self.transport_masks == next.transport_masks
             && self.clustered == next.clustered
             && self.grouped == next.grouped
+            && self.software == next.software
     }
 }
 mod animate;
@@ -108,6 +116,8 @@ pub use origin::SceneOrigin;
 mod motion;
 mod surface;
 pub use diagnostic::DebugView;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+mod raster;
 pub(super) mod visibility;
 pub use visibility::{GpuVisibility, PrimaryCamera};
 pub(in crate::native::scene3d) use visibility::{PrimaryLayout, PrimarySource};
@@ -142,9 +152,50 @@ pub(super) const QUERY: &str = concat!(
     "#ifdef TI_MASKS\n#define TI_ALPHA_PAGE(tex) opacity_maps[NonUniformResourceIndex(tex)]\n",
     include_str!("../../../shaders/sampling/scene/alpha.hlsli"),
     "\n#undef TI_ALPHA_PAGE\n#endif\n",
-    include_str!("../../../shaders/sampling/scene/query.hlsli")
+    include_str!("../../../shaders/sampling/scene/query.hlsli"),
+    "\n",
+    include_str!("../../../shaders/hybrid/software.hlsli")
 );
 pub(in crate::native::scene3d) const EXACT: usize = 1 << 24;
+
+// A frame and its emissive triangle table must use the very same placement
+// order, mesh slots and opacity masks, whichever traversal is selected.
+trait TraceScene {
+    fn identity(&self) -> &Rc<()>;
+    fn instances(&self) -> &[cache::InstanceKey];
+    fn meshes(&self) -> &[crate::native::runtime::ray::MeshInput];
+    fn descriptors(&self) -> Layout;
+    fn bind(&self, b: &mut NativeShaderBatch) -> Result<Vec<NativeShaderResource>>;
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn opacity(&self) -> &opacity::Opacity;
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn has_gpu_transforms(&self) -> bool;
+}
+impl TraceScene for QueryView {
+    fn identity(&self) -> &Rc<()> {
+        &self.identity
+    }
+    fn instances(&self) -> &[cache::InstanceKey] {
+        &self.keys
+    }
+    fn meshes(&self) -> &[crate::native::runtime::ray::MeshInput] {
+        &self.inputs
+    }
+    fn descriptors(&self) -> Layout {
+        self.descriptors()
+    }
+    fn bind(&self, b: &mut NativeShaderBatch) -> Result<Vec<NativeShaderResource>> {
+        self.bind(b)
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn opacity(&self) -> &opacity::Opacity {
+        &self.opacity
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn has_gpu_transforms(&self) -> bool {
+        self.motion.is_some()
+    }
+}
 
 // Fixed fetches require every bind vertex to have the basic layout.
 // A compact pose also occupies 32 bytes but its normal starts at byte 16.
@@ -293,6 +344,7 @@ impl QueryView {
             transport_masks: !self.opacity.transport_masks.is_empty(),
             clustered: self.geometry == RayGeometry::RtxMegaGeometry,
             grouped: self.map.groups.is_some(),
+            software: false,
         }
     }
     pub(super) fn bind(&self, b: &mut NativeShaderBatch) -> Result<Vec<NativeShaderResource>> {
@@ -358,7 +410,7 @@ enum QueryKind {
 /// kernels separate avoids rebinding history on cuts or on static frames.
 struct QueryKernel {
     kind: QueryKind,
-    cached: Option<(Layout, ShaderPipeline)>,
+    cached: Option<(Layout, bool, ShaderPipeline)>,
 }
 impl QueryKernel {
     const fn new(kind: QueryKind) -> Self {
@@ -366,12 +418,23 @@ impl QueryKernel {
     }
 
     fn get(&mut self, scene: &QueryView, size: [u32; 2]) -> Result<&ShaderPipeline> {
+        self.program(scene, size, false)
+    }
+
+    fn program(
+        &mut self,
+        scene: &QueryView,
+        size: [u32; 2],
+        raster: bool,
+    ) -> Result<&ShaderPipeline> {
+        self.with_layout(scene.descriptors(), size, raster)
+    }
+    fn with_layout(&mut self, n: Layout, size: [u32; 2], raster: bool) -> Result<&ShaderPipeline> {
         if self
             .cached
             .as_ref()
-            .is_none_or(|(n, _)| !n.supports(scene.descriptors()))
+            .is_none_or(|(l, prev, _)| *prev != raster || !l.supports(n))
         {
-            let n = scene.descriptors();
             let (input, extra, body) =
                 if matches!(self.kind, QueryKind::Primary(_) | QueryKind::Moving) {
                     (
@@ -397,21 +460,27 @@ impl QueryKernel {
             } else {
                 ""
             };
-            let header = super::resident::prelude(&format!("{layout}{QUERY}\n{motion}\n{extra}"));
+            let resolve = if raster {
+                include_str!("../../../shaders/sampling/scene/raster.hlsli")
+            } else {
+                ""
+            };
+            let header =
+                super::resident::prelude(&format!("{layout}{QUERY}\n{motion}\n{resolve}\n{extra}"));
             let mut inputs = vec![input];
-            inputs.extend(INPUTS);
-            if n.masks > 0 {
-                inputs.push("opacity_maps");
+            n.append_inputs(&mut inputs, false);
+            if raster {
+                inputs.push("raster_ids");
             }
             if moving {
                 inputs.push("prior_pose");
             }
             let program = super::program::indexed_kernel(size, &inputs, &header, "", body, n)?;
-            self.cached = Some((n, program));
+            self.cached = Some((n, raster, program));
         }
         self.cached
             .as_ref()
-            .map(|v| &v.1)
+            .map(|v| &v.2)
             .ok_or_else(|| invalid("missing query program"))
     }
 }

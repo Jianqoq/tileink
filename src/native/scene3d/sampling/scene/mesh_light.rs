@@ -88,6 +88,35 @@ impl Sources {
 }
 
 impl GpuLights {
+    // Use one eligibility rule for Path and Hybrid. A camera-only mesh
+    // cannot illuminate the rest of the world via explicit sampling.
+    pub(in crate::native::scene3d) fn sync_material_lights(
+        &mut self,
+        scene: &crate::scene3d::pbr::Scene<'_>,
+        mesh: &mut Vec<MeshLight>,
+    ) -> Result<()> {
+        use crate::scene3d::pbr;
+        mesh.clear();
+        let mut mapped = false;
+        for item in scene.instances {
+            let m = scene
+                .materials
+                .get(item.material)
+                .ok_or_else(|| invalid("missing ray material"))?;
+            if m.ray_visibility != pbr::RayVisibility::CameraOnly
+                && m.emissive_strength > 0.
+                && m.emissive != [0.; 3]
+            {
+                mapped |= m.maps[pbr::Slot::Emissive as usize].is_some();
+                mesh.push(MeshLight {
+                    instance: item.motion_id,
+                    emission: m.emissive.map(|c| c * m.emissive_strength),
+                    two_sided: m.double_sided && !m.front_emission_only,
+                });
+            }
+        }
+        self.set_material_lights(mesh, mapped)
+    }
     /// Append one logical source per mesh in slice order. Subtriangles
     /// share that public ID, but are distinct samples inside the light distribution.
     /// # Errors
@@ -128,7 +157,7 @@ impl GpuLights {
 
     pub(super) fn resolve_material(
         &self,
-        scene: &QueryView,
+        scene: &dyn super::TraceScene,
         palette: Option<&super::material::Evaluation>,
         nee_feedback: bool,
     ) -> Result<Rc<LightSet>> {
@@ -138,7 +167,7 @@ impl GpuLights {
         if self.extra.meshes.is_empty() && env.is_none() {
             return Ok(Rc::clone(&self.base));
         }
-        let identity = Rc::downgrade(&scene.identity);
+        let identity = Rc::downgrade(scene.identity());
         // Public one-light queries and reference integration use the exact
         // latlong CDF. Only the path sampler learns individual sky regions.
         let partition = nee_feedback && env.is_some_and(super::GpuEnvironment::can_partition);
@@ -169,7 +198,7 @@ impl GpuLights {
             std::collections::HashMap::new()
         } else {
             scene
-                .keys
+                .instances()
                 .iter()
                 .enumerate()
                 .map(|(i, k)| (k.id, (i, k.slot)))
@@ -183,7 +212,7 @@ impl GpuLights {
                 .get(&m.instance)
                 .ok_or_else(|| invalid("emissive instance missing in query view"))?;
             let first = count;
-            count += scene.inputs[mesh].indices / 3;
+            count += scene.meshes()[mesh].indices / 3;
             if count as usize > BLOCK * BLOCK {
                 return Err(invalid("mesh light distribution capacity exceeded"));
             }

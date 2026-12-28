@@ -1,0 +1,62 @@
+void hy_compose(uint2 p) {
+    HySurface m=hy_load(gbuf,p);
+    float4 direct=TI_LOAD(sunlight,p);
+    float4 key=TI_LOAD(sunlight,hy_plane(p,1));
+    float4 local=TI_LOAD(ambient,p);
+    float4 gi=0;
+    if(TI_RAW(0u).w>0u)gi=TI_LOAD(irradiance,p);
+    float4 base=TI_LOAD(base_hdr,p);
+    float3 indirect=gi.rgb*lerp(1,base.a,gi.w);
+    float4 layer=0;
+    float3 reflection=0;
+    if(TI_RAW(21u).w!=0) {
+        layer=TI_LOAD(optical,hy_plane(p,1));
+        reflection=TI_LOAD(resolved,p).xyz;
+#if HY_FILTERED
+        if(hy_trace_specular(m) && m.depth<HY_NRD_RANGE) {
+            float3 ycg=TI_LOAD(hy_filtered,p).xyz;
+            float rb=ycg.x-ycg.z;
+            float3 rgb=float3(rb+ycg.y,ycg.x+ycg.z,rb-ycg.y);
+            if(all(isfinite(rgb)))reflection=max(0,rgb)*max(0.025f,m.f0);
+        }
+#endif
+    }
+    float3 color=base.rgb+reflection+layer.rgb;
+#if TI_POINT_PROGRAM
+    if(TI_RAW(0u).z==0u) {
+        float3 origin=HY_CAMERA;
+        float3 d=TI_LOAD(receivers,hy_plane(p,3u)).xyz-origin;
+        float len=length(d);
+        if(m.depth<=0) {
+            float2 xy=(float2(p)+0.5f)/float2(HY_SIZE)*float2(2,-2)+float2(-1,1);
+            float4 z=ti_unproject(float4(xy,1,0));
+            d=z.xyz-origin*z.w;len=HY_INF;
+        }
+        float3 beta=1,inscatter=0;
+        ti_program_segment(ti_program_camera(),true,origin,normalize(d),len,p,0,beta,inscatter);
+        color=inscatter+color*beta;
+    }
+#endif
+    float2 velocity=TI_LOAD(receivers,hy_plane(p,2)).xy;
+    float4 stats=TI_LOAD(current_di,hy_plane(p,1));
+    switch(TI_RAW(0).z) {
+        case 1: color=m.depth/max(asfloat(TI_RAW(1).y),1e-6f);break;
+        case 2: color=m.depth>0?m.n*0.5f+0.5f:0;break;
+        case 3: color=m.color;break;
+        case 4: color=m.rough;break;
+        case 5: color=all(abs(velocity)<1e6f)?float3(saturate(0.5f+(velocity+asfloat(TI_RAW(1)).zw-asfloat(TI_RAW(22)).xy)/32),0):float3(1,0,1);break;
+        case 6: color=m.emission;break;
+        case 7: color=direct.w;break;
+        case 8: color=key.w<HY_INF?key.w/(1+key.w):0;break;
+        case 9: color=base.rgb;break;
+        case 10: color=float3(stats.y/max(1,settings.features.x*settings.features.y),stats.z/max(1,settings.features.z),stats.x>0?0.25f:0);break;
+        case 11: color=indirect;break;
+        case 12: color=base.a;break;
+        case 13: color=local.y;break;
+        case 14: color=reflection;break;
+        case 15: color=float3(layer.w==2,layer.w==1,layer.w==3);break;
+        case 16: color=layer.rgb;break;
+        case 17: color=m.depth>0?frac(float3(0.29f,0.47f,0.79f)*(m.row+1)):0;break;
+    }
+    TI_STORE(p,float4(hy_clean(color),1));
+}

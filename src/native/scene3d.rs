@@ -35,6 +35,8 @@ pub mod curves;
 mod resolution;
 pub mod sampling;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub use sampling::scene::hybrid;
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub mod streaming;
 mod supersample;
 pub use resolution::SuperResolution;
@@ -72,6 +74,10 @@ enum Geometry {
 
 /// Immutable geometry shared by instances. Streamed meshes only pin coarse pages.
 pub struct Mesh {
+    // Only opted-in uploads and adapters without native ray queries retain
+    // these bytes. Hardware rendering does not keep a second copy.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    software: Option<Rc<hybrid::Source>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pages: Option<pbr::virtual_geometry::Tree>,
     geometry: Geometry,
@@ -400,6 +406,9 @@ impl Mesh {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let mesh = {
             let mut mesh = mesh;
+            if !context.adapter.ray_queries() {
+                mesh.software = Some(Rc::new(hybrid::Source::new(vertices, stored, attributes)?));
+            }
             if let Some((partition, _)) = custom {
                 mesh.ray_partition = Some(partition);
                 mesh.cluster_width = super::runtime::ray::cluster::TRIANGLES;

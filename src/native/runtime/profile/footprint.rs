@@ -123,12 +123,16 @@ impl Footprint {
                 }
                 result
             }
-            Command::Reconstruct => {
-                let mut result = Self::new("reconstruct");
-                if let Some(pass) = &batch.reconstruction {
-                    for (i, &id) in pass.images.iter().enumerate() {
-                        result.bind(batch, id, i != 3, i == 3);
-                    }
+            Command::Reconstruct(index) => {
+                let pass = &batch.reconstructions[*index];
+                let mut result = Self::new(if pass.is_denoiser() {
+                    "denoise"
+                } else {
+                    "reconstruct"
+                });
+                for (i, &id) in pass.images.iter().enumerate() {
+                    let output = i + 1 == pass.images.len();
+                    result.bind(batch, id, !output, output);
                 }
                 result
             }

@@ -71,7 +71,6 @@ pub struct GpuVisibility {
     kernel: QueryKernel,
     moving: QueryKernel,
     hits: NativeTexture,
-    // Only a private stream may alias the depth-tested ID texture.
     // A private Path pass has proved it can produce all requested guides
     // itself. Full remains the requested layout if a later frame needs it.
     pub(super) source: PrimarySource,
@@ -134,24 +133,34 @@ impl GpuVisibility {
     /// # Errors
     /// Unsupported ray query device, empty or oversized grid.
     pub fn new(d: &SamplingDevice, size: [u32; 2]) -> Result<Self> {
-        Self::allocate(d, size, PrimaryLayout::Full, true)
+        Self::allocate(d, size, PrimaryLayout::Full, true, false)
     }
     pub(in crate::native::scene3d) fn for_view(
         d: &SamplingDevice,
         size: [u32; 2],
         layout: PrimaryLayout,
     ) -> Result<Self> {
-        Self::allocate(d, size, layout, false)
+        Self::allocate(d, size, layout, false, false)
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn for_hybrid(d: &SamplingDevice, size: [u32; 2]) -> Result<Self> {
+        Self::allocate(d, size, PrimaryLayout::Full, true, true)
     }
     fn allocate(
         d: &SamplingDevice,
         size: [u32; 2],
         layout: PrimaryLayout,
         public: bool,
+        software: bool,
     ) -> Result<Self> {
         let [w, h] = size;
         let limit = d.context.capabilities().max_texture_dimension;
-        if !d.supports_ray_queries() || w == 0 || h == 0 || w > limit || h > limit / 4 {
+        if (!software && !d.supports_ray_queries())
+            || w == 0
+            || h == 0
+            || w > limit
+            || h > limit / 4
+        {
             return Err(invalid("invalid primary visibility extent"));
         }
         Ok(Self {
@@ -423,7 +432,7 @@ impl GpuVisibility {
     /// # Errors
     /// Invalid camera, stale pose, foreign device, or command recording failure.
     pub fn run(&mut self, scene: &QueryView, camera: PrimaryCamera) -> Result<NativeSubmission> {
-        self.submit_primary(scene, camera)
+        self.submit_primary(scene, camera, None)
     }
     pub(in crate::native::scene3d) fn inline_lighting_allowed(
         &self,
@@ -490,10 +499,99 @@ impl GpuVisibility {
         )?;
         Ok(Some(batch.submit()?))
     }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn hybrid_primary(
+        &mut self,
+        geometry: super::hybrid::World<'_>,
+        camera: PrimaryCamera,
+        previous: Option<Mat4>,
+        raster: &mut Option<super::raster::Raster>,
+        jobs: &mut Vec<NativeSubmission>,
+    ) -> Result<bool> {
+        let started = std::time::Instant::now();
+        let scene = geometry.bound();
+        let ids = if !camera.reverse_z
+            && let Some(bits) =
+                super::raster::Raster::prepare(raster, &self.device.context, scene, self.size)?
+            && let Some(pass) = raster
+        {
+            // Rasterization needs only the uploaded material classification.
+            // The current hit/material pair is published after resolving the IDs.
+            let palette = self
+                .material
+                .as_ref()
+                .ok_or_else(|| invalid("missing hybrid palette"))?;
+            let (draw, count) = pass.draw(scene, camera, bits, &palette.solid_rows)?;
+            jobs.push(draw.measured("Hybrid visibility", started, count));
+            Some((pass.ids(), bits))
+        } else {
+            None
+        };
+        let resolve = std::time::Instant::now();
+        let submission = match geometry {
+            super::hybrid::World::Device(q) => self.submit_primary(q, camera, ids)?,
+            super::hybrid::World::Compute(_) => {
+                self.compute_primary(scene, camera, previous, ids)?
+            }
+        };
+        jobs.push(submission.measured(
+            if ids.is_some() {
+                "Hybrid G-buffer"
+            } else {
+                "Hybrid camera query"
+            },
+            resolve,
+            0,
+        ));
+        Ok(ids.is_some())
+    }
+
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    fn compute_primary(
+        &mut self,
+        scene: &dyn super::TraceScene,
+        camera: PrimaryCamera,
+        previous: Option<Mat4>,
+        raster: Option<(&NativeTexture, u32)>,
+    ) -> Result<NativeSubmission> {
+        let transform = matrices(camera.view_projection, previous)?;
+        let mut raw = bytemuck::bytes_of(&transform).to_vec();
+        raw.extend_from_slice(bytemuck::bytes_of(&[
+            0,
+            u32::from(camera.mask),
+            u32::from(camera.reverse_z),
+            0,
+        ]));
+        let mut config = params(self.size);
+        if let Some((_, bits)) = raster {
+            config[0][2] = bits;
+        }
+        let mut b = NativeShaderBatch::new(&self.device.context);
+        let mut args = vec![
+            b.buffer(bytemuck::bytes_of(&config).to_vec())?,
+            b.buffer(raw)?,
+        ];
+        args.extend(scene.bind(&mut b)?);
+        if let Some((image, _)) = raster {
+            args.push(b.import_texture(image)?);
+        }
+        args.push(b.overwrite_texture(&self.hits)?);
+        let kernel = self
+            .kernel
+            .with_layout(scene.descriptors(), self.size, raster.is_some())?;
+        b.record(kernel, &args)?;
+        let out = b.submit()?;
+        self.materials_ready = self.material.is_some();
+        self.last = Some((camera, Rc::downgrade(scene.identity())));
+        self.serial = self.serial.wrapping_add(1);
+        Ok(out)
+    }
+
     fn submit_primary(
         &mut self,
         scene: &QueryView,
         camera: PrimaryCamera,
+        raster: Option<(&NativeTexture, u32)>,
     ) -> Result<NativeSubmission> {
         if self.layout == PrimaryLayout::Camera {
             return Err(invalid("camera-only visibility cannot record a hit atlas"));
@@ -552,7 +650,10 @@ impl GpuVisibility {
         raw.extend_from_slice(bytemuck::cast_slice(changes));
         raw.resize(raw.len().next_multiple_of(16), 0);
         let mut b = NativeShaderBatch::new(&self.device.context);
-        let config = params(self.size);
+        let mut config = params(self.size);
+        if let Some((_, bits)) = raster {
+            config[0][2] = bits;
+        }
         let mut args = vec![
             b.buffer(bytemuck::bytes_of(&config).to_vec())?,
             b.buffer(raw)?,
@@ -578,6 +679,9 @@ impl GpuVisibility {
         };
         let hits = b.overwrite_texture(target)?;
 
+        if let Some((ids, _)) = raster {
+            args.push(b.import_texture(ids)?);
+        }
         let kernel = if let Some(image) = prior {
             args.push(b.import_texture(&image.texture)?);
             &mut self.moving
@@ -585,11 +689,11 @@ impl GpuVisibility {
             &mut self.kernel
         };
         args.push(hits);
-        b.record(kernel.get(scene, self.size)?, &args)?;
+        b.record(kernel.program(scene, self.size, raster.is_some())?, &args)?;
         if let (Some(motion), Some(extent)) = (&mut self.motion, capture) {
             if self.last.is_none() {
                 b.prewarm(
-                    self.moving.get(scene, self.size)?,
+                    self.moving.program(scene, self.size, raster.is_some())?,
                     scene.partition_count() != 0,
                 );
             }

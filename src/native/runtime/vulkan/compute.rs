@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 
 pub struct Frame {
     pipelines: Vec<Pipeline>,
-    _reconstruction: Option<std::rc::Rc<super::super::reconstruction::Session>>,
+    _reconstruction: Box<[std::rc::Rc<super::super::reconstruction::Session>]>,
     timer: Option<std::rc::Rc<super::timing::Timer>>,
     profile: Option<std::rc::Rc<super::super::profile::Capture>>,
     mesh_copies: super::super::graphics::resident::Copies<Arena>,
@@ -125,9 +125,10 @@ impl Frame {
             timer: batch.timer.get().cloned(),
             profile: batch.profile.get().cloned(),
             _reconstruction: batch
-                .reconstruction
-                .as_ref()
-                .map(|p| std::rc::Rc::clone(&p.session)),
+                .reconstructions
+                .iter()
+                .map(|p| std::rc::Rc::clone(&p.session))
+                .collect(),
             synchronization: synchronization.map(|(_, sync)| sync.clone()),
             device: device.clone(),
             commands: frame_cache.acquire_commands(device, family, batch.passes(), pipelines)?,
@@ -459,11 +460,11 @@ impl Frame {
                         }
                         continue;
                     }
-                    crate::native::runtime::compute::Command::Reconstruct => {
+                    crate::native::runtime::compute::Command::Reconstruct(index) => {
                         use ash::vk::Handle;
                         let pass = batch
-                            .reconstruction
-                            .as_ref()
+                            .reconstructions
+                            .get(*index)
                             .ok_or("missing reconstruction")?;
                         let mut handles =
                             [0; 2 * super::super::reconstruction::RTXPT_FORMATS.len()];

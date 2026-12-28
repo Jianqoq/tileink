@@ -41,6 +41,10 @@ pub(super) struct Opacity {
 }
 impl PartialEq for Opacity {
     fn eq(&self, other: &Self) -> bool {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if self.block_tests != other.block_tests {
+            return false;
+        }
         self.excluded == other.excluded
             && self.indices == other.indices
             && self.transport_masks == other.transport_masks
@@ -314,11 +318,27 @@ impl Opacity {
             out.rows.extend(rows);
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             if let Some(record) = out.rows.last_chunk::<5>()
-                && block_cutout(record)
-                && let Some(bounds) = scene.atlas.block_bounds(i, m)
-                && let Some(test) = AlphaTest::new(bounds, m.color[3], cutoff)
+                && record[0][2] > 0.
+                && record[0][3] == 0.
             {
-                out.block_tests.insert(out.indices[i], test);
+                let test = if block_cutout(record) {
+                    scene
+                        .atlas
+                        .block_bounds(i, m)
+                        .and_then(|b| AlphaTest::new(b, m.color[3], cutoff))
+                } else if super::material::repeat_uv(record[1], record[2], record[3])
+                    && (record[3][3] as u32 & 255) % 18 == 9
+                {
+                    scene
+                        .atlas
+                        .point_coverage(i, m)
+                        .and_then(|b| AlphaTest::nearest(b, m.color[3], cutoff))
+                } else {
+                    None
+                };
+                if let Some(test) = test {
+                    out.block_tests.insert(out.indices[i], test);
+                }
             }
         }
         #[cfg(any(feature = "dx12", feature = "vulkan"))]

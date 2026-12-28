@@ -25,6 +25,14 @@ program.set_table(&[])?;
 
 ## Shader contract
 
+An optional hook can composite transient effects on reflected segments. Define `TI_POINT_REFLECTION` as a scalar enable expression and implement the function below in the same source. Omitting the macro removes the code. The ray origin and direction are those of the current reflected segment, in renderer coordinates. Use the open interval before the nearest surface. A miss passes the maximum finite float. Only add throughput-weighted radiance and adjust throughput. The callback never replaces scene geometry or shadow visibility. It runs after mirror or glossy reflection and can continue through glass. A diffuse or fully spread scattering event ends that chain. Keep the original effect in the host's primary image.
+
+```hlsl
+#define TI_POINT_REFLECTION (TI_POINT_COUNT > 0u)
+void ti_program_reflection(uint region, float3 origin, float3 direction, float maxDistance,
+    inout float3 beta, inout float3 light) {}
+```
+
 Supply all five functions in the path source. This example is neutral for the initial parameters above.
 
 ```hlsl

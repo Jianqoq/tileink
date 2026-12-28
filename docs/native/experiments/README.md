@@ -18,6 +18,9 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | Lumenfold、LabPBR、体积光、昼夜、天气与水面 | [点采样扩展的正确性与成本](lumenfold-optics.md)。分开记录同帧 GPU 回放和真实客户端。 |
 | Lumenfold、测光、光束强度和 RR 缩放 | [画面设置与直方图开销](lumenfold-settings.md)。区分显示阶段计时、同帧回放和客户端帧间隔。 |
 | Lumenfold、实体、第一人称可见性、刚体流式加载 | [动画、镜面抖动和客户帧时间](lumenfold-actors.md)。比较 600 帧移动路线与独立镜面回归。 |
+| Lumenfold、粒子与信标的倒影 | [反射段特效与遮挡](lumenfold-reflected-effects.md)。记录四边形树、过期、遮挡和未完成的验证。 |
+| 混合光追、拆分辐射级联、GTAO 与接触区波纹 | [间接光分块、斜影与地面明暗条纹](hybrid-indirect-surface.md)。分离表面插值、遮蔽采样和像素边界误差。 |
+| 混合光追、直接光噪点、分离降噪参数 | [庭院、三路 NRD 与空间滤波](hybrid-direct-light.md)。隔离局部光源，检查画质、分屏和旧桥接库回退。 |
 | Lumenfold、方块实体、染色玻璃、粒子、附魔与生存模式 | [方块实体与三维度、Paper 联机验收](lumenfold-survival.md)。分开记录稳态开销、首次转场与本机正版联机。 |
 | Lumenfold、首次进入下界、流式光追、着色器缓存 | [跨维度的编译与几何预构建](lumenfold-streaming.md)。冷暖缓存分测，区分首帧 CPU 提交、构建批次和稳态 GPU 时间。 |
 | Jade 与 Riverbend 的画质检查为何超限 | [归档前用同一输入复查两版渲染器](rr-archive-check.md)。分开统计历史最低误差和同输入对照，列出水面退步项。 |

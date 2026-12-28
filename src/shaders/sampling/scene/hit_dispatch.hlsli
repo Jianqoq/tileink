@@ -35,6 +35,16 @@ float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out 
 #endif
         TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q;
         ti_query_segment(q,ray,mask,source,enclosing,departure,any_blocker);
+#ifdef TI_POINT_REFLECTION
+        [branch] if((state&ti_reflected)!=0u && (TI_POINT_REFLECTION)){
+            float endT=ray.TMax;
+            if(q.CommittedStatus()==COMMITTED_TRIANGLE_HIT)endT=q.CommittedRayT();
+            float3 weight=asfloat(path.words[0].xyz),sum=asfloat(path.words[1].xyz);
+            ti_program_reflection((state>>16u)&255u,o,d,endT,weight,sum);
+            path.words[0].xyz=asuint(weight);
+            path.words[1].xyz=asuint(sum);
+        }
+#endif
         if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT){
             float3 beta=asfloat(path.words[0].xyz);
             float3 radiance=asfloat(path.words[1].xyz);

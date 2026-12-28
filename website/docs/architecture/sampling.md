@@ -6,7 +6,37 @@ title: 独立采样
 
 `tileink::scene3d::sampling` 负责决定取多少样本、从哪里取、每个样本的概率和权重。仅创建计划不会提交 GPU 任务。在 Studio 中按视口开启光追。
 
-使用单张最近邻颜色图集的应用可以调用 `pbr::Atlas::set_point_path_program`，通过应用内置的 HLSL 定义材质细节、纹素发光、天空辐射和介质边界。每帧可更新八行参数和可选数据表。资源包只提供数据，不提供可执行代码。详见源码中的 `docs/native/point-path.md`。
+使用单张最近邻颜色图集的应用可以调用 `pbr::Atlas::set_point_path_program`，通过应用内置的 HLSL 定义材质细节、纹素发光、天空辐射和介质边界。每帧可更新八行参数和可选数据表。需要动态特效倒影时，可用 `TI_POINT_REFLECTION` 和 `ti_program_reflection` 在最近表面前合成反射段。资源包只提供数据，不提供可执行代码。详见源码中的 `docs/native/point-path.md`。
+
+## 混合光追
+
+在 DX12 和 Vulkan 中，每个相机维护一个 `scene3d::hybrid::Renderer`。将 PBR 场景、输出纹理、视图、`hybrid::Settings` 和光源传给 `render`。从返回帧的 `linear()` 读取显示变换前的 HDR，用 `report()` 查看实际求交方式、OMM 三角形数、降噪器、抗锯齿、内部与输出尺寸。切镜时调用 `reset()` 或递增 `generation`。
+
+首交优先光栅化，缺少相应能力时用主光线。ReSTIR DI 复用直接光候选，主光单独追踪阴影。间接光由分段辐射级联与 GTAO 提供。反射先做随机屏幕空间追踪，未命中时沿同一方向查询场景。设 `ssr_steps` 为 0 可跳过屏幕追踪。支持硬件光追时优先使用硬件，静态与刚体网格也可走软件 BVH。软件路径需保留源网格，暂不支持纯 GPU 变形。
+
+用 `ViewMode::AmbientOcclusion` 查看局部遮蔽。GTAO 默认在 5×5 邻域交错采样，只合并法线与平面相符的遮蔽值。将 `filters.ao.radius` 设为 0 可查看原始遮蔽，将 `occlusion.radius` 设为 0 可关闭 GTAO。用 `ViewMode::Indirect` 检查按接收面插值的间接光。
+
+一次只选一种最终重建。TSR 的宽高比例可设为 50%–100%。DLSS 提供 DLAA、质量、均衡、性能。FSR 3.1.4 提供原生抗锯齿、质量、均衡、性能。`fsr_version` 报告实际运行库返回的版本，无法查询时为空。缺少相应运行库时回退至 TSR，诊断视图直接按输出尺寸绘制。
+
+### 分通道降噪
+
+用 `Settings.shadows`、`diffuse` 和 `specular` 分别设置主光软阴影、直接漫反射与镜面反射。各路可选 `Denoiser::Off`、`Spatial`（默认）或 `Nrd`。混合模式的降噪与最终抗锯齿独立，没有调用 RR。
+
+`Settings.filters.nrd` 下的 `common`、`sigma`、`relax`、`reblur` 分别调整通用参数、阴影、直接漫反射与镜面反射。内置空间滤波使用 `filters.shadow`、`direct`、`ao`、`reflection`。下面的例子指定四轮 RELAX，并设置空间回退半径。
+
+```rust
+use tileink::scene3d::hybrid::{Denoiser, Settings};
+
+let mut settings = Settings {
+    diffuse: Denoiser::Nrd,
+    ..Settings::default()
+};
+settings.filters.nrd.relax.iterations = 4;
+settings.filters.direct.radius = 2;
+settings.filters.validate()?;
+```
+
+自定义 NRD 参数需要配套的 Tileink 桥接库 ABI 5。库缺失或旧库无法应用参数时，仅受影响的通道回退到空间滤波。用 `report()` 查看实际运行的算法。设置 `filters.nrd.common.split_screen = 0.5` 可在运行 NRD 的通道对照左侧输入与右侧输出。切换参数后会重新积累历史。
 
 ## GPU 光照传输
 
