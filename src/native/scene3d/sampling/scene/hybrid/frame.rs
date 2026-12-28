@@ -1,10 +1,12 @@
 //! All frame attachments are resident. The temporal pair rotates only after
 //! the entire frame has been recorded. Never alias a pass input with its output.
 use super::super::{
-    GpuLights, GpuVisibility, Light, LightKind, Result, SamplingDevice, TraceScene, invalid,
+    GpuLights, GpuVisibility, Layout, Light, LightKind, Result, SamplingDevice, TraceScene, invalid,
 };
 use super::Denoiser;
-use super::program::{Cutouts, LightingTypes, Surface};
+use super::program::{
+    Cutouts, LightingTypes, OpticalPass, POOL_SIDE, Proposals, Surface, SurfaceLayout,
+};
 use super::{
     Mat4, Previous, PrimaryCamera, Settings, View,
     program::{Pass, Programs},
@@ -16,6 +18,7 @@ use std::time::Instant;
 
 pub(super) struct Input<'a> {
     pub scene: &'a dyn TraceScene,
+    pub basic_vertices: bool,
     pub properties: Option<&'a [super::pbr::Material]>,
     pub view: View,
     pub projection: Mat4,
@@ -34,6 +37,29 @@ pub(super) const fn fits_compact(slots: usize, rows: usize) -> bool {
     slots <= 1 << 14 && rows > 0 && rows <= 1 << 10
 }
 
+impl SurfaceLayout {
+    pub(super) const fn select(slots: usize, rows: usize, constant_lobes: bool) -> Self {
+        if !fits_compact(slots, rows) {
+            Self::Full
+        } else if constant_lobes {
+            Self::Constant
+        } else {
+            Self::Tagged
+        }
+    }
+
+    const fn extent(self, [w, h]: [u32; 2]) -> [u32; 2] {
+        // The first three planes are side by side. hy_tile interleaves
+        // remaining rows into the same width, including odd extents.
+        let tail = match self {
+            Self::Full => h,
+            Self::Tagged => (2 * h).div_ceil(3),
+            Self::Constant => 0,
+        };
+        [3 * w, h + tail]
+    }
+}
+
 struct Images {
     g: NativeTexture,
     reservoirs: NativeTexture,
@@ -49,6 +75,8 @@ impl Images {
 
 pub(super) struct Lighting {
     programs: Programs,
+    storage: SurfaceLayout,
+    samples: Option<NativeTexture>,
     current: Images,
     previous: Images,
     direct: NativeTexture,
@@ -73,6 +101,7 @@ pub(super) struct Frame<'a> {
     raw: Res,
     geometry: Vec<Res>,
     lighting: [Res; 3],
+    samples: Option<Res>,
 }
 
 impl Frame<'_> {
@@ -116,6 +145,12 @@ impl Frame<'_> {
         if pass.lighting() {
             args.extend(self.lighting);
         }
+        if self.programs.types.for_pass(pass).proposals == Proposals::Pool {
+            args.push(
+                self.samples
+                    .ok_or_else(|| invalid("missing hybrid light samples"))?,
+            );
+        }
         if pass.geometry() {
             args.extend_from_slice(&self.geometry);
         }
@@ -130,6 +165,19 @@ impl Frame<'_> {
             self.programs.get(pass, extent, self.scene, self.point)?,
             &args,
         )?;
+        // Reuse exactly the same bindings, including the initialized output.
+        // The first pass is the sole producer of the continuation queue.
+        if let Pass::Optics(filter, OpticalPass::Reflect) = pass {
+            b.record(
+                self.programs.get(
+                    Pass::Optics(filter, OpticalPass::Continue),
+                    extent,
+                    self.scene,
+                    self.point,
+                )?,
+                &args,
+            )?;
+        }
         Ok(out)
     }
 }
@@ -258,6 +306,8 @@ impl Lighting {
         }
         Ok(Self {
             programs: Programs::default(),
+            storage: SurfaceLayout::Constant,
+            samples: None,
             current: Images::new(device, size)?,
             previous: Images::new(device, size)?,
             direct: texture(device, [w, h * 2])?,
@@ -276,16 +326,18 @@ impl Lighting {
     pub fn configure_surfaces(
         &mut self,
         device: &SamplingDevice,
-        [w, h]: [u32; 2],
-        compact: bool,
+        size: [u32; 2],
+        storage: SurfaceLayout,
     ) -> Result<bool> {
-        let size = [3 * w, if compact { h } else { 2 * h }];
+        let size = storage.extent(size);
         if self.current.g.size == size {
-            return Ok(false);
+            // Even a 1- or 2-row image can change encodings without resizing.
+            return Ok(std::mem::replace(&mut self.storage, storage) != storage);
         }
         // Allocate the entire new pair before invalidating the old history.
         let current = texture(device, size)?;
         let previous = texture(device, size)?;
+        self.storage = storage;
         self.current.g = current;
         self.previous.g = previous;
         Ok(true)
@@ -295,6 +347,7 @@ impl Lighting {
         2 * (bytes(&self.current.g) + bytes(&self.current.reservoirs))
             + bytes(&self.direct)
             + bytes(&self.ambient)
+            + self.samples.as_ref().map_or(0, bytes)
             + self.queue.bytes()
             + self.probes.as_ref().map_or(0, super::probes::Probes::bytes)
             + bytes(&self.base)
@@ -332,28 +385,62 @@ impl Lighting {
         layout.pages = palette.pages_count();
         let settings = input.settings;
         let opacity = input.scene.opacity();
+        // Pair selection is receiver dependent. Share global draws only
+        // when they amortize a screen of nontrivial panorama inversions.
+        let samples = !layout.software
+            && set.active >= 3
+            && size[0].saturating_mul(size[1]) >= POOL_SIDE * POOL_SIDE
+            && lights.extra.environment.as_ref().is_some_and(|s| {
+                let [w, h, ..] = s.extent;
+                (w > 1 || h > 1) && w <= 16384 && h <= 16384
+            });
         self.programs.types = LightingTypes {
-            compact: input.properties.is_some(),
-            surface: if !palette.standard || !palette.point_color {
+            proposals: if samples {
+                Proposals::Pool
+            } else if lights
+                .extra
+                .environment
+                .as_ref()
+                .is_some_and(|s| s.extent == [1, 1, 0, 0])
+            {
+                Proposals::ConstantSky
+            } else {
+                Proposals::Direct
+            },
+            storage: self.storage,
+            basic_vertices: input.basic_vertices,
+            ray_generation: !layout.software
+                && device
+                    .context
+                    .adapter
+                    .supports_local_ray_generation(size.map(|n| n.div_ceil(8) * 8)),
+            surface: if palette.core_repeat
+                && palette.simple_lobes
+                && palette.no_scattering
+                && !palette.point_color
+            {
+                Surface::CoreRepeat
+            } else if !palette.standard || !palette.point_color {
                 Surface::General
             } else if palette.point_dielectric {
                 Surface::PointDielectric
             } else {
                 Surface::PointColor
             },
-            cutouts: if layout.software || !opacity.point_cutouts() {
-                Cutouts::General
-            } else if opacity.has_uv_table() {
-                Cutouts::IndexedPoint
-            } else {
-                Cutouts::Point
+            cutouts: match (
+                layout.software,
+                opacity.point_cutouts(),
+                opacity.block_cutouts,
+                opacity.has_uv_table(),
+            ) {
+                (true, ..) => Cutouts::General,
+                (_, true, _, true) => Cutouts::IndexedPoint,
+                (_, true, _, false) => Cutouts::Point,
+                (_, _, true, true) => Cutouts::IndexedBlock,
+                (_, _, true, false) => Cutouts::Block,
+                _ => Cutouts::General,
             },
             directional: lights.directional_analytics(),
-            flat_sky: lights
-                .extra
-                .environment
-                .as_ref()
-                .is_some_and(|s| s.extent == [1, 1, 0, 0]),
         };
         let mut cfg = lights.lighting_params(size);
         cfg[0][2] = set.active;
@@ -419,7 +506,29 @@ impl Lighting {
             raw,
             geometry,
             lighting: [emitters, distribution, sky],
+            samples: None,
         };
+        if samples {
+            if self.samples.is_none() {
+                // Canonical samples, two sky planes and a resolved
+                // secondary draw with its probability correction.
+                self.samples = Some(texture(device, [POOL_SIDE, 4 * POOL_SIDE])?);
+            }
+            let image = self
+                .samples
+                .as_ref()
+                .ok_or_else(|| invalid("missing light sample storage"))?;
+            let target = b.overwrite_texture(image)?;
+            b.record(
+                frame
+                    .programs
+                    .get(Pass::Samples, [POOL_SIDE; 2], Layout::default(), None)?,
+                &[config, raw, emitters, distribution, sky, target],
+            )?;
+            frame.samples = Some(target);
+        } else {
+            self.samples = None;
+        }
         let guides = self.filters.begin(&mut b, input)?;
         let (old_g, old_r) = if input.previous.is_some() {
             (
@@ -512,7 +621,7 @@ impl Lighting {
             diffuse,
             &self.base,
         )?;
-        let (optical, resolved) = if settings.reflections.is_some() {
+        let (optical, resolved) = if let Some(reflections) = settings.reflections {
             if self.optics.is_none() {
                 self.optics = Some([texture(device, size)?, texture(device, size)?]);
             }
@@ -520,9 +629,19 @@ impl Lighting {
                 .optics
                 .as_ref()
                 .ok_or_else(|| invalid("missing hybrid optics"))?;
+            let optics = if !layout.software
+                && palette.has_glass
+                && !palette.point_color
+                && palette.program.is_none()
+                && reflections.transmission_layers > 0
+            {
+                OpticalPass::Reflect
+            } else {
+                OpticalPass::Unified
+            };
             let optical = frame.run_with_filter(
                 &mut b,
-                Pass::Optics(diffuse.is_some()),
+                Pass::Optics(diffuse.is_some(), optics),
                 &[receivers, g, base, queue, reflect],
                 diffuse,
                 &pair[0],
@@ -567,7 +686,34 @@ impl Lighting {
 
 #[cfg(test)]
 mod tests {
-    use super::fits_compact;
+    use super::{SurfaceLayout, fits_compact};
+
+    #[test]
+    fn hybrid_surface_layout_never_truncates_or_aliases_planes() {
+        use SurfaceLayout::*;
+        assert_eq!(SurfaceLayout::select(16384, 1024, true), Constant);
+        assert_eq!(SurfaceLayout::select(16384, 1024, false), Tagged);
+        assert_eq!(SurfaceLayout::select(16385, 32, true), Full);
+        assert_eq!(SurfaceLayout::select(41, 1025, false), Full);
+        for h in 1..=17 {
+            let [width, height] = Tagged.extent([7, h]);
+            assert_eq!(width, 21);
+            assert!(height <= 2 * h);
+            let mut occupied = std::collections::HashSet::new();
+            for plane in 0u32..5 {
+                for y in 0..h {
+                    let row = y + plane.saturating_sub(3) * h;
+                    let (tile, line) = if plane < 3 {
+                        (plane, y)
+                    } else {
+                        (row % 3, h + row / 3)
+                    };
+                    assert!((tile + 1) * 7 <= width && line < height);
+                    assert!(occupied.insert((tile, line)));
+                }
+            }
+        }
+    }
 
     #[test]
     fn hybrid_surface_tag_requires_lossless_ids() {

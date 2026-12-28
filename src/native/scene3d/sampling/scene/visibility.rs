@@ -519,7 +519,13 @@ impl GpuVisibility {
     ) -> Result<bool> {
         let started = std::time::Instant::now();
         let scene = geometry.bound();
-        let ids = if !camera.reverse_z
+        // Rasterization visits every submitted triangle, including hidden
+        // instances. A camera ray visits the acceleration structure once per
+        // pixel. Keep the raster fast path for sparse and software scenes.
+        let dense = matches!(geometry, super::hybrid::World::Device(_))
+            && geometry.triangles() >= u64::from(self.size[0]) * u64::from(self.size[1]);
+        let ids = if !dense
+            && !camera.reverse_z
             && let Some(bits) =
                 super::raster::Raster::prepare(raster, &self.device.context, scene, self.size)?
             && let Some(pass) = raster

@@ -55,7 +55,15 @@ float3 hy_sun_direction(float2 u) {
     return HY_SUN.w>0 ? hy_cone(HY_SUN.xyz,1-u.x*HY_SUN.w,u.y) : HY_SUN.xyz;
 }
 uint2 hy_tile(uint2 p, uint k) {
+#if HY_TAGGED
+    // Five RGBA planes in three columns. Split the final two planes by
+    // row so the allocation is exact to within one padded texture row.
+    if(k<3u)return p+uint2(k*HY_SIZE.x,0u);
+    uint row=p.y+(k-3u)*HY_SIZE.y;
+    return uint2(p.x+(row%3u)*HY_SIZE.x,HY_SIZE.y+row/3u);
+#else
     return p+uint2(k%3u,k/3u)*HY_SIZE;
+#endif
 }
 uint2 hy_plane(uint2 p, uint k) {
     return p+uint2(0,k*HY_SIZE.y);
@@ -108,27 +116,36 @@ HySurface hy_load(TI_IMAGE image, uint2 p) {
     float4 b=TI_LOAD(image,hy_tile(p,1));
     float4 c=TI_LOAD(image,hy_tile(p,2));
     m.n=a.xyz; m.depth=a.w;
-#if HY_COMPACT
-    // Only enabled for proven per-material constants. No UNORM packing of
-    // geometric normals, albedo, emissive radiance or optical properties.
+#if HY_COMPACT || HY_TAGGED
     uint tag=asuint(b.w);
     uint row=(tag>>4u)&1023u;
-    float4 prop=asfloat(TI_RAW(HY_TABLE_START+row));
-#if HY_RESOLVE || HY_RECONSTRUCTED
-    m.g=m.n;
-#else
-    m.g=TI_LOAD(receivers,p).xyz;
-#endif
-    m.color=b.xyz;
     m.live=float(tag&1u);
     m.boundary=(tag>>1u)&7u;
     m.slot=float((tag>>14u)&0x3fffu);
     m.row=float(row);
+#if HY_RESOLVE || HY_RECONSTRUCTED || HY_PREPARE
+    m.g=m.n;
+#else
+    // The primary visibility buffer already holds the geometric normal.
+    // History rejection only reads IDs, depth and the shading normal.
+    m.g=TI_LOAD(receivers,p).xyz;
+#endif
+#if HY_COMPACT
+    // Only enabled for proven per-material constants.
+    float4 prop=asfloat(TI_RAW(HY_TABLE_START+row));
+    m.color=b.xyz;
     m.metal=0; m.rough=m.depth>0?saturate(prop.x):0;
     m.eta=max(1,prop.y);
     float f=(m.eta-1)/(m.eta+1);
     m.f0=f*f*saturate(prop.z); m.transmit=m.depth>0?saturate(prop.w):0;
     m.emission=c.rgb; m.back=0;
+#else
+    float4 d=TI_LOAD(image,hy_tile(p,3));
+    m.rough=b.x; m.metal=b.y; m.transmit=b.z;
+    m.color=c.rgb; m.back=c.w;
+    m.f0=d.rgb; m.eta=d.w;
+    m.emission=TI_LOAD(image,hy_tile(p,4)).rgb;
+#endif
 #else
     float4 d=TI_LOAD(image,hy_tile(p,3));
     float4 e=TI_LOAD(image,hy_tile(p,4));

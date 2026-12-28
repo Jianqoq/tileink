@@ -1130,6 +1130,303 @@ fn hybrid_mirror_glass_and_discrete_reflection_layers() -> Result<()> {
     Ok(())
 }
 
+/// A single rough interface has two independent visible emitters. Beauty
+/// may importance-sample the two lobes for REBLUR, so check the integrated
+/// energies instead of depending on the sampler at one particular pixel.
+#[test]
+fn hybrid_filtered_glass_preserves_both_lobes_and_separate_views() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let instances = [(0, 0.), (1, 1.), (2, -1.)].map(|(material, z)| pbr::Instance {
+        geometry: &chain,
+        motion_id: 1 + material as u64,
+        material,
+        model: Mat4::from_scale_rotation_translation(
+            Vec3::splat(8.),
+            glam::Quat::IDENTITY,
+            Vec3::Z * z,
+        ),
+    });
+    let receiver = |rgb| pbr::Material {
+        ray_visibility: pbr::RayVisibility::Secondary,
+        ..colored(rgb)
+    };
+    let target = ctx.create_texture(128, 96)?;
+    let mut renderer = Renderer::new(&ctx);
+    for (roughness, rate, view, expected) in [
+        (0., 0.25, ViewMode::Beauty, [0.04, 0.96]),
+        (0.2, 0.25, ViewMode::Beauty, [0.04, 0.96]),
+        (0.2, 1., ViewMode::Beauty, [0.04, 0.96]),
+        (0.2, 0.25, ViewMode::Transmission, [0., 0.96]),
+        (0.2, 0.25, ViewMode::Reflections, [0.04, 0.]),
+    ] {
+        let materials = [
+            pbr::Material {
+                transmission: 1.,
+                specular: 1.,
+                ior: 1.5,
+                roughness,
+                ..matte()
+            },
+            receiver([1., 0., 0.]),
+            receiver([0., 0., 1.]),
+        ];
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 4,
+        };
+        let cfg = Settings {
+            view,
+            specular: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                min_rate: rate,
+                ..Reflections::default()
+            }),
+            ..direct_only()
+        };
+        for _ in 0..5 {
+            renderer
+                .render(&scene, &target, View::default(), cfg, &[])?
+                .wait()?;
+        }
+        if std::env::var("TILEINK_REQUIRE_NRD").as_deref() == Ok("1") {
+            assert_eq!(renderer.report().unwrap().specular, Denoiser::Nrd);
+        }
+        let image = device.read_f32(renderer.linear().unwrap())?;
+        assert!(image.iter().flatten().all(|x| x.is_finite()));
+        let mut mean = [0.; 2];
+        for row in &image.as_chunks::<128>().0[32..64] {
+            for rgb in &row[40..88] {
+                mean[0] += rgb[0] / (32. * 48.);
+                mean[1] += rgb[2] / (32. * 48.);
+            }
+        }
+        for (value, want) in mean.into_iter().zip(expected) {
+            let tolerance = if want == 0. {
+                0.001
+            } else if want < 0.5 {
+                0.015
+            } else {
+                0.04
+            };
+            assert!(
+                (value - want).abs() < tolerance,
+                "{view:?} roughness={roughness} rate={rate} {mean:?}, expected {expected:?}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// Three sources use a receiver-independent proposal. A mostly uniform
+/// panorama has a known integral on a white Lambertian surface. The odd
+/// border uses private draws while full groups use shared draws.
+#[test]
+fn hybrid_panorama_draws_replay_across_tiles_and_environment_changes() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[matte()],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let lamps = [[0., 0., -1.], [0., 0., 1.]].map(|direction| {
+        Light::new(
+            LightKind::Directional { direction },
+            [0., std::f32::consts::FRAC_PI_4, 0.],
+        )
+    });
+    let target = ctx.create_texture(257, 257)?;
+    let mut renderer = Renderer::new(&ctx);
+    let mut settings = direct_only();
+    settings.direct.key = KeyLight::None;
+    for channel in [0, 2] {
+        let mut panorama = [[0.; 3]; 32];
+        for (i, pixel) in panorama.iter_mut().enumerate() {
+            pixel[channel] = if i % 2 == 0 { 0.45 } else { 0.55 };
+        }
+        renderer.set_environment(Some(GpuEnvironment::from_latlong(
+            &device,
+            [8, 4],
+            &panorama,
+        )?))?;
+        for frame in 0..3 {
+            renderer
+                .render(&scene, &target, View::default(), settings, &lamps)?
+                .wait()?;
+            assert_eq!(renderer.report().unwrap().history_valid, frame != 0);
+        }
+        let pixels = device.read_f32(renderer.linear().unwrap())?;
+        let mut sums = [[0.0f64; 3]; 2];
+        let mut counts = [0u32; 2];
+        for (i, pixel) in pixels.iter().enumerate() {
+            let tail = usize::from(i % 257 == 256 || i / 257 == 256);
+            counts[tail] += 1;
+            for c in 0..3 {
+                sums[tail][c] += f64::from(pixel[c]);
+            }
+        }
+        for (sum, n) in sums.into_iter().zip(counts) {
+            let avg = sum.map(|a| a / f64::from(n));
+            assert!(
+                (avg[channel] - 0.5).abs() < 0.08
+                    && (avg[1] - 0.25).abs() < 0.06
+                    && avg[2 - channel] < 0.0001,
+                "panorama channel {channel}, {n} pixels {avg:?}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn hybrid_secondary_glass_stays_in_the_reflected_layer() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.,
+            ..matte()
+        },
+        pbr::Material {
+            transmission: 1.,
+            specular: 1.,
+            ior: 1.5,
+            roughness: 0.,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..colored([1., 0., 0.])
+        },
+    ];
+    let instances = [(0, 0.), (1, 0.8), (2, 1.5)].map(|(material, z)| pbr::Instance {
+        geometry: &chain,
+        motion_id: 1 + material as u64,
+        material,
+        model: Mat4::from_translation(Vec3::Z * z),
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    for mode in modes(&device) {
+        let mut renderer = Renderer::new(&ctx);
+        // Fill the whole continuation list, including a partial last wave.
+        for (w, h) in [(33, 25), (32, 24)] {
+            let target = ctx.create_texture(w, h)?;
+            for (view, layers, expected) in [
+                (ViewMode::Reflections, 1, 0.96),
+                (ViewMode::Transmission, 1, 0.),
+                (ViewMode::Reflections, 0, 0.),
+            ] {
+                let options = Settings {
+                    intersection: mode,
+                    view,
+                    reflections: Some(Reflections {
+                        screen_steps: 0,
+                        transmission_layers: layers,
+                        ..Default::default()
+                    }),
+                    ..direct_only()
+                };
+                renderer
+                    .render(&scene, &target, View::default(), options, &[])?
+                    .wait()?;
+                let pixels = device.read_f32(renderer.linear().unwrap())?;
+                let center = pixels[(w / 2 + (h / 2) * w) as usize];
+                assert!(
+                    (center[0] - expected).abs() < 0.001 && center[1] + center[2] < 0.001,
+                    "{mode:?} {w} {view:?} layers={layers} {center:?}"
+                );
+                assert!(pixels.iter().flatten().all(|v| v.is_finite()));
+                if expected > 0. {
+                    assert!(pixels.iter().all(|p| p[0] > 0.8));
+                }
+            }
+        }
+    }
+    // A weak secondary interface can still reveal an intense source.
+    // Its mean signal must survive both the split queue and reconstruction.
+    let mut dark = materials;
+    dark[1].color = [0.025, 0.025, 0.025, 1.];
+    dark[2].emissive_strength = 40.;
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &dark,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let target = ctx.create_texture(128, 96)?;
+    let mut renderer = Renderer::new(&ctx);
+    for min_rate in [0.25, 1.] {
+        let options = Settings {
+            specular: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                min_rate,
+                transmission_layers: 1,
+                ..Default::default()
+            }),
+            ..direct_only()
+        };
+        let mut average = 0.;
+        for frame in 0..16 {
+            renderer
+                .render(&scene, &target, View::default(), options, &[])?
+                .wait()?;
+            if frame >= 8 {
+                let pixels = device.read_f32(renderer.linear().unwrap())?;
+                for row in &pixels.as_chunks::<128>().0[32..64] {
+                    for c in &row[40..88] {
+                        average += c[0] / (8. * 32. * 48.);
+                    }
+                }
+            }
+        }
+        assert!(
+            (average - 0.96).abs() < 0.05,
+            "dark pane at {min_rate}: {average}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hybrid_screen_hit_and_world_fallback_follow_the_same_direction() -> Result<()> {
     let ctx = graphics::context()?;
@@ -1291,7 +1588,9 @@ fn hybrid_surface_layout_follows_the_evaluated_palette() -> Result<()> {
                 "{intersection:?} {varying}: {got}"
             );
             let compact = *small.get_or_insert(bytes);
-            let extra = if varying { 2 * 3 * 16 * 67 * 53 } else { 0 };
+            // The tagged layout adds two planes to both temporal buffers.
+            // 106 rows fill 35 complete rows of three tiles plus one tail.
+            let extra = if varying { 2 * 3 * 16 * 67 * 36 } else { 0 };
             assert_eq!(bytes, compact + extra, "{intersection:?} varying={varying}");
         }
     }

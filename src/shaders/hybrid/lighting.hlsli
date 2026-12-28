@@ -1,4 +1,4 @@
-#if !HY_SOFTWARE && TI_POINT_CUTOUTS
+#if !HY_SOFTWARE && (TI_POINT_CUTOUTS || TI_BLOCK_CUTOUTS)
 // All non-opaque candidates have binary coverage in this layout. Move a
 // few position ULPs to the outgoing side so opaque traversal can stay opaque.
 float3 hy_start(float3 p,float3 n,float3 d){
@@ -61,7 +61,7 @@ HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom) {
 #endif
 
 float hy_visible(float3 pos,float3 normal,uint2 from,TiEmitterRay light) {
-#if !HY_SOFTWARE && TI_POINT_CUTOUTS
+#if !HY_SOFTWARE && (TI_POINT_CUTOUTS || TI_BLOCK_CUTOUTS)
     RayDesc ray;
     ray.Origin=hy_start(pos,normal,light.direction);
     ray.Direction=light.direction;
@@ -123,10 +123,28 @@ float3 hy_one_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,boo
         }
     }
     if(settings.region.z>0u) {
+#if HY_SAMPLES
+        // Use a fresh random dimension, independent of both the incoming
+        // direction and the primary reservoir. Keep later dimensions fixed.
+        uint2 q=hy_sample_coord(hy_hash(seed+0x9e3779b9u));
+        seed+=4u*0x9e3779b9u;
+        q.x=(q.x&~7u)+dot(uint3(m.n>0),uint3(1u,2u,4u));
+        float4 draw=TI_LOAD(hy_proposals,q+uint2(0,3u*HY_POOL_SIDE));
+        float weight=draw.w;
+        TiEmitterRay r;
+        if(draw.x<0) {
+            q=uint2(draw.yz);
+            r=hy_sample_sky(TI_LOAD(hy_proposals,q+uint2(0,HY_POOL_SIDE)),
+                            TI_LOAD(hy_proposals,q+uint2(0,2u*HY_POOL_SIDE)).xyz);
+        } else {
+            r=ti_replay(draw,pos);
+        }
+#else
         float weight;
         uint key=ti_light_select(pos,m.n,hy_draw(seed),weight);
         float4 sample_data=float4(float(key+1),hy_draw(seed),weight);
         TiEmitterRay r=ti_replay(sample_data,pos);
+#endif
         if(knownDiffuse)m.color=0;
         float3 rgb=hy_evaluate(m,v,r,true);
         if(any(rgb>0))c+=rgb*weight*hy_visible(pos,m.g,id,r);
@@ -135,7 +153,7 @@ float3 hy_one_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,boo
 }
 #if HY_PROBE || HY_OPTICS
 bool hy_closest(float3 pos,float3 d,uint2 id,float3 geom,out TiHit h) {
-#if !HY_SOFTWARE && TI_POINT_CUTOUTS
+#if !HY_SOFTWARE && (TI_POINT_CUTOUTS || TI_BLOCK_CUTOUTS)
     pos=hy_start(pos,geom,d);
     id=~0u;
 #endif

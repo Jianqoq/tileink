@@ -15,6 +15,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
 | 混合光追与路径追踪同机位性能，ReSTIR DI、间接光、反射滤波 | [Lumenfold 庭院双后端](hybrid-garden-performance.md) |
+| Bistro、玻璃长路径、线程负载、RayGen、SER 和候选光源重放 | [混合光追的工作分配与开销](bistro-hybrid-lanes.md) |
 | Minecraft Java 同设备 Vulkan、点采样裁切、命中队列和 SER | [区段增量、首帧和游戏内计时](minecraft-vulkan.md)。区分客户端帧间隔、3D 提交、异构版本对照。 |
 | Lumenfold、LabPBR、体积光、昼夜、天气与水面 | [点采样扩展的正确性与成本](lumenfold-optics.md)。分开记录同帧 GPU 回放和真实客户端。 |
 | Lumenfold、测光、光束强度和 RR 缩放 | [画面设置与直方图开销](lumenfold-settings.md)。区分显示阶段计时、同帧回放和客户端帧间隔。 |

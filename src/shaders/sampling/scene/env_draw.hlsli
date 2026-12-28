@@ -5,7 +5,7 @@ float3 ti_sky_rotate(float3 v,float3 axis){
 // Invert the row/column CDFs, then sample azimuth and cos(theta)
 // uniformly in the texel. The small uniform sphere component retains
 // support even if adding a dim texel did not advance a float CDF.
-void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
+uint2 ti_sky_pick(float2 u){
 #if TI_FLAT_SKY
     const uint w=1u,h=1u;
 #else
@@ -35,7 +35,6 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
 #endif
     }
     float4 row=TI_LOAD(sky,uint2(w,y));
-    float prev_y=y>0u?TI_LOAD(sky,uint2(w,y-1u)).z:0.0f;
     float column=(u.x-uniform_part)/(1.0f-uniform_part);
     float col_sample=column*row.x;
     float longitude=total>0.0f?u.x/uniform_part:u.x;
@@ -64,6 +63,26 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
         }
 #endif
     }
+    return uint2(x,y);
+}
+// A reservoir can revisit a canonical draw many times. Keep u unchanged
+// so both the importance and uniform branches replay the same point.
+void ti_sky_at(float2 u,uint2 cell,out float3 dir,out float3 rgb,out float pdf){
+#if TI_FLAT_SKY
+    const uint w=1u,h=1u;
+#else
+    uint w=settings.sky_extent.x,h=settings.sky_extent.y;
+#endif
+    const float pi=3.141592654f,uniform_part=0.015625f;
+    float total=TI_LOAD(sky,uint2(w,h-1u)).z;
+    bool uniform_draw=u.x<uniform_part||total<=0.0f;
+    float row_sample=u.y*total;
+    uint x=cell.x,y=cell.y;
+    float4 row=TI_LOAD(sky,uint2(w,y));
+    float prev_y=y>0u?TI_LOAD(sky,uint2(w,y-1u)).z:0.0f;
+    float column=(u.x-uniform_part)/(1.0f-uniform_part);
+    float col_sample=column*row.x;
+    float longitude=total>0.0f?u.x/uniform_part:u.x;
     float4 texel=TI_LOAD(sky,uint2(x,y));
     float prev_x=x>0u?TI_LOAD(sky,uint2(x-1u,y)).w:0.0f;
     float dy=row.z-prev_y,dx=texel.w-prev_x;
@@ -89,4 +108,8 @@ void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
 #else
     pdf=total>0.0f?lerp(importance,0.25f/pi,uniform_part):0.25f/pi;
 #endif
+}
+
+void ti_sky_sample(float2 u,out float3 dir,out float3 rgb,out float pdf){
+    ti_sky_at(u,ti_sky_pick(u),dir,rgb,pdf);
 }

@@ -15,8 +15,9 @@ pub(super) struct Probes {
 }
 
 fn layout(c: Cascades, limit: u32) -> Result<u32> {
-    // One 16-byte owner and 32 bytes per angular bin. At level l, probe
-    // spacing doubles and each angular bin splits into four children.
+    // Reserve 16 bytes per slot for the compact owner/signature table
+    // (including wraparound reads) and 32 bytes per angular bin.
+    // Each successive level doubles spacing and splits each bin in four.
     let mut bytes = 0u64;
     for level in 0..c.levels {
         let scale = 1u64 << (2 * level);

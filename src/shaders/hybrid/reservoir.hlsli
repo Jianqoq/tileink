@@ -26,11 +26,45 @@ float4 hy_finish(HyPool pool) {
     float w=pool.target>0?pool.sum/(pool.target*pool.count):0;
     return isfinite(w)&&w>0 ? float4(pool.selected,w):0;
 }
-float hy_target(HySurface m,float3 pos,float3 eye,float4 sample_data) {
-    if(!(sample_data.x>=1 && sample_data.x<=float(settings.region.z)))return 0;
-    uint key=uint(sample_data.x)-1u;
+// A sky draw needs the same discrete texel at every receiver. Store the
+// two 14-bit coordinates in a negative normal float. Positive IDs remain
+// one-based, zero is empty and yz still hold the original unit-square pair.
+// No extra reservoir plane is needed. set_environment invalidates history.
+float4 hy_propose(uint2 p,float3 pos,float3 normal,uint sampleIndex) {
+    float4 draw=ti_propose(p,pos,normal,sampleIndex);
+#if !TI_FLAT_SKY
+    uint key=uint(draw.x)-1u;
+    if(TI_LOAD(emitters,ti_emitter_at(key,0)).w==6 && all(settings.sky_extent.xy<=16384u)) {
+        uint2 cell=ti_sky_pick((draw.yz-0.5f)+0.5f);
+        draw.x=hy_sky_key(cell);
+    }
+#endif
+    return draw;
+}
+bool hy_valid_draw(float key) {
+    return key!=0 && key<=float(settings.region.z);
+}
+TiEmitterRay hy_replay(float3 draw,float3 pos,bool estimate) {
+#if !TI_FLAT_SKY
+    if(draw.x<0) {
+        uint bits=asuint(-draw.x)-0x3f800000u;
+        uint2 cell=uint2(bits&16383u,bits>>14u);
+        TiEmitterRay r=(TiEmitterRay)0;
+        if(any(cell>=settings.sky_extent.xy))return r;
+        r.endpoint=~0u;
+        r.distance_to_light=3.402823466e38f;
+        r.cone=1;
+        ti_sky_at((draw.yz-0.5f)+0.5f,cell,r.direction,r.emission,r.density);
+        return r;
+    }
+#endif
+    uint key=uint(draw.x)-1u;
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
-    TiEmitterRay r=ti_light_ray(key,kind,pos,sample_data.yz-0.5f,true,true);
+    return ti_light_ray(key,kind,pos,draw.yz-0.5f,true,estimate);
+}
+float hy_target(HySurface m,float3 pos,float3 eye,float4 sample_data) {
+    if(!hy_valid_draw(sample_data.x))return 0;
+    TiEmitterRay r=hy_replay(sample_data.xyz,pos,true);
     // A light below this receiver's horizon can illuminate its neighbor.
     // Keep positive support for all canonical draws during resampling.
     // Only the final evaluated radiance, never this floor, reaches the film.
@@ -42,6 +76,10 @@ void hy_merge(inout HyPool pool,HySurface m,float3 pos,float3 eye,float4 draw,fl
 }
 #if HY_INIT
 groupshared float4 hy_draws[64];
+#if HY_SAMPLES
+groupshared float4 hy_directions[64];
+groupshared float3 hy_emissions[64];
+#endif
 void hy_init(uint2 p){
     // Three or more lights use a receiver-independent global CDF. Every
     // lane sees distinct, uniformly shifted entries of the same pool.
@@ -50,7 +88,20 @@ void hy_init(uint2 p){
     bool blockProposals=settings.region.z>=3u && settings.features.x<=8u && all((p&~7u)+7u<HY_SIZE);
     uint lane=(p.x&7u)+8u*(p.y&7u);
     if(blockProposals) {
-        hy_draws[lane]=ti_propose(p,0,0,0u);
+#if HY_SAMPLES
+        uint2 q=hy_sample_coord(hy_hash((p.x>>3u)+(p.y>>3u)*HY_SIZE.x));
+        // Permute the 64 CDF strata before sharing them. An odd stride
+        // preserves the permutation and separates adjacent candidates.
+        q.x=(q.x&~63u)+((lane*17u)&63u);
+        float4 first=TI_LOAD(hy_proposals,q);
+        hy_draws[lane]=first;
+        if(first.x<0) {
+            hy_directions[lane]=TI_LOAD(hy_proposals,q+uint2(0,HY_POOL_SIDE));
+            hy_emissions[lane]=TI_LOAD(hy_proposals,q+uint2(0,2u*HY_POOL_SIDE)).xyz;
+        }
+#else
+        hy_draws[lane]=hy_propose(p,0,0,0u);
+#endif
         GroupMemoryBarrierWithGroupSync();
     }
     HyPool pool=(HyPool)0;
@@ -62,8 +113,23 @@ void hy_init(uint2 p){
         float3 eye=normalize(HY_CAMERA-pos);
         [loop]for(uint i=0;i<settings.features.x;i++) {
             float4 draw;
-            if(blockProposals)draw=hy_draws[(lane+i*17u)&63u];
-            else draw=ti_propose(p,pos,m.n,i);
+#if HY_SAMPLES
+            // XOR within a 2x2 (then 4x2) footprint. Every lane gets
+            // distinct draws for up to eight candidates, even on edges.
+            uint slot=lane^((i&1u)|((i&2u)<<2u)|((i&4u)>>1u));
+#else
+            uint slot=(lane+i*17u)&63u;
+#endif
+            if(blockProposals)draw=hy_draws[slot];
+            else draw=hy_propose(p,pos,m.n,i);
+#if HY_SAMPLES
+            if(blockProposals && draw.x<0) {
+                TiEmitterRay r=hy_sample_sky(hy_directions[slot],hy_emissions[slot]);
+                float target=max(1e-8f,ti_luma(hy_evaluate(m,eye,r)));
+                hy_offer(pool,draw.xyz,target,draw.w,1,hy_next(seed));
+                continue;
+            }
+#endif
             hy_merge(pool,m,pos,eye,draw,1,seed);
         }
         float2 prevPixel=float2(p)+TI_LOAD(receivers,hy_plane(p,2)).xy;
@@ -76,8 +142,16 @@ void hy_init(uint2 p){
                 abs(m.rough-old.rough)<0.08f && expected>0 &&
                 abs(old.depth-expected)<max(0.001f,0.02f*expected)) {
                 float4 prior=TI_LOAD(previous_di,at);
-                prevCount=clamp(TI_LOAD(previous_di,hy_plane(at,1)).x,0,float(settings.features.x*settings.features.y));
+                float4 meta=TI_LOAD(previous_di,hy_plane(at,1));
+                prevCount=clamp(meta.x,0,float(settings.features.x*settings.features.y));
+#if HY_SAMPLES
+                // The prior score has positive support. As for spatial reuse,
+                // use the same score in selection and normalization, then
+                // evaluate the chosen light and its visibility at this hit.
+                hy_offer(pool,prior.xyz,meta.z,prior.w,prevCount,hy_next(seed));
+#else
                 hy_merge(pool,m,pos,eye,prior,prevCount,seed);
+#endif
             }
         }
     }
@@ -97,7 +171,15 @@ float4 hy_spatial(uint2 p,HySurface m,out float3 stats) {
         float4 own=TI_LOAD(current_di,p);
         hy_offer(pool,own.xyz,meta.z,own.w,meta.x,hy_next(seed));
         float radius=asfloat(TI_RAW(0u).y);
+#if HY_SAMPLES
+        // A common rotation makes neighboring fetches contiguous. Each
+        // pixel keeps its own center, reservoir tests and selection RNG.
+        uint rotation=hy_seed(p>>3u,0xbc793abu);
+        float phi=hy_next(rotation);
+        seed+=0x9e3779b9u;
+#else
         float phi=hy_next(seed);
+#endif
         [loop]for(uint i=0;i<settings.features.z && radius>0;i++) {
             float s,c;
             sincos((phi+float(i)*0.618033989f)*2*HY_PI,s,c);
@@ -145,8 +227,8 @@ void hy_direct(uint2 p) {
             if(any(key>0))shadow=hy_shadow(pos,d,id,m.g);
         }
         float4 sample_data=hy_spatial(p,m,stats);
-        if(sample_data.w>0 && sample_data.x>=1 && sample_data.x<=float(settings.region.z)) {
-            TiEmitterRay r=ti_replay(sample_data,pos);
+        if(sample_data.w>0 && hy_valid_draw(sample_data.x)) {
+            TiEmitterRay r=hy_replay(sample_data.xyz,pos,false);
             float3 c=hy_evaluate(m,eye,r);
             // Only the final, re-evaluated connection queries visibility.
             if(any(c>0)) {

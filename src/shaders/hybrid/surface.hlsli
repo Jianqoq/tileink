@@ -43,12 +43,19 @@ HySurface hy_gbuffer(uint2 p) {
     hy_denoise_guides(p,m);
 #endif
     TI_STORE(p,float4(m.n,m.depth));
-#if HY_COMPACT
+#if HY_COMPACT || HY_TAGGED
     // 14-bit object, 10-bit material, three interface flags and liveness.
     // Bit 28 keeps the bitcast finite and normal for every payload.
     uint payload=0x10000000u|(uint(m.slot)<<14u)|(uint(m.row)<<4u)|(m.boundary<<1u)|uint(m.live);
+#if HY_COMPACT
     TI_STORE(hy_tile(p,1),float4(m.color,asfloat(payload)));
     TI_STORE(hy_tile(p,2),float4(m.emission,0));
+#else
+    TI_STORE(hy_tile(p,1),float4(m.rough,m.metal,m.transmit,asfloat(payload)));
+    TI_STORE(hy_tile(p,2),float4(m.color,m.back));
+    TI_STORE(hy_tile(p,3),float4(m.f0,m.eta));
+    TI_STORE(hy_tile(p,4),float4(m.emission,0));
+#endif
 #else
     TI_STORE(hy_tile(p,1),float4(m.color,m.metal));
     TI_STORE(hy_tile(p,2),float4(m.f0,m.rough));

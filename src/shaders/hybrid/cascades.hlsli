@@ -30,17 +30,31 @@ uint4 hy_cell(uint2 p,HyCascade c) {
 }
 uint hy_index_mask(){return (1u<<(firstbithigh(HY_SIZE.x*HY_SIZE.y)+1u))-1u;}
 uint hy_owner(uint ticket){return (ticket&hy_index_mask())-1u;}
+uint hy_cell_hash(uint4 key) {
+    return hy_hash(hy_hash(key.x)^hy_hash(key.y+1u)^hy_hash(key.z+2u)^hy_hash(key.w+3u));
+}
 uint hy_slot(HyCascade c,uint4 key,uint2 p) {
-    uint h=hy_hash(hy_hash(key.x)^hy_hash(key.y+1u)^hy_hash(key.z+2u)^hy_hash(key.w+3u));
+    uint h=hy_cell_hash(key);
+#if HY_GATHER
+    // After the last merge, the directory holds contiguous signatures.
+    // Fetch the whole probe sequence, then verify full keys on matches.
+    // Hash collisions (including zero remapped to one) never alias cells.
+    uint first=h&(c.slots-1u);
+    uint tag=max(h,1u);
+    // Only level zero is gathered. The minimum base capacity is 64.
+    uint4 lo=frame_grid.Load4(4u*first);
+    uint4 hi=frame_grid.Load4(4u*(first+4u));
+    uint bits=dot(uint4(lo==tag),uint4(1,2,4,8))+dot(uint4(hi==tag),uint4(16,32,64,128));
+    [loop]while(bits!=0u){
+        uint slot=(first+firstbitlow(bits))&(c.slots-1u);
+        if(all(frame_grid.Load4(hy_bin(c,slot,0u)+16u)==key))return slot;
+        bits&=bits-1u;
+    }
+#else
     [loop]for(uint i=0;i<min(8u,c.slots);i++) {
         uint slot=(h+i)&(c.slots-1u);
-        uint addr=c.base+slot*16u;
+        uint addr=c.base+slot*4u;
         uint owner;
-#if HY_GATHER
-        uint4 current=frame_grid.Load4(addr);
-        if(current.w==0)break;
-        if(all(current==key))return slot;
-#else
 #if HY_PROBE
         // An immutable pixel index is an atomic pointer to the entire key.
         frame_grid.InterlockedCompareExchange(addr,0u,(p.y*HY_SIZE.x+p.x+1u)|(h&~hy_index_mask()),owner);
@@ -50,13 +64,9 @@ uint hy_slot(HyCascade c,uint4 key,uint2 p) {
         if(owner==0u)break;
 #endif
         if(((h^owner)&~hy_index_mask())==0u && all(hy_cell(hy_coord(hy_owner(owner)),c)==key))return slot;
-#endif
     }
+#endif
     return ~0u;
-}
-// Only identical oriented cells may share the anchor's path.
-bool hy_share_probe(uint2 p, uint4 key, HyCascade c) {
-    return all(hy_cell(p,c)==key) && any(hy_diffuse(hy_load(gbuf,p))>0);
 }
 #if HY_PROBE
 // A pair of 32-bit adds with carry works without GPU int64/float atomics.
@@ -188,7 +198,7 @@ float hy_sum(uint addr) {
 // Project the center onto the quantized plane, not onto the arbitrary
 // first pixel that won insertion. That pixel can change between frames.
 HyStencil hy_parent_stencil(uint slot,HyCascade c) {
-    uint2 owner=hy_coord(hy_owner(frame_grid.Load(c.base+slot*16u)));
+    uint2 owner=hy_coord(hy_owner(frame_grid.Load(c.base+slot*4u)));
     float3 x=hy_lattice(TI_LOAD(receivers,hy_plane(owner,3u)).xyz,c.pitch);
     int3 q=int3(round(TI_LOAD(gbuf,owner).xyz*8));
     float3 axis=float3(q);
@@ -262,10 +272,17 @@ void hy_merge_intervals(uint2 p) {
         if(level!=0u) {
             float4 v=hy_interval(c,i/c.bins,i%c.bins);
             frame_grid.Store4(hy_bin(c,i/c.bins,i%c.bins),asuint(v));
-        } else if(frame_grid.Load(i*16u)!=0u) {
-            uint4 key=hy_cell(hy_coord(hy_owner(frame_grid.Load(i*16u))),c);
+        } else if(frame_grid.Load(i*4u)!=0u) {
+            uint4 key=hy_cell(hy_coord(hy_owner(frame_grid.Load(i*4u))),c);
             float4 v=hy_integrate(c,i);
-            frame_grid.Store4(i*16u,key);
+            // At level zero each invocation owns this whole bin. Pack the
+            // exact key beside the result, then replace its owner ticket.
+            // The directory has four words per slot, so the seven wrap
+            // entries fit without allocating another buffer.
+            frame_grid.Store4(hy_bin(c,i,0u)+16u,key);
+            uint tag=max(1u,hy_cell_hash(key));
+            frame_grid.Store(4u*i,tag);
+            if(i<7u)frame_grid.Store(4u*(c.slots+i),tag);
             frame_grid.Store4(hy_bin(c,i,0u),asuint(v));
         }
     }
@@ -289,15 +306,16 @@ float4 hy_gather(uint2 p, HySurface m) {
             support+=w;
         }
     }
-    float3 light;
-    if(total.w>0)light=total.xyz/total.w;
-    else {
-        uint2 anchor=hy_probe_anchor(p);
-        HyCascade c=hy_cascade(0);
-        bool share=any(anchor!=p)&&hy_share_probe(anchor,hy_cell(p,c),c);
-        light=any(hy_diffuse(m)>0)?TI_LOAD(bounce_ray,share?anchor:p).rgb:0;
-    }
     float confidence=saturate(total.w/max(support*float(HY_DIRS),1e-8f));
+    float3 light=total.w>0?total.xyz/total.w:0;
+    // With reconstruction, prefer the local ray over interpolation from
+    // poorly observed angular bins. Leave unfiltered transport unchanged.
+    bool filtered=TI_RAW(23u).w==2u && m.depth<HY_NRD_RANGE;
+    if(any(hy_diffuse(m)>0) && (total.w<=0 || (filtered && confidence<1))){
+        uint2 at=TI_LOAD(ambient,p).w>1.5f?hy_probe_anchor(p):p;
+        float3 local=TI_LOAD(bounce_ray,at).rgb;
+        light=lerp(local,light,confidence);
+    }
     float3 v=hy_unit(HY_CAMERA-pos,m.n);
     float3 weight=(1-m.back)*(1-hy_fresnel(m.f0,dot(m.n,v)));
     return float4(hy_clean(light*weight),confidence);

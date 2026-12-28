@@ -80,7 +80,7 @@ impl<'a> World<'a> {
             Self::Compute(v) => v.parent.as_ref(),
         }
     }
-    fn triangles(self) -> u64 {
+    pub(super) fn triangles(self) -> u64 {
         match self {
             Self::Device(v) => v.triangle_count(),
             Self::Compute(v) => v.triangles,
@@ -262,14 +262,15 @@ impl Renderer {
         let material = state.hits.hybrid_palette()?;
         // Slot and material numbers in compact G-buffers are always lossless.
         // An authored point program can change a lobe even with the same atlas.
-        let compact = material.standard
-            && material.point_dielectric
-            && material.program.is_none()
-            && frame::fits_compact(query.instances().len(), scene.materials.len());
+        let storage = program::SurfaceLayout::select(
+            query.instances().len(),
+            scene.materials.len(),
+            material.standard && material.point_dielectric && material.program.is_none(),
+        );
         let layout_changed =
             state
                 .render
-                .configure_surfaces(&self.device, shading_size, compact)?;
+                .configure_surfaces(&self.device, shading_size, storage)?;
         let changed = state.lights.update(&rest)?;
         state
             .lights
@@ -317,7 +318,8 @@ impl Renderer {
         });
         let input = frame::Input {
             scene: query,
-            properties: compact.then_some(scene.materials),
+            basic_vertices: matches!(world, World::Device(q) if q.stream_slots == 0 && q.vertex_fetch != super::VertexFetch::General),
+            properties: (storage == program::SurfaceLayout::Constant).then_some(scene.materials),
             view,
             projection,
             primary: camera,

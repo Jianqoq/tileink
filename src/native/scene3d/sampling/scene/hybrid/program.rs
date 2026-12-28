@@ -2,11 +2,22 @@
 use super::super::{Layout, QUERY, light_distribution, material};
 use super::{Result, invalid, pbr};
 use crate::ShaderPipeline;
+use crate::scene3d::sampling::program::Launch;
 use crate::scene3d::sampling::{program::lighting_kernel, resident};
 use std::collections::HashMap;
 
+pub(super) const POOL_SIDE: u32 = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum OpticalPass {
+    Unified,
+    Reflect,
+    Continue,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Pass {
+    Samples,
     GBuffer(bool),
     Direct(bool),
     Ambient(bool, bool),
@@ -14,7 +25,7 @@ pub(super) enum Pass {
     Merge,
     DiffuseSignal,
     Base { diffuse: bool, indirect: bool },
-    Optics(bool),
+    Optics(bool, OpticalPass),
     Resolve(bool),
     Compose(bool),
     Temporal,
@@ -28,6 +39,7 @@ pub(super) enum Surface {
     General,
     PointColor,
     PointDielectric,
+    CoreRepeat,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -36,25 +48,55 @@ pub(super) enum Cutouts {
     General,
     Point,
     IndexedPoint,
+    Block,
+    IndexedBlock,
+}
+
+/// Only the ID and interface fields are bit packed. The material channels
+/// in Tagged and Full have the same precision, including emissive radiance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SurfaceLayout {
+    #[default]
+    Full,
+    Tagged,
+    Constant,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Proposals {
+    #[default]
+    Direct,
+    ConstantSky,
+    Pool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct LightingTypes {
-    pub compact: bool,
+    pub proposals: Proposals,
+    pub storage: SurfaceLayout,
     pub surface: Surface,
     pub cutouts: Cutouts,
     pub directional: bool,
-    pub flat_sky: bool,
+    pub basic_vertices: bool,
+    pub ray_generation: bool,
 }
 impl LightingTypes {
-    fn for_pass(self, pass: Pass) -> Self {
+    pub(super) fn for_pass(self, pass: Pass) -> Self {
         let mut types = if pass.lighting() {
             self
         } else {
             Self::default()
         };
-        let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe | Pass::Optics(_));
-        types.compact = self.compact && pass != Pass::Reconstructed;
+        let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe | Pass::Optics(..));
+        // Direct replays the selected light. Only fresh draws need the pool.
+        if !surfaces && types.proposals == Proposals::Pool {
+            types.proposals = Proposals::Direct;
+        }
+        types.ray_generation =
+            self.ray_generation && matches!(pass, Pass::Probe | Pass::Optics(..));
+        if !matches!(pass, Pass::Samples | Pass::Reconstructed) {
+            types.storage = self.storage;
+        }
         types.surface = if surfaces {
             self.surface
         } else {
@@ -64,25 +106,43 @@ impl LightingTypes {
     }
 
     fn define(self, header: &mut String) {
-        if self.compact {
-            header.push_str("#define HY_COMPACT 1\n");
+        if self.proposals == Proposals::Pool {
+            // The proposal carries a resolved cell. All the consumers handle
+            // it before replaying a finite light, including history and tails.
+            header.push_str("#define HY_SAMPLES 1\n#define TI_SKY_SUFFIX 1\n");
         }
-        if self.surface != Surface::General {
+        match self.storage {
+            SurfaceLayout::Constant => header.push_str("#define HY_COMPACT 1\n"),
+            SurfaceLayout::Tagged => header.push_str("#define HY_TAGGED 1\n"),
+            SurfaceLayout::Full => {}
+        }
+        if self.basic_vertices {
+            header.push_str("#define TI_BASIC_VERTEX 1\n#define TI_UNIFORM_POSE_STRIDE 1\n");
+        }
+        if self.surface == Surface::CoreRepeat {
+            header.push_str(concat!(
+                "#define FIXED_MATERIAL 1\n#define TI_SIMPLE_LOBES 1\n",
+                "#define TI_CORE_MAPS 1\n#define TI_CORE_REPEAT 1\n#define TI_NO_SCATTERING 1\n",
+            ));
+        } else if self.surface != Surface::General {
             header.push_str("#define TI_POINT_COLOR 1\n");
             if self.surface == Surface::PointDielectric {
                 header.push_str("#define TI_ATLAS_DIELECTRIC 1\n");
             }
         }
-        if self.cutouts != Cutouts::General {
+        if matches!(self.cutouts, Cutouts::Point | Cutouts::IndexedPoint) {
             header.push_str("#define TI_POINT_CUTOUTS 1\n");
-            if self.cutouts == Cutouts::IndexedPoint {
-                header.push_str("#define TI_INDEXED_CUTOUTS 1\n");
-            }
+        }
+        if matches!(self.cutouts, Cutouts::Block | Cutouts::IndexedBlock) {
+            header.push_str("#define TI_BLOCK_CUTOUTS 1\n");
+        }
+        if matches!(self.cutouts, Cutouts::IndexedPoint | Cutouts::IndexedBlock) {
+            header.push_str("#define TI_INDEXED_CUTOUTS 1\n");
         }
         if self.directional {
             header.push_str("#define TI_DIRECTIONAL_ANALYTICS 1\n");
         }
-        if self.flat_sky {
+        if self.proposals == Proposals::ConstantSky {
             header.push_str("#define TI_FLAT_SKY 1\n");
         }
     }
@@ -153,6 +213,7 @@ impl Programs {
 impl Pass {
     pub const fn inputs(self) -> &'static [&'static str] {
         match self {
+            Self::Samples => &["emitters", "light_distribution", "sky"],
             Self::GBuffer(false) => &["receivers", "previous_g", "previous_di", "feedback_out"],
             Self::GBuffer(true) => &[
                 "receivers",
@@ -208,7 +269,7 @@ impl Pass {
             Self::Base {
                 indirect: false, ..
             } => &["gbuf", "sunlight", "ambient", "receivers"],
-            Self::Optics(_) => &[
+            Self::Optics(..) => &[
                 "receivers",
                 "gbuf",
                 "base_hdr",
@@ -247,13 +308,14 @@ impl Pass {
     pub const fn lighting(self) -> bool {
         matches!(
             self,
-            Self::GBuffer(_) | Self::Direct(_) | Self::Probe | Self::Optics(_)
+            Self::GBuffer(_) | Self::Direct(_) | Self::Probe | Self::Optics(..)
         )
     }
     pub const fn geometry(self) -> bool {
         !matches!(
             self,
-            Self::Temporal
+            Self::Samples
+                | Self::Temporal
                 | Self::Guides
                 | Self::Reconstructed
                 | Self::Ambient(_, _)
@@ -265,6 +327,7 @@ impl Pass {
     }
     const fn function(self) -> (&'static str, &'static str) {
         match self {
+            Self::Samples => ("HY_PREPARE", "hy_samples"),
             Self::GBuffer(_) => ("HY_GBUFFER", "hy_init"),
             Self::Direct(_) => ("HY_DIRECT", "hy_direct"),
             Self::Ambient(_, _) => ("HY_AMBIENT", "hy_ambient"),
@@ -272,7 +335,7 @@ impl Pass {
             Self::DiffuseSignal => ("HY_COMBINED", "hy_diffuse_signal"),
             Self::Merge => ("HY_MERGE", "hy_merge_intervals"),
             Self::Base { .. } => ("HY_BASE", "hy_base"),
-            Self::Optics(_) => ("HY_OPTICS", "hy_optics"),
+            Self::Optics(..) => ("HY_OPTICS", "hy_optics"),
             Self::Resolve(_) => ("HY_RESOLVE", "hy_resolve"),
             Self::Compose(_) => ("HY_COMPOSE", "hy_compose"),
             Self::Temporal => ("HY_TEMPORAL", "hy_temporal"),
@@ -302,7 +365,7 @@ fn build(
         Pass::Ambient(true, _)
             | Pass::Base { diffuse: true, .. }
             | Pass::Compose(true)
-            | Pass::Optics(true)
+            | Pass::Optics(true, _)
     );
     if filtered {
         inputs.push("hy_filtered");
@@ -310,17 +373,25 @@ fn build(
     if pass.lighting() {
         inputs.extend(["emitters", "light_distribution", "sky"]);
     }
+    if types.proposals == Proposals::Pool {
+        inputs.push("hy_proposals");
+    }
     if pass.geometry() {
         layout.append_inputs(&mut inputs, true);
     }
     let (selector, entry) = pass.function();
     let mut header = format!(
         "#define {selector} 1\n#define TI_INTEGRATE 1\n#define TI_PREFIX 4\n\
-         #define TI_NO_MAPS {}\n#define HY_TABLE_START {}u\n",
+         #define TI_NO_MAPS {}\n#define HY_TABLE_START {}u\n#define HY_POOL_SIDE {POOL_SIDE}u\n",
         u32::from(layout.pages == 0),
         super::filters::TABLE_START
     );
     types.define(&mut header);
+    match pass {
+        Pass::Optics(_, OpticalPass::Reflect) => header.push_str("#define HY_REFLECT_FIRST 1\n"),
+        Pass::Optics(_, OpticalPass::Continue) => header.push_str("#define HY_CONTINUE 1\n"),
+        _ => {}
+    }
     if matches!(pass, Pass::GBuffer(_)) {
         header.push_str("#define HY_INIT 1\n");
     }
@@ -354,6 +425,14 @@ fn build(
         header.push_str(material::PATH_SURFACE);
     }
     header.push_str(shader!("common"));
+    if pass == Pass::Samples {
+        header.push_str(light_distribution::ADDRESS);
+        header.push_str(concat!(
+            include_str!("../../../../../shaders/sampling/scene/env_draw.hlsli"),
+            include_str!("../../../../../shaders/sampling/scene/nee_global.hlsli"),
+        ));
+        header.push_str(shader!("samples"));
+    }
     if matches!(
         pass,
         Pass::Direct(true) | Pass::Ambient(_, true) | Pass::Resolve(true)
@@ -371,6 +450,7 @@ fn build(
     if pass.lighting() {
         header.push_str(light_distribution::ADDRESS);
         header.push_str(LIGHTS);
+        header.push_str(shader!("samples"));
         header.push_str(shader!("lighting"));
         header.push_str(shader!("reservoir"));
     }
@@ -387,7 +467,7 @@ fn build(
             | Pass::Merge
             | Pass::Base { indirect: true, .. }
             | Pass::DiffuseSignal
-            | Pass::Optics(_)
+            | Pass::Optics(..)
     ) {
         header.push_str(shader!("work"));
     }
@@ -403,7 +483,7 @@ fn build(
     ) {
         header.push_str(shader!("resolve"));
     }
-    if matches!(pass, Pass::Optics(_)) {
+    if matches!(pass, Pass::Optics(..)) {
         header.push_str(concat!(
             "\n#define TI_OPTICAL_INTERFACE_ONLY 1\n",
             include_str!("../../../../../shaders/sampling/scene/media.hlsli"),
@@ -424,30 +504,81 @@ fn build(
     if matches!(pass, Pass::Guides | Pass::Reconstructed) {
         header.push_str(shader!("guides"));
     }
-    let bounds = if matches!(pass, Pass::Temporal | Pass::Reconstructed) {
+    let bounds = if pass == Pass::Samples {
+        "HY_POOL_SIDE"
+    } else if matches!(pass, Pass::Temporal | Pass::Reconstructed) {
         "TI_RAW(24u).yz"
     } else {
         "settings.region.xy"
     };
-    let launch = if matches!(pass, Pass::Merge | Pass::DiffuseSignal | Pass::Guides) {
-        crate::scene3d::sampling::program::Launch::BufferUpdate
+    let launch = if types.ray_generation {
+        Launch::RayGeneration
+    } else if matches!(pass, Pass::Merge | Pass::DiffuseSignal | Pass::Guides) {
+        Launch::BufferUpdate
     } else {
         "".into()
     };
-    lighting_kernel(
+    let mut pipeline = lighting_kernel(
         size,
         &inputs,
         &resident::prelude(&header),
         launch,
         &format!("if(all(p<{bounds})){entry}(p);}}"),
         layout,
-    )
+    )?;
+    if types.ray_generation {
+        use crate::native::runtime::program_shader::KernelExecution;
+        for step in std::rc::Rc::make_mut(&mut pipeline.passes) {
+            if let crate::shared::shader::ShaderKernelCode::Source { execution, .. } =
+                &mut step.kernel.code
+            {
+                *execution = KernelExecution::RayGeneration;
+            }
+        }
+    }
+    Ok(pipeline)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::native::runtime::program_shader::{dxc, pipeline};
+    #[test]
+    fn hybrid_proposals_follow_the_pass_and_execution_mode() {
+        let pooled = LightingTypes {
+            proposals: Proposals::Pool,
+            ray_generation: true,
+            ..LightingTypes::default()
+        };
+        for pass in [
+            Pass::GBuffer(true),
+            Pass::Probe,
+            Pass::Optics(false, OpticalPass::Continue),
+        ] {
+            let types = pooled.for_pass(pass);
+            assert!(types.proposals == Proposals::Pool);
+            assert_eq!(types.ray_generation, !matches!(pass, Pass::GBuffer(_)));
+            let compute = LightingTypes {
+                ray_generation: false,
+                ..pooled
+            }
+            .for_pass(pass);
+            assert!(!compute.ray_generation);
+            assert!(compute.proposals == Proposals::Pool);
+        }
+        for pass in [Pass::Samples, Pass::Direct(true), Pass::Merge] {
+            let types = pooled.for_pass(pass);
+            assert!(types.proposals == Proposals::Direct);
+            assert!(!types.ray_generation);
+        }
+        let flat = LightingTypes {
+            proposals: Proposals::ConstantSky,
+            ..LightingTypes::default()
+        };
+        assert!(flat.for_pass(Pass::Direct(false)).proposals == Proposals::ConstantSky);
+        assert!(flat.for_pass(Pass::Merge).proposals == Proposals::Direct);
+    }
+
     #[test]
     fn hybrid_native_stages_compile_without_a_gpu() {
         for scene in [
@@ -485,6 +616,34 @@ mod tests {
                 let kernel = camera.with_layout(scene, [17, 13], raster).unwrap();
                 check(kernel, if raster { "raster" } else { "camera" });
             }
+            if !scene.software && scene.opacity {
+                let types = LightingTypes {
+                    proposals: Proposals::Pool,
+                    surface: Surface::CoreRepeat,
+                    cutouts: Cutouts::IndexedBlock,
+                    basic_vertices: true,
+                    ray_generation: true,
+                    ..Default::default()
+                };
+                // Only the independent queue consumers can run in RayGen.
+                assert!(!types.for_pass(Pass::GBuffer(true)).ray_generation);
+                for stage in [
+                    Pass::Probe,
+                    Pass::Optics(true, OpticalPass::Reflect),
+                    Pass::Optics(true, OpticalPass::Continue),
+                ] {
+                    let variant = types.for_pass(stage);
+                    assert!(variant.ray_generation);
+                    let kernel = build(stage, [24, 16], scene, None, variant).unwrap();
+                    check(&kernel, stage.function().1);
+                }
+                let stage = Pass::GBuffer(true);
+                let kernel = build(stage, [256, 256], scene, None, types.for_pass(stage)).unwrap();
+                check(&kernel, "initial samples");
+                let stage = Pass::Samples;
+                let kernel = build(stage, [256, 256], scene, None, types.for_pass(stage)).unwrap();
+                check(&kernel, "prepare samples");
+            }
             for stage in [
                 Pass::GBuffer(false),
                 Pass::GBuffer(true),
@@ -513,8 +672,8 @@ mod tests {
                     diffuse: false,
                     indirect: false,
                 },
-                Pass::Optics(false),
-                Pass::Optics(true),
+                Pass::Optics(false, OpticalPass::Unified),
+                Pass::Optics(true, OpticalPass::Unified),
                 Pass::Resolve(false),
                 Pass::Resolve(true),
                 Pass::Compose(false),

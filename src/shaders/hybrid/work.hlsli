@@ -77,6 +77,18 @@ void hy_enqueue_optics(uint task) {
 }
 #endif
 #if HY_PROBE || HY_OPTICS
+#if HY_REFLECT_FIRST
+// The probe dispatch has finished reading the first N words. The reflection
+// pass reads only the second half and pushes at most one item per pixel
+// into the now free first half. The fourth counter is reset with the others.
+void hy_defer(uint item) {
+    uint total=WaveActiveCountBits(true);
+    uint rank=WavePrefixCountBits(true);
+    uint first=0u;
+    if(WaveIsFirstLane())next_queue.InterlockedAdd(12u,total,first);
+    next_queue.Store(16u+4u*(WaveReadLaneFirst(first)+rank),item);
+}
+#endif
 float4 hy_reflected(float3 rgb,float distance,float source) {
     return float4(HY_DEBUG_SOURCE?float3(source==2,source==1,source==3):rgb,distance);
 }

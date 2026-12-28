@@ -19,7 +19,10 @@ float hy_gtao(uint2 p,float3 pos,HySurface m,float radius){
     // Oblique receivers compress the horizon across a pixel footprint.
     // Keep all three slices there and wherever the spatial filter is narrow.
     uint slices=HY_AO_HALF>=2 && a>=0.5f ? 1u : 3u;
-    const uint steps=8u;
+    // A wide spatial footprint and diffuse reconstruction jointly cover
+    // the intervening strata. Unfiltered and standalone AO retain all taps.
+    uint steps=HY_AO_HALF>=2 && TI_RAW(23u).w==2u && m.depth<HY_NRD_RANGE &&
+        TI_RAW(0u).z==0u ? 4u : 8u;
     float open=0,visible=0;
     float3 dx=float3(asfloat(TI_RAW(7u).x),asfloat(TI_RAW(8u).x),asfloat(TI_RAW(9u).x))/HY_SIZE.x;
     float3 dy=-float3(asfloat(TI_RAW(7u).y),asfloat(TI_RAW(8u).y),asfloat(TI_RAW(9u).y))/HY_SIZE.y;
@@ -35,7 +38,7 @@ float hy_gtao(uint2 p,float3 pos,HySurface m,float radius){
             float start=side*bound;
             float horizon=start;
             float offset=frac(phase.y+0.618033989f*i+(side>0?0.5f:0));
-            [unroll]for(uint j=0;j<steps;j++){
+            [loop]for(uint j=0;j<steps;j++){
                 float t=(j+offset)/steps;
                 // Blend linear and quadratic spacing. Pure quadratic
                 // leaves long gaps in the outer part of a grazing slice.
@@ -117,6 +120,14 @@ float hy_key_filter(uint2 p,HySurface m,float3 origin,float vis){
     return sum/weight;
 }
 #endif
+// Allow depth to vary along the same sloping surface, but reject parallel
+// sheets and large distances at grazing angles.
+bool hy_coplanar(uint2 p,HySurface m,uint2 q,HySurface other,float limit) {
+    float3 delta=TI_LOAD(receivers,hy_plane(p,3u)).xyz-TI_LOAD(receivers,hy_plane(q,3u)).xyz;
+    float width=hy_pixel_width(m.depth);
+    return dot(m.g,other.g)>=0.99f && abs(dot(m.g,delta))<0.15f*width &&
+        dot(delta,delta)<limit*limit*width*width;
+}
 bool hy_job(uint2 p,HySurface m,out bool spec,out bool glass,out bool present) {
     glass=m.live>0 && m.transmit>0 && TI_RAW(20u).w>0;
     present=hy_trace_specular(m);
@@ -124,7 +135,11 @@ bool hy_job(uint2 p,HySurface m,out bool spec,out bool glass,out bool present) {
     if(present){
         uint seed=hy_seed(p,0xa1c569afu);
         seed+=2u*0x9e3779b9u;
-        float rate=lerp(1,asfloat(TI_RAW(20u).z),smoothstep(0.08f,0.55f,m.rough));
+        // With a specular reconstruction kernel, enter the sparse regime
+        // once the GGX slope reaches the sharp-surface roughness cutoff.
+        bool filtered=TI_RAW(23u).y==2u && m.depth<HY_NRD_RANGE;
+        float end=filtered ? sqrt(0.08f) : 0.55f;
+        float rate=lerp(1,asfloat(TI_RAW(20u).z),smoothstep(0.08f,end,m.rough));
         // Keep a deterministic representative in every 2x2 group
         // even at minimum density. Never mark a skipped ray as black.
         uint2 representative=hy_probe_anchor(p);
@@ -133,21 +148,35 @@ bool hy_job(uint2 p,HySurface m,out bool spec,out bool glass,out bool present) {
         bool covered=neighbor.row==m.row && neighbor.slot==m.slot &&
             dot(neighbor.n,m.n)>kernel.y && abs(neighbor.metal-m.metal)<=kernel.w &&
             abs(neighbor.rough-m.rough)<=kernel.z && hy_trace_specular(neighbor) &&
-            abs(neighbor.depth-m.depth)<=4*m.depth/max(1.f,float(HY_SIZE.y)*asfloat(TI_RAW(22u).w));
+            (abs(neighbor.depth-m.depth)<=2*hy_pixel_width(m.depth) ||
+             (filtered && hy_coplanar(p,m,representative,neighbor,5)));
         spec=(!covered || glass || TI_RAW(23u).y==0u || all(p==representative) || hy_next(seed)<saturate((rate*4-1)/3));
     }
     return spec||glass;
 }
-void hy_prepare(uint2 p,HySurface m) {
+// For filtered diffuse transport the 2x2 representative may sit across a
+// lattice boundary on the same surface. Test in the world-space footprint
+// of this pixel, not by depth alone (especially on thin parallel sheets).
+bool hy_same_surface(uint2 p,HySurface m,uint2 anchor,HySurface neighbor) {
+    return m.row==neighbor.row && m.slot==neighbor.slot && dot(m.n,neighbor.n)>=0.95f &&
+        hy_coplanar(p,m,anchor,neighbor,5);
+}
+bool hy_prepare(uint2 p,HySurface m) {
     uint id=p.x+p.y*HY_SIZE.x;
     bool spec,glass,present;
     bool active=hy_job(p,m,spec,glass,present);
     bool joint=spec && hy_joint(m);
+    bool share=false;
     if(TI_RAW(0u).w!=0u){
         uint2 anchor=hy_probe_anchor(p);
         bool diffuse=any(hy_diffuse(m)>0);
         float pitch=asfloat(TI_RAW(21u).x);
-        bool share=any(anchor!=p) && all(hy_home(p,pitch)==hy_home(anchor,pitch)) && any(hy_diffuse(hy_load(gbuf,anchor))>0);
+        if(diffuse && any(anchor!=p)) {
+            HySurface neighbor=hy_load(gbuf,anchor);
+            bool filtered=TI_RAW(23u).w==2u && m.depth<HY_NRD_RANGE;
+            share=any(hy_diffuse(neighbor)>0) && (filtered ?
+                hy_same_surface(p,m,anchor,neighbor) : all(hy_home(p,pitch)==hy_home(anchor,pitch)));
+        }
         if(diffuse && (!share||joint))
             hy_enqueue_probe(joint?id|HY_JOINT:id,(hy_seed(p,0xb3294a4u)&7u)==0u);
     }
@@ -155,10 +184,11 @@ void hy_prepare(uint2 p,HySurface m) {
         if(active)hy_enqueue_optics(id|(glass?HY_GLASS:0u)|(spec?HY_SPEC:0u));
         else feedback_out[p]=float4(0,0,0,present?-1:0);
     }
+    return share;
 }
 void hy_ambient(uint2 p){
     HySurface m=hy_load(gbuf,p);
-    hy_prepare(p,m);
+    bool share=hy_prepare(p,m);
 #if HY_PACK_SIGNAL
     hy_diff_signal(p);
 #endif
@@ -178,5 +208,6 @@ void hy_ambient(uint2 p){
         vis=hy_key_filter(p,m,origin,vis);
 #endif
     }
-    TI_STORE(p,float4(ao,contact,min(vis,contact),any(hy_diffuse(m)>0)?1:0));
+    // Reuse this exact decision if the oriented cell is absent or full.
+    TI_STORE(p,float4(ao,contact,min(vis,contact),any(hy_diffuse(m)>0)?(share?2:1):0));
 }

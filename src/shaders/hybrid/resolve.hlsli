@@ -18,7 +18,7 @@ float hy_resolve_ao(uint2 p,HySurface m,float4 local) {
             if((x==0 && y==0) || any(at<0) || any(at>=int2(HY_SIZE)))continue;
             uint2 q=uint2(at);
             float4 tap=TI_LOAD(ambient,q);
-            float w=tap.w*hy_receiver_weight(m,origin,q,width,HY_AO_KERNEL)*exp2(-HY_AO_KERNEL.w*float(x*x+y*y));
+            float w=saturate(tap.w)*hy_receiver_weight(m,origin,q,width,HY_AO_KERNEL)*exp2(-HY_AO_KERNEL.w*float(x*x+y*y));
             sum+=tap.x*w;
             weight+=w;
         }
@@ -69,7 +69,7 @@ float4 hy_shared_filter(uint2 p,HySurface m,float4 local) {
             if((x==0&&y==0) || any(at<0)||any(at>=int2(HY_SIZE)))continue;
             uint2 q=uint2(at);
             float4 tap=TI_LOAD(ambient,q);
-            float w=tap.w*hy_receiver_weight(m,origin,q,width,kernel)*exp2(-kernel.w*float(x*x+y*y));
+            float w=saturate(tap.w)*hy_receiver_weight(m,origin,q,width,kernel)*exp2(-kernel.w*float(x*x+y*y));
             sum+=float4(TI_LOAD(sunlight,hy_plane(q,2u)).rgb,tap.x)*w;
             weight+=w;
         }
