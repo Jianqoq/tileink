@@ -208,7 +208,47 @@ float4 hy_spatial(uint2 p,HySurface m,out float3 stats) {
 }
 #endif
 #if HY_DIRECT
+#if HY_LOCAL_SAMPLES
+float4 hy_local_connections(uint2 p,HySurface m,float3 pos,float3 eye,uint2 id) {
+    // Permute columns within each of the eight equal-probability rows.
+    // Odd strides visit all columns. The spatial inverse is in hy_local_light.
+    uint phase=(p.x+3u*p.y+5u*TI_RAW(hy_local_table()).y)&7u;
+    float3 sum=0;
+    float active=0;
+    uint count=hy_local_count();
+    [loop]for(uint j=0u;j<count;++j) {
+        float w=hy_local_weight(pos,j);
+        if(w<=0)continue;
+        active=1;
+        uint4 group=hy_local_key(j);
+        [loop]for(uint i=0u;i<HY_LOCAL_SAMPLES;++i) {
+            uint2 at=uint2((phase+3u*i)&7u,j*8u+i);
+            float4 draw=TI_LOAD(hy_strata,at+uint2(16,0));
+            if(!(draw.w>0) || !any(draw.xyz>0))continue;
+            float4 spot=TI_LOAD(hy_strata,at);
+            float3 normal=TI_LOAD(hy_strata,at+uint2(8,0)).xyz;
+            float3 d=spot.xyz-pos;
+            float d2=dot(d,d);
+            if(!(d2>0))continue;
+            TiEmitterRay r=(TiEmitterRay)0;
+            r.distance_to_light=sqrt(d2);
+            r.direction=d/r.distance_to_light;
+            r.endpoint=uint2(group.x,uint(spot.w));
+            float projection=dot(normal,-r.direction);
+            if(group.w==5u)projection=abs(projection);
+            if(projection<=0)continue;
+            float3 flux=hy_response(m,eye,r.direction)*draw.xyz;
+            if(any(flux>0))sum+=flux*(w*draw.w/HY_LOCAL_SAMPLES*projection/d2)*hy_visible(pos,m.g,id,r);
+        }
+    }
+    // Zero radiance with valid support is an actual shadow.
+    return float4(hy_clean(sum/hy_local_scale(m)),active);
+}
+#endif
 void hy_direct(uint2 p) {
+#if HY_LOCAL_SAMPLES
+    float4 extra=0;
+#endif
     HySurface m=hy_load(gbuf,p);
     float3 rgb=0;
     float3 diffuse=0;
@@ -227,14 +267,21 @@ void hy_direct(uint2 p) {
             key=hy_response(m,eye,d)*HY_RADIANCE;
             if(any(key>0))shadow=hy_shadow(pos,d,id,m.g);
         }
+#if HY_LOCAL_SAMPLES
+        bool separate=hy_local_receiver(m);
+
+#endif
         float4 sample_data=hy_spatial(p,m,stats);
         if(sample_data.w>0 && hy_valid_draw(sample_data.x)) {
             TiEmitterRay r=hy_replay(sample_data.xyz,pos,false);
+#if HY_LOCAL_SAMPLES
+            if(separate && r.endpoint.x!=~0u)r.emission*=hy_residual(r.endpoint.x,pos);
+#endif
             float3 light;
             float3 glossy=hy_emitter_lobes(m,eye,r,false,light);
             float3 albedo=hy_diffuse(m);
             float3 c=glossy+albedo*light;
-            // Only the final, re-evaluated connection queries visibility.
+            // Only the final reservoir connection queries visibility.
             if(any(c>0)) {
                 float weight=sample_data.w*hy_visible(pos,m.g,id,r);
                 // Evaluate at unit diffuse reflectance. Even a zero channel in
@@ -247,6 +294,9 @@ void hy_direct(uint2 p) {
                 rgb=c*weight;
             }
         }
+#if HY_LOCAL_SAMPLES
+        if(separate)extra=hy_local_connections(p,m,pos,eye,id);
+#endif
     } else if(m.depth<=0) {
         float2 xy=(float2(p)+0.5f)/float2(HY_SIZE)*float2(2,-2)+float2(-1,1);
         float4 z=ti_unproject(float4(xy,1,0));
@@ -255,6 +305,10 @@ void hy_direct(uint2 p) {
     if(TI_RAW(0u).z==10u) rgb=float3(stats.y/max(1,settings.features.x*settings.features.y),stats.z/max(1,settings.features.z),stats.x>0?0.25f:0);
 #if HY_PACK_SIGNAL
     hy_penumbra(p,shadow.distance,shadow.visible);
+#endif
+#if HY_LOCAL_SAMPLES
+    if(any(HY_RADIANCE>0))TI_STORE(hy_plane(p,3u),extra);
+    else {key=extra.xyz;shadow.distance=extra.w;}
 #endif
     TI_STORE(p,float4(hy_clean(rgb),shadow.visible));
     TI_STORE(hy_plane(p,1),float4(hy_clean(key),shadow.distance));

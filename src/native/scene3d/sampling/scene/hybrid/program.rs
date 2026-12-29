@@ -5,6 +5,7 @@ use crate::ShaderPipeline;
 use crate::scene3d::sampling::program::Launch;
 use crate::scene3d::sampling::{program::lighting_kernel, resident};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 pub(super) const POOL_SIDE: u32 = 256;
 
@@ -18,6 +19,7 @@ pub(super) enum OpticalPass {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Pass {
     Samples,
+    LocalSamples,
     GBuffer(bool),
     Direct(bool),
     Ambient(bool, bool),
@@ -71,6 +73,13 @@ pub(super) enum Proposals {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum LocalLighting {
+    #[default]
+    Off,
+    CompactEmitters,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct LightingTypes {
     pub proposals: Proposals,
     pub storage: SurfaceLayout,
@@ -79,6 +88,7 @@ pub(super) struct LightingTypes {
     pub directional: bool,
     pub basic_vertices: bool,
     pub ray_generation: bool,
+    pub local_lighting: LocalLighting,
 }
 impl LightingTypes {
     pub(super) fn for_pass(self, pass: Pass) -> Self {
@@ -92,9 +102,28 @@ impl LightingTypes {
         if !surfaces && types.proposals == Proposals::Pool {
             types.proposals = Proposals::Direct;
         }
+        types.local_lighting = if pass == Pass::LocalSamples
+            || self.local_lighting == LocalLighting::CompactEmitters
+                && matches!(
+                    pass,
+                    Pass::Direct(_)
+                        | Pass::Base {
+                            indirect: true,
+                            diffuse: true
+                        }
+                        | Pass::Probe(_)
+                        | Pass::Optics(..)
+                ) {
+            LocalLighting::CompactEmitters
+        } else {
+            LocalLighting::Off
+        };
         types.ray_generation =
             self.ray_generation && matches!(pass, Pass::Probe(_) | Pass::Optics(..));
-        if !matches!(pass, Pass::Samples | Pass::Reconstructed) {
+        if !matches!(
+            pass,
+            Pass::Samples | Pass::LocalSamples | Pass::Reconstructed
+        ) {
             types.storage = self.storage;
         }
         types.surface = if surfaces {
@@ -106,6 +135,13 @@ impl LightingTypes {
     }
 
     fn define(self, header: &mut String) {
+        if self.local_lighting == LocalLighting::CompactEmitters {
+            let _ = writeln!(
+                header,
+                "#define HY_LOCAL_SAMPLES {}u",
+                super::emitters::SAMPLES
+            );
+        }
         if self.proposals == Proposals::Pool {
             // The proposal carries a resolved cell. All the consumers handle
             // it before replaying a finite light, including history and tails.
@@ -214,6 +250,7 @@ impl Pass {
     pub const fn inputs(self) -> &'static [&'static str] {
         match self {
             Self::Samples => &["emitters", "light_distribution", "sky"],
+            Self::LocalSamples => &[],
             Self::GBuffer(false) => &["receivers", "previous_g", "previous_di", "feedback_out"],
             Self::GBuffer(true) => &[
                 "receivers",
@@ -337,7 +374,11 @@ impl Pass {
     pub const fn lighting(self) -> bool {
         matches!(
             self,
-            Self::GBuffer(_) | Self::Direct(_) | Self::Probe(_) | Self::Optics(..)
+            Self::LocalSamples
+                | Self::GBuffer(_)
+                | Self::Direct(_)
+                | Self::Probe(_)
+                | Self::Optics(..)
         )
     }
     pub const fn geometry(self) -> bool {
@@ -357,6 +398,7 @@ impl Pass {
     const fn function(self) -> (&'static str, &'static str) {
         match self {
             Self::Samples => ("HY_PREPARE", "hy_samples"),
+            Self::LocalSamples => ("HY_LOCAL_PREPARE", "hy_local_samples"),
             Self::GBuffer(_) => ("HY_GBUFFER", "hy_init"),
             Self::Direct(_) => ("HY_DIRECT", "hy_direct"),
             Self::Ambient(_, _) => ("HY_AMBIENT", "hy_ambient"),
@@ -389,6 +431,9 @@ fn build(
     };
     let point = point.filter(|_| pass.geometry());
     inputs.extend_from_slice(pass.inputs());
+    if types.local_lighting == LocalLighting::CompactEmitters && matches!(pass, Pass::Direct(_)) {
+        inputs.push("hy_strata");
+    }
     let filtered = matches!(
         pass,
         Pass::Ambient(true, _)
@@ -465,6 +510,9 @@ fn build(
         include_str!("../../../../../shaders/sampling/scene/bsdf.hlsli"),
     ));
     header.push_str(shader!("common"));
+    if types.local_lighting == LocalLighting::CompactEmitters {
+        header.push_str(shader!("emitters"));
+    }
     if matches!(
         pass,
         Pass::Base {
@@ -508,6 +556,9 @@ fn build(
         header.push_str(shader!("samples"));
         header.push_str(shader!("lighting"));
         header.push_str(shader!("reservoir"));
+    }
+    if pass == Pass::LocalSamples {
+        header.push_str(shader!("strata"));
     }
     if matches!(
         pass,
@@ -566,7 +617,10 @@ fn build(
     if matches!(pass, Pass::Guides | Pass::Reconstructed) {
         header.push_str(shader!("guides"));
     }
-    let bounds = if pass == Pass::Samples {
+    let bounds = if pass == Pass::LocalSamples {
+        // All lanes of the last group participate in the area reduction.
+        "uint2(8u,8u*hy_local_count())"
+    } else if pass == Pass::Samples {
         "HY_POOL_SIDE"
     } else if matches!(pass, Pass::Temporal | Pass::Reconstructed) {
         "TI_RAW(24u).yz"

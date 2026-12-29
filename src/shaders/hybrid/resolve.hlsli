@@ -148,7 +148,19 @@ void hy_diffuse_signal(uint2 p) {
                 else ao=hy_resolve_ao(p,m,local);
             }
         }
-        float4 gi=hy_gather(p,m);
+        float firstHit;
+        float4 gi=hy_gather(p,m,firstHit);
+        // RELAX scales its prepass with the distance in the diffuse signal.
+        // Mix the two distances by energy (NRD integration guide, D1/D35).
+        // Interpolate inverse distance so a sky sample cannot force a full
+        // blur radius over a nearby blocker. Zero and sheet tags are not hits.
+        if(firstHit>0 && light.w>0) {
+            float directY=ti_luma(light.xyz);
+            float w=min(0.5f,directY/(directY+ti_luma(gi.xyz)+1e-10f));
+            float a=clamp(firstHit,1e-5f,65504.f);
+            float b=clamp(light.w,1e-5f,65504.f);
+            light.w=a*b/(b*(1-w)+a*w);
+        }
         light.xyz+=gi.rgb*lerp(1,saturate(ao),gi.w);
     }
     hy_signal_out[p]=float4(min(light.xyz,65504),clamp(light.w,1.e-5f,65504));
@@ -178,6 +190,29 @@ float3 hy_diffuse_support(uint2 p,float3 lit) {
     return lit;
 }
 #endif
+#if HY_LOCAL_SAMPLES
+// (x+3*y) mod 8 covers all eight groups in a 3x3 footprint. Only the
+// two opposite corners repeat, so each of those receives half weight.
+float3 hy_local_light(uint2 p,HySurface m) {
+    float4 center=TI_LOAD(sunlight,hy_plane(p,any(HY_RADIANCE>0)?3u:1u));
+    if(center.w==0)return 0;
+    float4 sum=0;
+    float4 kernel=HY_DIRECT_KERNEL;
+    [loop]for(int y=-1;y<=1;++y) {
+        [loop]for(int x=-1;x<=1;++x) {
+            uint2 q=uint2(int2(p)+int2(x,y));
+            if(any(q>=HY_SIZE))continue;
+            float4 c=TI_LOAD(sunlight,hy_plane(q,any(HY_RADIANCE>0)?3u:1u));
+            if(c.w==0)continue;
+            HySurface n=hy_load(gbuf,q);
+            if(n.slot!=m.slot || abs(n.depth-m.depth)>0.02f*m.depth ||
+               dot(m.n,n.n)<kernel.y)continue;
+            sum+=c*(x==y&&x!=0?1:2);
+        }
+    }
+    return hy_local_scale(m)*sum.rgb/max(1,sum.w);
+}
+#endif
 void hy_base(uint2 p) {
     bool tiled=all((p&~7u)+7u<HY_SIZE)&& HY_AO_HALF<=2 && (TI_RAW(0u).w!=0u||TI_RAW(0u).z==12u);
 #if !HY_FILTERED
@@ -193,7 +228,10 @@ void hy_base(uint2 p) {
     float ao=1;
 
     float3 direct=TI_LOAD(sunlight,p).rgb;
-    float3 key=TI_LOAD(sunlight,hy_plane(p,1u)).rgb*local.z;
+#if HY_LOCAL_SAMPLES
+    direct+=hy_local_light(p,m);
+#endif
+    float3 key=any(HY_RADIANCE>0)?TI_LOAD(sunlight,hy_plane(p,1u)).rgb*local.z:0;
 #if HY_GATHER && HY_FILTERED
     if(combined && m.depth<HY_NRD_RANGE){
         float3 lit=TI_LOAD(hy_filtered,p).xyz;
@@ -237,7 +275,8 @@ void hy_base(uint2 p) {
     float3 color=m.emission+direct+key;
     float3 indirect=0;
 #if HY_GATHER
-    float4 gi=hy_gather(p,m);
+    float firstHit;
+    float4 gi=hy_gather(p,m,firstHit);
     indirect=hy_diffuse(m)*gi.rgb*lerp(1,saturate(ao),gi.w);
 #endif
     color=TI_RAW(0u).z==11u?indirect:color+indirect;

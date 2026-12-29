@@ -19,6 +19,7 @@ use crate::scene3d::{Mat4, SceneFrame, SceneStats, View, aa, pbr::rays::output, 
 use crate::{NativeContext, NativeTexture, ShaderTextureFormat};
 use std::rc::{Rc, Weak};
 mod denoise;
+mod emitters;
 mod frame;
 mod probes;
 mod reconstruction;

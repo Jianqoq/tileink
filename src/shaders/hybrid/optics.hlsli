@@ -136,6 +136,10 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 #endif
     float2 cone=ti_camera_cone(h.position);
     float sourceRoughness=m.rough;
+#if HY_LOCAL_SAMPLES
+    float3 firstPos=h.position;
+    bool separate=joint && hy_local_receiver(m);
+#endif
     bool stochastic=!transmit && TI_RAW(23u).y==2u && TI_RAW(23u).z!=0u &&
         m.depth<HY_NRD_RANGE && asfloat(TI_RAW(20u).z)<1;
 #if HY_CONTINUE
@@ -258,6 +262,9 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 #endif
         bool local=straight && step==0u && m.transmit==0;
         float3 emission=beta*m.emission;
+#if HY_LOCAL_SAMPLES
+        if(separate && step==0u && any(emission>0))emission*=hy_residual(h.obj,firstPos);
+#endif
         if(local && any(emission>0)) {
             float2 packed=hy_link(HY_IR_BASE,emission);
             if(packed.x>0) {

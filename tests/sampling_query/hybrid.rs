@@ -1014,6 +1014,125 @@ fn colored(rgb: [f32; 3]) -> pbr::Material {
 /// Reusing a diffuse ray for reflection must keep these samples in the
 /// filtered reflection layer, including when only a quarter are traced.
 #[test]
+fn hybrid_compact_emitter_keeps_thin_cast_shadow_on_plain_receiver() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            specular: 0.5,
+            roughness: 0.6,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [1.; 3],
+            emissive_strength: 120.,
+            exclude_from_nee: false,
+            ..matte()
+        },
+    ];
+    let placed = |material, x, z, width, height| pbr::Instance {
+        geometry: &chain,
+        motion_id: material as u64 + 1,
+        material,
+        model: Mat4::from_translation(Vec3::new(x, 0., z))
+            * Mat4::from_scale(Vec3::new(width, height, 1.) / 8.),
+    };
+    // A narrow card halfway from the area source to the receiver.
+    // Its projection on the receiver is centered at x=0, well away
+    // from the card itself. There is no G-buffer edge at the umbra.
+    let instances = [
+        placed(0, 0., 0., 8., 8.),
+        placed(1, 0.5, 0.5, 0.14, 1.),
+        placed(2, 1., 1., 0.12, 0.12),
+    ];
+    let target = ctx.create_texture(144, 96)?;
+    for intersection in modes(&device) {
+        let options = Settings {
+            intersection,
+            environment: [0.001; 3],
+            specular: Denoiser::Nrd,
+            diffuse: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            indirect: Cascades {
+                levels: 2,
+                capacity: 128,
+                ..Default::default()
+            },
+            ..direct_only()
+        };
+        let mut renderer = Renderer::new(&ctx);
+        let mut sample =
+            |items: &[pbr::Instance<'_>], lights: &[Light]| -> Result<(f32, f32, bool)> {
+                // Reset history without destroying the NRD sessions. Their frame
+                // counters must keep advancing when the light set changes.
+                renderer.reset();
+                let scene = pbr::Scene {
+                    atlas: &atlas,
+                    materials: &materials,
+                    instances: items,
+                    msaa: Msaa::Off,
+                    max_error_pixels: 0.,
+                    max_transparent_layers: 1,
+                };
+                for _ in 0..12 {
+                    renderer
+                        .render(&scene, &target, View::default(), options, lights)?
+                        .wait()?;
+                }
+                let pixels = device.read_f32(renderer.linear().unwrap())?;
+                let band = |x: usize| -> f32 {
+                    pixels.as_chunks::<144>().0[36..60]
+                        .iter()
+                        .flat_map(|r| &r[x..x + 4])
+                        .map(|p| p[1])
+                        .sum::<f32>()
+                        / 96.
+                };
+                let result = renderer.report().unwrap();
+                Ok((
+                    band(70),
+                    band(62),
+                    result.specular == Denoiser::Nrd && result.diffuse == Denoiser::Nrd,
+                ))
+            };
+        let (dark, lit, filtered) = sample(&instances, &[])?;
+        let (open, _, clear) = sample(
+            &[placed(0, 0., 0., 8., 8.), placed(2, 1., 1., 0.12, 0.12)],
+            &[],
+        )?;
+        if !(filtered && clear) {
+            assert_ne!(std::env::var("TILEINK_REQUIRE_NRD").as_deref(), Ok("1"));
+            continue;
+        }
+        assert!(
+            lit > 0.01 && open > 0.025 && dark < 0.25 * open && dark < lit * 0.4,
+            "{intersection:?} blocked {dark}, adjacent {lit}, unobstructed {open}"
+        );
+        // A separate directional key illuminates both bands uniformly. It
+        // must not overwrite the area light or project its shadow twice.
+        let (fill, bright, both) = sample(&instances, &[sun()])?;
+        assert!(
+            both && fill > dark + 0.5 && bright - fill > 0.5 * (lit - dark),
+            "{intersection:?} with key {fill}, adjacent {bright}, without key {dark}, {lit}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn hybrid_shared_ray_keeps_visible_lights_out_of_unfiltered_direct() -> Result<()> {
     let ctx = graphics::context()?;
     let dev = SamplingDevice::new(&ctx);

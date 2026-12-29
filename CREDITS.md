@@ -68,7 +68,7 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Subject | Source pointers in the 3D bibliography |
 | --- | --- |
 | Mirrors, glass and motion decomposition | M1–M5 |
-| Denoising and reconstruction | D1–D22 |
+| Denoising and reconstruction | D1–D44 |
 | BRDFs, sampling and path weights | S1–S5 |
 | Direct lighting and resampling | L1–L4 |
 | Indirect illumination, screen tracing, occlusion and backend selection | H1–H5 |

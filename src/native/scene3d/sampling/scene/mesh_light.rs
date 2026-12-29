@@ -73,7 +73,7 @@ fn reclaim((_, set): (Weak<()>, Rc<LightSet>)) -> Option<Storage> {
 
 #[derive(Default)]
 pub(super) struct Sources {
-    meshes: Vec<MeshLight>,
+    pub(super) meshes: Vec<MeshLight>,
     mapped: bool,
     map_revision: RefCell<Weak<()>>,
     spare: RefCell<Option<Storage>>,

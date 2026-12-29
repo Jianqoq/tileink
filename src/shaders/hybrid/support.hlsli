@@ -81,8 +81,12 @@ float3 hy_joint_support(uint2 p,HySurface m,float3 center,float radius) {
 #if HY_BASE
         // Preserve illumination discontinuities on otherwise flat receivers.
         float y=ti_luma(c);
-        w*=min(centerY,y)/max(1e-10f,max(centerY,y));
-        if(same)surfaceY+=w*float2(y,1);
+        float similarity=min(centerY,y)/max(1e-10f,max(centerY,y));
+        w*=similarity;
+        // Unlike chroma, luminance can change abruptly within a single
+        // receiver. Reject inconsistent brightness across a shadow edge.
+        float s2=similarity*similarity;
+        if(same)surfaceY+=w*s2*s2*float2(y,1);
 #endif
         chroma+=w*c;
     }

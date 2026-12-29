@@ -125,7 +125,7 @@ HySurface hy_load(TI_IMAGE image, uint2 p) {
     m.boundary=(tag>>1u)&7u;
     m.slot=float((tag>>14u)&0x3fffu);
     m.row=float(row);
-#if HY_RESOLVE || HY_RECONSTRUCTED || HY_PREPARE
+#if HY_RESOLVE || HY_RECONSTRUCTED || HY_PREPARE || HY_LOCAL_PREPARE
     m.g=m.n;
 #else
     // The primary visibility buffer already holds the geometric normal.

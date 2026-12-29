@@ -66,6 +66,19 @@ Hold the right mouse button to look around. Use WASD to move, Q/E to descend or 
 - **Sample interval** controls how often to measure scene GPU time (500 ms initially). Pin **3D GPU** and **Presented** independently. With the panel hidden and both counters unpinned, interactive timing is off.
 - **Run benchmark** warms up for 30 frames, then times 30 consecutive scene frames and saves a report in `benchmarks/`. For a repeatable headless run, use `cargo run --release --manifest-path ../tileink_demo/Cargo.toml -- target/scene-player/Demo --size 1920x1080 --benchmark --warmup 30 --frames 30 --output report.json --snapshot image.png`. Choose new output names per run. Use `--rr` for RR F with a local bridge.
 
+### Cycles references for RTXPT assets
+
+For a local RTXPT scene imported with `RTXPTModel` material tags, call
+`rtxpt_cycles.apply_reference_materials(bpy.data.materials, scene_json_path)`
+from the Blender reference-capture script before rendering. The helper reads
+the local asset's material library with the same scene override precedence
+as the native export. It restores the tagged opaque specular/glossiness
+workflow using Blender nodes and restores constant metallic/roughness
+properties on matching tagged materials. The original `.blend` and existing
+reference renders are preserved. See the [Bistro material and lighting
+validation](../../docs/native/experiments/bistro-hybrid-shadows.md) and
+[Khronos and renderer credits D28 and D42](../../docs/native/research-credits.md).
+
 ### DLSS Ray Reconstruction
 
 Under **Render Properties → Tileink → Ray filter**, choose **RR · RTXPT** (`RR_RTXPT`) for the runtime preset or **RR · RTXPT (F)** (`RR_RTXPT_F`) for preset F. Re-select the filter in projects that used a removed preset. Rebuild both workers and the ABI 5 bridge together. Older DLLs cannot be loaded.

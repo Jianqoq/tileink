@@ -5,7 +5,8 @@ use super::super::{
 };
 use super::Denoiser;
 use super::program::{
-    Cutouts, LightingTypes, OpticalPass, POOL_SIDE, Proposals, Surface, SurfaceLayout,
+    Cutouts, LightingTypes, LocalLighting, OpticalPass, POOL_SIDE, Proposals, Surface,
+    SurfaceLayout,
 };
 use super::{
     Mat4, Previous, PrimaryCamera, Settings, View,
@@ -75,6 +76,8 @@ impl Images {
 
 pub(super) struct Lighting {
     programs: Programs,
+    local_emitters: super::emitters::LocalEmitters,
+    strata: Option<NativeTexture>,
     storage: SurfaceLayout,
     samples: Option<NativeTexture>,
     current: Images,
@@ -102,6 +105,7 @@ pub(super) struct Frame<'a> {
     geometry: Vec<Res>,
     lighting: [Res; 3],
     samples: Option<Res>,
+    strata: Option<Res>,
 }
 
 impl Frame<'_> {
@@ -141,6 +145,9 @@ impl Frame<'_> {
         }
         let mut args = vec![self.config, self.raw];
         args.extend_from_slice(inputs);
+        if matches!(pass, Pass::Direct(_)) {
+            args.extend(self.strata);
+        }
         args.extend(filtered);
         if pass.lighting() {
             args.extend(self.lighting);
@@ -156,7 +163,9 @@ impl Frame<'_> {
         }
         let out = b.overwrite_texture(output)?;
         args.push(out);
-        let extent = if matches!(pass, Pass::Temporal | Pass::Reconstructed) {
+        let extent = if pass == Pass::LocalSamples {
+            super::emitters::STRATA_SIZE
+        } else if matches!(pass, Pass::Temporal | Pass::Reconstructed) {
             output.size
         } else {
             self.size
@@ -190,6 +199,7 @@ impl Input<'_> {
         reuse_slots: u32,
         split_optics: bool,
         sheet_guides: bool,
+        local_emitters: &[[u32; 4]],
     ) -> Result<Vec<u8>> {
         let mut raw = vec![[0u32; 4]; super::filters::TABLE_START];
         raw[super::filters::FILTER_START..].copy_from_slice(&self.settings.filters.rows());
@@ -306,6 +316,16 @@ impl Input<'_> {
                     .map(|m| [m.roughness, m.ior, m.specular, m.transmission].map(f32::to_bits)),
             );
         }
+        if !local_emitters.is_empty() {
+            // Append after the variable length material table. The camera
+            // uses xyz only. Keep this offset out of the material address space.
+            raw[2][3] = raw.len() as u32;
+            // A reconstruction can combine complementary subpixel phases.
+            // Keep raw, unaccumulated output free of intentional flicker.
+            let rotation = if s.temporal() { self.index & 7 } else { 0 };
+            raw.push([(local_emitters.len() / 2) as u32, rotation, 0, 0]);
+            raw.extend_from_slice(local_emitters);
+        }
         Ok(bytemuck::cast_slice(&raw).to_vec())
     }
 }
@@ -318,6 +338,8 @@ impl Lighting {
         }
         Ok(Self {
             programs: Programs::default(),
+            local_emitters: super::emitters::LocalEmitters::default(),
+            strata: None,
             storage: SurfaceLayout::Constant,
             samples: None,
             current: Images::new(device, size)?,
@@ -360,6 +382,7 @@ impl Lighting {
             + bytes(&self.direct)
             + bytes(&self.ambient)
             + self.samples.as_ref().map_or(0, bytes)
+            + self.strata.as_ref().map_or(0, bytes)
             + self.queue.as_ref().map_or(0, super::probes::Work::bytes)
             + self.probes.as_ref().map_or(0, super::probes::Probes::bytes)
             + bytes(&self.base)
@@ -407,6 +430,7 @@ impl Lighting {
                 (w > 1 || h > 1) && w <= 16384 && h <= 16384
             });
         self.programs.types = LightingTypes {
+            local_lighting: LocalLighting::Off,
             proposals: if samples {
                 Proposals::Pool
             } else if lights
@@ -486,8 +510,28 @@ impl Lighting {
         self.active =
             self.filters
                 .configure(device, size, input, set.active != 0 && !single_delta)?;
-        // The third plane holds demodulated reservoir irradiance only when filtered.
-        let planes = if self.active[2] == Denoiser::Off {
+        let local_emitters = if self.active[1] == Denoiser::Nrd
+            && self.active[2] == Denoiser::Nrd
+            && settings.view == super::ViewMode::Beauty
+            && settings.indirect.levels > 0
+            && settings.reflections.is_some()
+            && palette.program.is_none()
+            && (input.key.is_none()
+                || size[1] <= device.context.capabilities().max_texture_dimension / 4)
+        {
+            self.local_emitters.prepare(input.scene, lights, &set)
+        } else {
+            &[]
+        };
+        self.programs.types.local_lighting = if local_emitters.is_empty() {
+            LocalLighting::Off
+        } else {
+            LocalLighting::CompactEmitters
+        };
+        // Without a directional source its plane is free for local lighting.
+        let planes = if !local_emitters.is_empty() && input.key.is_some() {
+            4
+        } else if self.active[2] == Denoiser::Off {
             2
         } else {
             3
@@ -526,8 +570,14 @@ impl Lighting {
             && settings
                 .reflections
                 .is_some_and(|r| r.transmission_layers > 0);
-        let raw =
-            b.buffer(input.uniforms(hits, self.active, work.slots, split_optics, sheet_guides)?)?;
+        let raw = b.buffer(input.uniforms(
+            hits,
+            self.active,
+            work.slots,
+            split_optics,
+            sheet_guides,
+            local_emitters,
+        )?)?;
         let mut geometry = input.scene.bind(&mut b)?;
         palette.append(&mut b, &mut geometry)?;
         let emitters = b.import_texture(&set.data)?;
@@ -550,7 +600,21 @@ impl Lighting {
             geometry,
             lighting: [emitters, distribution, sky],
             samples: None,
+            strata: None,
         };
+        if local_emitters.is_empty() {
+            self.strata = None;
+        } else {
+            let [width, height] = super::emitters::STRATA_SIZE;
+            if self.strata.is_none() {
+                self.strata = Some(texture(device, [width * 3, height])?);
+            }
+            let table = self
+                .strata
+                .as_ref()
+                .ok_or_else(|| invalid("missing local light samples"))?;
+            frame.strata = Some(frame.run(&mut b, Pass::LocalSamples, &[], table)?);
+        }
         if samples {
             if self.samples.is_none() {
                 // Canonical samples, two sky planes and a resolved

@@ -25,6 +25,9 @@ void NRI_CALL noBreak(void*) {}
 using Type = nrd::ResourceType;
 struct Context {
     nrd::Integration integration;
+    // NRD counts submitted frames per integration. A camera cut, a new
+    // light set or a visibility change restarts accumulation, not this clock.
+    uint32_t sequence = 0;
     bool vulkan;
     SignalType signal;
     static constexpr nrd::Identifier id = 1;
@@ -95,7 +98,7 @@ struct Context {
         config.strandMaterialID = material(frame.filters.common.strand_class);
         config.cameraAttachedReflectionMaterialID = material(frame.filters.common.attached_class);
         config.historyFixAlternatePixelStrideMaterialID = material(frame.filters.common.alternate_class);
-        config.frameIndex = frame.index;
+        config.frameIndex = sequence++;
         config.accumulationMode = frame.index ? nrd::AccumulationMode::CONTINUE : nrd::AccumulationMode::CLEAR_AND_RESTART;
         if (integration.SetCommonSettings(config) != nrd::Result::SUCCESS)
             throw std::runtime_error("NRD rejected the camera or frame settings");

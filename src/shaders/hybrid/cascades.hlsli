@@ -176,6 +176,9 @@ void hy_probe(uint2 launch) {
             // The diffuse estimate gets direct emitters from NEE. Keep them
             // separate so only the reflection signal sees the ray's emission.
             if(joint)emitted=bounce.emission;
+#if HY_LOCAL_SAMPLES
+            if(joint && any(emitted>0) && hy_local_receiver(m))emitted*=hy_residual(hit.obj,pos);
+#endif
             resume=bounce.live>0 && bounce.transmit>0 && bounce.metal<1;
             // The current emission and direct lighting survive even if we
             // skip tracing through a secondary sheet. Draw the transmission
@@ -374,7 +377,8 @@ void hy_merge_intervals(uint2 p) {
 }
 #endif
 #if HY_GATHER
-float4 hy_gather(uint2 p, HySurface m) {
+float4 hy_gather(uint2 p, HySurface m, out float firstHit) {
+    firstHit=0;
     float4 total=0;
     float support=0;
     float3 pos=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
@@ -400,13 +404,16 @@ float4 hy_gather(uint2 p, HySurface m) {
     if(any(hy_diffuse(m)>0) && (total.w<=0 || filtered)){
         float tag=TI_LOAD(ambient,p).w;
         uint2 at=tag>1.5f?(hy_probe_anchor(p)^(tag>2.5f?1u.xx:0u.xx)):p;
-        float3 local=TI_LOAD(bounce_ray,at).rgb;
+        // The hit belongs to the probe that supplied the local sample.
+        // A skipped lane in a shared quad has no distance of its own.
+        float4 probe=TI_LOAD(bounce_ray,at);
+        firstHit=probe.w;
         // Large projected cells would spread a shared outlier over more
         // pixels than the filter can decorrelate. Give one local estimate
         // the weight of a fully supported neighborhood, without a new ray.
         float diameter=(2*HY_DIRECT_KERNEL.x+1)*hy_pixel_width(m.depth);
         float covered=total.w*min(1,diameter/HY_PITCH);
-        light=lerp(local,light,covered/(covered+float(HY_DIRS)));
+        light=lerp(probe.rgb,light,covered/(covered+float(HY_DIRS)));
     }
     float3 v=hy_unit(HY_CAMERA-pos,m.n);
     // A broad lobe averages over visible facets instead of inheriting

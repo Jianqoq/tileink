@@ -138,18 +138,25 @@ def _closed(path):
     return has_faces and not edges
 
 
-def import_scene(frame, folder, scene_file):
-    """Resolve source names before sharing/deduplicating material rows."""
-    scene_file = scene_file.resolve()
+def material_library(scene_file):
+    """Share the same precedence for native export and Cycles references."""
     root = scene_file.parent
-    scene = _json(scene_file)
-    tracks = _tracks(scene)
     files = {}
     for d in (root / "Materials", root / "Materials" / scene_file.stem):
         for path in d.glob("*.material.json"):
             files[path.name[:-len(".material.json")].casefold()] = path
     if not files:
         raise ValueError(f"No material library next to {scene_file}")
+    return files
+
+
+def import_scene(frame, folder, scene_file):
+    """Resolve source names before sharing/deduplicating material rows."""
+    scene_file = scene_file.resolve()
+    root = scene_file.parent
+    scene = _json(scene_file)
+    tracks = _tracks(scene)
+    files = material_library(scene_file)
     frame["emission_tracks"] = [dict(keys=keys) for keys in tracks.values()]
     index = {name: i for i, name in enumerate(tracks)}
     old = frame["images"]
