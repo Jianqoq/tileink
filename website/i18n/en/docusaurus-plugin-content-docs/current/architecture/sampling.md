@@ -18,6 +18,8 @@ Hybrid, Path and progressive Reference support RGB dispersion through closed die
 
 Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
 
+A visible diffuse receiver can sample mesh emitters by way of a flat mirror in the current frame. Both segments are tested for visibility.
+
 When rotating pose streams, pass the previous submission to `with_stream`. Tileink validates its identity and layout, then checks orientation changes locally so stationary pixels keep history.
 
 Indirect light can end on a perfect mirror. A final visibility ray checks mesh emission and sky along its reflected direction. Diffuse and analytic lighting remain separate.

@@ -631,8 +631,8 @@ fn build(
         header.push_str(light_distribution::ADDRESS);
         header.push_str(LIGHTS);
         header.push_str(shader!("samples"));
-        if pass == Pass::Probe(true)
-            || (matches!(pass, Pass::Optics(..) | Pass::Probe(_))
+        if matches!(pass, Pass::Probe(_))
+            || (matches!(pass, Pass::Optics(..))
                 && types.proposals == Proposals::Pool
                 && types.local_lighting == LocalLighting::CompactEmitters)
         {

@@ -368,6 +368,21 @@ void hy_probe(uint2 launch) {
         uint seed=hy_seed(p,0x8ca02747u);
         float2 u=hy_draw(seed);
         float3 eye=normalize(HY_CAMERA-pos);
+        // D112. Independently choose one proposed mirror plane from
+        // the immutable rear queue. Conditional on any choice, the two
+        // estimators partition paths by their *actual* first hit. No
+        // plane PDF factor, no loss when the list omits a hidden mirror.
+        float4 candidate=0;
+#if HY_PROBE && !TI_DISTANT
+        if(!joint && counts.y>0u && TI_RAW(25u).w>TI_RAW(25u).z) {
+            uint planeSeed=hy_seed(p,0x0fc8b94cu);
+            uint pick=min(uint(hy_next(planeSeed)*float(counts.y)),counts.y-1u);
+            uint at=HY_SIZE.x*HY_SIZE.y-1u-pick;
+            uint2 q=hy_coord(next_queue.Load(16u+at*4u)&HY_PIXEL_MASK);
+            HySurface face=hy_load(gbuf,q);
+            if(hy_mirror_demodulation(face))candidate=float4(face.g,dot(face.g,TI_LOAD(receivers,hy_plane(q,3u)).xyz));
+        }
+#endif
         float3 d=joint?normalize(hy_joint_direction(p,m,eye,u)):hy_cone(m.n,sqrt(1-u.y),u.x);
         TiHit hit;
         if(dot(d,m.g)<=0 || (joint && dot(m.n,d)<=0))t=0;
@@ -411,7 +426,7 @@ void hy_probe(uint2 launch) {
                     if(media.depth>0u)value*=ti_beer(ti_volume(media),hit.t,true);
                 }else
 #endif
-                value+=hy_extend(hit,bounce,-d,seed,HY_MIXED,TI_RAW(20u).w,diffuse,indirect,unusedT);
+                value+=hy_extend(hit,bounce,-d,seed,HY_MIXED,TI_RAW(20u).w,diffuse,indirect,unusedT,p,candidate);
                 if(HY_REUSE_SLOTS>0u && diffuse && bounce.back==0) {
                     uint a=hy_claim_irradiance(bounce,hit.position);
                     if(a!=0u){
@@ -431,6 +446,11 @@ void hy_probe(uint2 launch) {
             value*=weight;
             if(!resume)feedback_out[p]=hy_reflected(hy_clean(radiance),t,t>=HY_INF?3:(t>0?2:0));
         }
+#if HY_PROBE && !TI_DISTANT
+        // The gather applies the diffuse interface weight once.
+        if(any(candidate.xyz!=0))
+            value+=hy_plane_irradiance(pos,id,m,candidate,hy_seed(p,0x14a31cc3u));
+#endif
         uint direction=min(uint(u.x*HY_DIRS),HY_DIRS-1u);
         u.x=frac(u.x*HY_DIRS);
         [loop]for(uint level=0;level<HY_LEVELS;level++) {

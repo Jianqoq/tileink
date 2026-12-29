@@ -6579,3 +6579,136 @@ fn hybrid_rotating_pose_rejects_stale_lighting() -> Result<()> {
     ctx.check_validation()?;
     Ok(())
 }
+
+/// A diffuse receiver sees a small lamp only via the x=1 side mirror.
+/// Opening a straight view to the mirror but blocking its return leg must
+/// not give any light, and neither should a blocker on the outward leg.
+#[test]
+fn hybrid_front_probe_samples_a_mirror_light_once() -> Result<()> {
+    let Some((ctx, dev)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let black = pbr::Material {
+        color: [0., 0., 0., 1.],
+        ray_visibility: pbr::RayVisibility::Secondary,
+        ..matte()
+    };
+    let materials = [
+        pbr::Material {
+            roughness: 1.,
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.,
+            ..matte()
+        },
+        pbr::Material {
+            emissive: [1.; 3],
+            emissive_strength: 1.,
+            ..black.clone()
+        },
+        black,
+    ];
+    let target = ctx.create_texture(192, 192)?;
+    let place = |x: f32, z: f32, r: f32| {
+        Mat4::from_translation(Vec3::new(x, 0., z)) * Mat4::from_scale(Vec3::splat(r / 4.))
+    };
+    // Unfold to a uniform square centered at (2,0,2). The projected
+    // solid angle per unit area at the origin is 4 / distance^4.
+    let mut expected = 0.;
+    for y in 0..32 {
+        for x in 0..32 {
+            let v = |i: i32| (i as f32 + 0.5) * (0.4 / 32.) - 0.2;
+            let d2 = (2. + v(x)).powi(2) + v(y).powi(2) + 4.;
+            expected += 4. / (d2 * d2);
+        }
+    }
+    expected *= (0.4_f32 / 32.).powi(2) / std::f32::consts::PI;
+    for intersection in modes(&dev) {
+        let mut settings = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                directions: 4,
+                capacity: 8192,
+                spacing: 0.2,
+            },
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                min_rate: 1.,
+                ..Default::default()
+            }),
+            diffuse: Denoiser::Nrd,
+            specular: Denoiser::Nrd,
+            ..direct_only()
+        };
+        settings.filters.nrd.common.split_screen = 1.;
+        for (x, z) in [(4., 0.6), (0.6, 0.6), (0.5, 1.5)] {
+            let instances = [
+                Mat4::IDENTITY,
+                Mat4::from_translation(Vec3::new(1., 0., 1.))
+                    * Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2)
+                    * Mat4::from_scale(Vec3::splat(0.25)),
+                place(0., 2., 0.2) * Mat4::from_rotation_y(std::f32::consts::PI),
+                place(0., 0.6, 0.30),
+                place(x, z, 0.25),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, model)| pbr::Instance {
+                material: i.min(3),
+                motion_id: i as u64 + 1,
+                geometry: &chain,
+                model,
+            })
+            .collect::<Vec<_>>();
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &materials,
+                instances: &instances,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let mut renderer = Renderer::new(&ctx);
+            renderer
+                .render(&scene, &target, View::default(), settings, &[])?
+                .wait()?;
+            if renderer.report().unwrap().diffuse != Denoiser::Nrd
+                || renderer.report().unwrap().specular != Denoiser::Nrd
+            {
+                assert_ne!(
+                    std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
+                    Ok("1")
+                );
+                return Ok(());
+            }
+            let pixels = dev.read_f32(renderer.linear().unwrap())?;
+            let patch = (90..102)
+                .flat_map(|j| &pixels[j * 192 + 90..j * 192 + 102])
+                .map(|rgb| rgb[0]);
+            let mean = patch.clone().sum::<f32>() / 144.;
+            let peak = patch.fold(0., f32::max);
+            let clear = x > 1.;
+            if clear {
+                assert!(
+                    (mean - expected).abs() < 0.1 * expected && peak < 2. * expected,
+                    "mirror illumination {intersection:?} expected {expected}, mean {mean}, peak {peak}"
+                );
+            } else {
+                assert!(
+                    peak < 1e-5,
+                    "leak through blocker {x}, {z} in {intersection:?}, peak {peak}"
+                );
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

@@ -64,7 +64,7 @@ bool hy_connect_glossy(HySurface m) {
 #define HY_SPECULAR_LIGHT 5u
 #define HY_REFLECTED_MIXED 6u
 
-#if HY_SHEET_GUIDES && !TI_DISTANT
+#if HY_PROBE && !TI_DISTANT
 // D108. The unfolded segment is valid only for a flat perfect mirror.
 // Test the actual first hit on both estimators, including finite extent.
 bool hy_plane_mirror(TiHit h,HySurface m,float4 plane) {
@@ -84,7 +84,7 @@ bool hy_plane_light(TiHit h) {
     uint mask=(h.obj&32u)!=0u?page.y:page.x;
     return (mask&(1u<<(h.obj&31u)))!=0u;
 }
-float3 hy_reflected_light(TiHit h,HySurface m,float3 v,float4 plane,uint seed) {
+float3 hy_plane_irradiance(float3 pos,uint2 id,HySurface m,float4 plane,uint seed) {
     uint4 info=TI_RAW(25u);
     uint count=info.w-info.z;
     if(count==0)return 0;
@@ -94,14 +94,14 @@ float3 hy_reflected_light(TiHit h,HySurface m,float3 v,float4 plane,uint seed) {
     uint mass=hy_light_prefix(info.w)-before;
     uint key=hy_sample_light_range(uint2(info.z,count),before,mass,hy_next(seed));
     float invPdf=float(mass)/TI_LOAD(light_distribution,ti_power_at(key)).z;
-    float3 virtualOrigin=h.position-2*plane.xyz*(dot(h.position,plane.xyz)-plane.w);
+    float3 virtualOrigin=pos-2*plane.xyz*(dot(pos,plane.xyz)-plane.w);
     TiEmitterRay r=hy_secondary_ray(float4(float(key+1u),hy_draw(seed),1),virtualOrigin);
     float3 d=reflect(r.direction,plane.xyz);
     float cosine=dot(d,m.n);
     if(cosine<=0 || dot(d,m.g)<=0 || dot(d,plane.xyz)>=0 || !(r.density>0))return 0;
     TiHit spec;
-    if(!hy_closest(h.position,d,uint2(h.obj,h.prim),m.g,spec))return 0;
-    HySurface mirror=hy_decode(spec,-d,false,ti_camera_cone(h.position).x);
+    if(!hy_closest(pos,d,id,m.g,spec))return 0;
+    HySurface mirror=hy_decode(spec,-d,false,ti_camera_cone(pos).x);
     if(!hy_plane_mirror(spec,mirror,plane))return 0;
     r.distance_to_light-=spec.t;
     if(r.distance_to_light<=0)return 0;
@@ -109,7 +109,7 @@ float3 hy_reflected_light(TiHit h,HySurface m,float3 v,float4 plane,uint seed) {
     // in the emitter PDF and only the final segment for visibility.
     float3 radiance=hy_incident(r)*invPdf*hy_interface(mirror,dot(mirror.n,-d));
     float3 visibility=hy_sample_visibility(spec.position,mirror.g,uint2(spec.obj,spec.prim),r,false);
-    return radiance*visibility*hy_matte_weight(m,dot(m.n,v))*(cosine/HY_PI);
+    return radiance*visibility*(cosine/HY_PI);
 }
 #endif
 
@@ -125,10 +125,14 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
     sampledDiffuse=false;
     irradiance=0;
     float3 throughput=1,sum=0;
-#if HY_SHEET_GUIDES && !TI_DISTANT
+#if HY_PROBE && !TI_DISTANT
     bool replaceLight=false;
-    bool planar=any(plane.xyz!=0);
-    if(planar)sum=hy_reflected_light(h,m,v,plane,hy_hash(seed^0x172e7f15u));
+    // D112. A front probe already chose the direction to h. A rear
+    // probe starts here and will sample that edge inside this function.
+    bool planar=any(plane.xyz!=0) && mode!=HY_MIXED;
+    bool redirect=any(plane.xyz!=0) && mode==HY_MIXED && hy_plane_mirror(h,m,plane);
+    if(planar)sum=hy_matte_weight(m,dot(m.n,v))*
+        hy_plane_irradiance(h.position,uint2(h.obj,h.prim),m,plane,hy_hash(seed^0x172e7f15u));
 #endif
     float diffuseProbability=0;
     float3 albedo=hy_diffuse(m);
@@ -203,9 +207,10 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
         if(j==0u)firstT=next.t;
         v=-direction;
         m=hy_decode(next,v,false,ti_camera_cone(h.position).x);
-#if HY_SHEET_GUIDES && !TI_DISTANT
+#if HY_PROBE && !TI_DISTANT
         if(j==0u && planar)replaceLight=hy_plane_mirror(next,m,plane);
-        if(j==1u && replaceLight && any(m.emission>0) && hy_plane_light(next))visibleEmitter=false;
+        if(((j==0u && redirect) || (j==1u && replaceLight)) &&
+           any(m.emission>0) && hy_plane_light(next))visibleEmitter=false;
 #endif
         if(visibleEmitter || traceEmitters)sum+=throughput*m.emission;
         // At the last vertex only read emission. The other samples share

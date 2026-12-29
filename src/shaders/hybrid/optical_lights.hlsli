@@ -1,4 +1,4 @@
-#if HY_SHEET_GUIDES || ((HY_OPTICS || HY_PROBE) && HY_SAMPLES && HY_LOCAL_SAMPLES)
+#if HY_PROBE || (HY_OPTICS && HY_SAMPLES && HY_LOCAL_SAMPLES)
 // The light table stores each page's local CDF and a prefix over pages.
 // An emissive instance occupies consecutive keys, possibly across pages.
 uint hy_light_prefix(uint end) {
