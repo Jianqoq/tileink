@@ -149,7 +149,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float apparent=0;
     bool bent=false;
 #if HY_ENCLOSED
-    TiMedia media=ti_media(1);
+    TiMedia media=hy_camera_volumes();
     TiHit from=(TiHit)0;
     from.obj=id.x;from.prim=id.y;from.uv=face.zw;
     from.normal=m.g;from.position=start;
@@ -330,11 +330,18 @@ void hy_probe(uint2 launch) {
                 value=hy_sample_light(bounce,hit.position,-d,uint2(hit.obj,hit.prim),seed,false,direct,connect,false,true);
             firstLight=value;
             if(bounce.live>0){
-                bool diffuse;
-                float3 indirect;
+                bool diffuse=false;
+                float3 indirect=0;
                 float unusedT;
                 // A narrow mirror-to-light path is already a rare event.
                 // A second 1/8 lottery here produced 8x impulses (D87).
+#if HY_ENCLOSED
+                if((bounce.boundary&6u)==2u && bounce.transmit>0 && bounce.metal<1) {
+                    TiMedia media=hy_camera_volumes();
+                    value+=hy_embedded(hit,bounce,-d,media,seed,TI_RAW(20u).w,unusedT,true);
+                    if(media.depth>0u)value*=ti_beer(ti_volume(media),hit.t,true);
+                }else
+#endif
                 value+=hy_extend(hit,bounce,-d,seed,HY_MIXED,TI_RAW(20u).w,diffuse,indirect,unusedT);
                 if(HY_REUSE_SLOTS>0u && diffuse && bounce.back==0) {
                     uint a=hy_claim_irradiance(bounce,hit.position);

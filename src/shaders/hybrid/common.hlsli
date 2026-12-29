@@ -272,6 +272,8 @@ float3 hy_response(HySurface m,float3 v,float3 l,bool specular=true) {
 // A sharp primary always has its own ray and an initialized optical
 // record. Diagnostics, unfiltered outputs and sparse rays never read it.
 #define HY_REUSE_SLOTS TI_RAW(24u).w
+#define HY_IR_BASE (16u+8u*HY_SIZE.x*HY_SIZE.y)
+#define HY_IR_STRIDE 80u
 bool hy_reuse_receiver(HySurface m) {
     return HY_REUSE_SLOTS>0u && m.depth>0 && m.depth<HY_NRD_RANGE &&
            m.rough<0.08f && hy_trace_specular(m);

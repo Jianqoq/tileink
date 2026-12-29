@@ -3673,6 +3673,15 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
 /// escaping to air subtends 1 / eta^2 of its cosine-weighted hemisphere.
 #[test]
 fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
+    check_diffuse_in_glass(false)
+}
+
+#[test]
+fn hybrid_camera_inside_glass_accounts_for_the_first_segment() -> Result<()> {
+    check_diffuse_in_glass(true)
+}
+
+fn check_diffuse_in_glass(inside: bool) -> Result<()> {
     let ctx = graphics::context()?;
     let dev = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -3687,6 +3696,8 @@ fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
             roughness: 0.,
             transmission: 1.,
             thickness: 2.,
+            attenuation_color: [0.5, 1., 1.],
+            attenuation_distance: if inside { 1. } else { f32::INFINITY },
             ior: 1.5,
             ..matte()
         },
@@ -3735,7 +3746,11 @@ fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
     for intersection in modes(&dev) {
         let cfg = Settings {
             intersection,
-            view: ViewMode::Transmission,
+            view: if inside {
+                ViewMode::Indirect
+            } else {
+                ViewMode::Transmission
+            },
             reflections: Some(Reflections {
                 screen_steps: 0,
                 transmission_layers: 2,
@@ -3753,6 +3768,11 @@ fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
                 &scene,
                 &target,
                 View {
+                    camera: if inside {
+                        Mat4::from_translation(-0.5 * Vec3::Z)
+                    } else {
+                        View::default().camera
+                    },
                     vertical_fov: 0.03,
                     ..View::default()
                 },
@@ -3761,7 +3781,17 @@ fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
             )?
             .wait()?;
         let values = dev.read_f32(renderer.linear().unwrap())?;
-        let mean = values.iter().map(|p| p[0]).sum::<f32>() / values.len() as f32;
+        let mean = values.iter().map(|p| p[usize::from(inside)]).sum::<f32>() / values.len() as f32;
+        if inside {
+            // All light traverses at least one unit of the absorbing
+            // medium on the way to the diffuse surface, including when
+            // the eye sees the surface without hitting an interface.
+            let red = values.iter().map(|p| p[0]).sum::<f32>() / values.len() as f32;
+            assert!(
+                red > 0. && red <= 0.501 * mean,
+                "{intersection:?}: {red} vs {mean}"
+            );
+        }
         // The first escape contributes about 0.388, after Fresnel losses.
         // Additional internal reflections may increase it but cannot
         // exceed the incident unit radiance.

@@ -140,7 +140,8 @@ impl Frame<'_> {
         filtered: Option<Res>,
         output: &NativeTexture,
     ) -> Result<Res> {
-        if inputs.len() != pass.inputs().len() {
+        let camera = self.programs.types.enclosed && matches!(pass, Pass::GBuffer(_));
+        if inputs.len() != pass.inputs().len() + usize::from(camera) {
             return Err(invalid("hybrid resource list mismatch"));
         }
         let mut args = vec![self.config, self.raw];
@@ -503,7 +504,6 @@ impl Lighting {
             directional: lights.directional_analytics(),
             scattering: !palette.no_scattering,
             enclosed: palette.has_closed_volumes
-                && settings.indirect.levels > 0
                 && settings
                     .reflections
                     .is_some_and(|r| r.transmission_layers > 0),
@@ -689,9 +689,13 @@ impl Lighting {
             (receivers, receivers)
         };
         let initial = b.overwrite_texture(&self.current.reservoirs)?;
+        let queue = work.reset(&mut b)?;
         let mut attrs = vec![receivers, old_g, old_r, initial];
         if let Some(t) = &guides {
             attrs.extend(t.guides);
+        }
+        if frame.programs.types.enclosed {
+            attrs.push(queue);
         }
         let g = frame.run(
             &mut b,
@@ -711,7 +715,6 @@ impl Lighting {
         let shadow = self
             .filters
             .record(&mut b, guides.as_ref(), Signal::Penumbra)?;
-        let queue = work.reset(&mut b)?;
         let reflect = b.overwrite_texture(&self.rays)?;
         let mut ao = vec![receivers, g, direct, queue, reflect];
         // With cascades we can reuse one RELAX pass for both diffuse signals.

@@ -2,8 +2,7 @@
 // This table holds only current-frame irradiance. The work buffer
 // tail is cleared with the ambient dispatch. Probes seed it before optics,
 // and only resolve reads the sums. No sampling of partially filled entries.
-#define HY_IR_BASE (16u+8u*HY_SIZE.x*HY_SIZE.y)
-#define HY_IR_STRIDE 80u
+
 
 #if HY_AMBIENT
 void hy_clear_irradiance(uint2 p) {

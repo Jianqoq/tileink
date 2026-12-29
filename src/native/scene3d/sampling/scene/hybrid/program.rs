@@ -100,10 +100,7 @@ impl LightingTypes {
             Self::default()
         };
         let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe(_) | Pass::Optics(..));
-        types.enclosed &= matches!(
-            pass,
-            Pass::Probe(true) | Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
-        );
+        types.enclosed &= surfaces;
         types.scattering &= matches!(
             pass,
             Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
@@ -459,6 +456,9 @@ fn build(
     };
     let point = point.filter(|_| pass.geometry());
     inputs.extend_from_slice(pass.inputs());
+    if types.enclosed && matches!(pass, Pass::GBuffer(_)) {
+        inputs.push("next_queue");
+    }
     if types.local_lighting == LocalLighting::CompactEmitters && matches!(pass, Pass::Direct(_)) {
         inputs.push("hy_strata");
     }
@@ -581,6 +581,15 @@ fn build(
             "../../../../../shaders/sampling/scene/motion.hlsli"
         ));
     }
+    if matches!(pass, Pass::Optics(..)) || types.enclosed {
+        header.push_str(concat!(
+            include_str!("../../../../../shaders/sampling/scene/media.hlsli"),
+            include_str!("../../../../../shaders/sampling/scene/medium_transport.hlsli"),
+        ));
+        if types.enclosed {
+            header.push_str(shader!("sensor"));
+        }
+    }
     if pass.geometry() {
         header.push_str(shader!("surface"));
     }
@@ -622,12 +631,6 @@ fn build(
         Pass::Ambient(..) | Pass::Probe(_) | Pass::Optics(..) | Pass::Resolve(true)
     ) {
         header.push_str(shader!("irradiance"));
-    }
-    if matches!(pass, Pass::Optics(..)) || types.enclosed {
-        header.push_str(concat!(
-            include_str!("../../../../../shaders/sampling/scene/media.hlsli"),
-            include_str!("../../../../../shaders/sampling/scene/medium_transport.hlsli"),
-        ));
     }
     if matches!(pass, Pass::Probe(_) | Pass::Optics(..)) {
         header.push_str(shader!("proposal"));
@@ -762,9 +765,10 @@ mod tests {
             }
             assert!(!types.for_pass(Pass::Probe(true)).scattering);
             assert!(types.for_pass(Pass::Probe(true)).enclosed);
-            assert!(!types.for_pass(Pass::Probe(false)).enclosed);
+            assert!(types.for_pass(Pass::Probe(false)).enclosed);
+            assert!(types.for_pass(Pass::GBuffer(false)).enclosed);
             assert!(
-                !types
+                types
                     .for_pass(Pass::Optics(true, OpticalPass::Reflect))
                     .enclosed
             );

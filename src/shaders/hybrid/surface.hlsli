@@ -36,6 +36,9 @@ HySurface hy_decode(inout TiHit hit,float3 v,bool primary,float diameter) {
 }
 #if HY_GBUFFER
 HySurface hy_gbuffer(uint2 p) {
+#if HY_ENCLOSED
+    if(!any(p))hy_store_sensor_volumes();
+#endif
     float4 position=TI_LOAD(receivers,hy_plane(p,3));
     HySurface m=(HySurface)0;
     if(position.w>0) {

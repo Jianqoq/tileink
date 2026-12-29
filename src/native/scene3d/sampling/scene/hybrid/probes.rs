@@ -76,7 +76,10 @@ pub(super) struct Work {
     pub slots: u32,
 }
 
-// Two N-word work lists and their counters are mandatory. The optional
+// Keep the camera depth and eight containing object IDs after the
+// irradiance table. The two work lists and counters keep their offsets.
+const SENSOR_BYTES: u32 = 9 * 4;
+// The optional
 // tail stores current-frame irradiance for sharp optical paths. Each entry
 // contains six key words, two counts and six pairs of fixed-point sums.
 // Keep the list usable even on devices with no room for the tail.
@@ -87,7 +90,7 @@ fn work_layout([w, h]: [u32; 2], reuse: bool, limit: u32) -> Result<(u32, u32)> 
         .ok_or_else(|| invalid("hybrid work list overflow"))?;
     let bytes = pixels
         .checked_mul(8)
-        .and_then(|n| n.checked_add(16))
+        .and_then(|n| n.checked_add(16 + SENSOR_BYTES))
         .filter(|&n| n <= limit)
         .ok_or_else(|| invalid("hybrid work list exceeds device limits"))?;
     let max_slots = ((limit - bytes) / STRIDE).min(1 << 17);
@@ -153,7 +156,7 @@ mod tests {
             [4096, 2160],
         ] {
             let n = size[0] * size[1];
-            let mandatory = 16 + n * 8;
+            let mandatory = 16 + n * 8 + SENSOR_BYTES;
             assert_eq!(work_layout(size, false, u32::MAX).unwrap(), (mandatory, 0));
             assert!(work_layout(size, true, mandatory - 1).is_err());
             for room in [0, 79, 80, 480, 1 << 27] {

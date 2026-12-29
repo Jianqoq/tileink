@@ -2,11 +2,11 @@
 // straight shadow ray cannot connect to a lamp beyond a refracting
 // boundary. Continue through it, with the optical ray's current stack.
 // Direct emitters are counted by NEE until a direction-changing event.
-float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT) {
+float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,bool afterDiffuse=false) {
     firstT=HY_INF;
     float3 value=0;
     float3 beta=1;
-    uint matte=0u;
+    uint matte=afterDiffuse?1u:0u;
     uint events=2u*layers+media.depth+TI_RAW(20u).w;
     float2 cone=ti_camera_cone(hit.position);
     [loop]for(;;) {

@@ -132,7 +132,11 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     bool straight=transmit && reuse && (m.boundary&6u)==0u;
     bool mirror=ti_luma(m.f0)>0.5f;
     float3 beta=1,result=0;
+#if HY_ENCLOSED
+    TiMedia media=hy_camera_volumes();
+#else
     TiMedia media=ti_media(1);
+#endif
 #if TI_POINT_PROGRAM
     media.region=ti_program_camera();
 #endif
@@ -365,7 +369,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
                                      irradiance,glossy || solidReflection,traceEmitters,reflectedReceiver);
         bool enclosed=false;
 #if HY_ENCLOSED
-        enclosed=media.depth>0u || (refracted && crossed>0u);
+        enclosed=TI_RAW(0u).w!=0u && (media.depth>0u || (refracted && crossed>0u));
         // One irradiance value per world cell cannot encode a changing
         // normal or the media enclosing a particular point (D89).
         if(enclosed && !knownDiffuse && !follow && m.transmit==0 && any(hy_diffuse(m)>0) && m.back==0) {
