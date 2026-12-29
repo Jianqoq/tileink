@@ -14,12 +14,10 @@ pub struct FilterSettings {
     pub reflection: ReflectionFilter,
 }
 
-// Rows 25..=33 are point-program parameters and count. Store the filter
-// snapshot before the variable-length point table.
-pub(super) const FILTER_START: usize = 34;
+// The scalar frame block is followed by the point program, then its runtime table.
+pub(super) const FILTER_START: usize = 32;
 const FILTER_ROWS: usize = 7;
-pub(super) const TABLE_START: usize = FILTER_START + FILTER_ROWS;
-
+pub(super) const TABLE_START: usize = FILTER_START + FILTER_ROWS + 4 + 8;
 impl FilterSettings {
     /// Check all ranges and relationships, including inactive signals.
     ///

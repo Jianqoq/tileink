@@ -12,7 +12,7 @@ pub use settings::*;
 
 use super::{GpuEnvironment, SamplingDevice};
 use crate::scene3d::{Mat4, SceneFrame, View};
-use crate::{NativeContext, NativeTexture};
+
 use std::rc::Weak;
 
 /// What actually ran. A surface that cannot be rasterized with exact primitive
@@ -41,13 +41,6 @@ pub struct Report {
     pub fsr_version: Option<[u32; 3]>,
 }
 
-/// Public entry point at the empty hybrid checkpoint. See
-/// docs/native/hybrid-rebuild.md for the scope of this branch.
-pub struct Renderer {
-    device: SamplingDevice,
-    environment: Option<GpuEnvironment>,
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum World<'a> {
     Device(&'a super::QueryView),
@@ -74,52 +67,11 @@ impl<'a> World<'a> {
     }
 }
 
-impl Renderer {
-    #[must_use]
-    pub fn new(ctx: &NativeContext) -> Self {
-        Self {
-            device: SamplingDevice::new(ctx),
-            environment: None,
-        }
-    }
-
-    /// # Errors
-    /// Reject environments owned by another device.
-    pub fn set_environment(&mut self, environment: Option<GpuEnvironment>) -> Result<()> {
-        if environment
-            .as_ref()
-            .is_some_and(|e| !e.on_device(&self.device.context))
-        {
-            return Err(invalid("foreign hybrid environment"));
-        }
-        self.environment = environment;
-        Ok(())
-    }
-
-    pub fn reset(&mut self) {}
-
-    #[must_use]
-    pub const fn report(&self) -> Option<Report> {
-        None
-    }
-
-    #[must_use]
-    pub fn linear(&self) -> Option<&NativeTexture> {
-        None
-    }
-
-    /// # Errors
-    /// This checkpoint deliberately contains no hybrid rendering path.
-    pub fn render(
-        &mut self,
-        _scene: &pbr::Scene<'_>,
-        _target: &NativeTexture,
-        _view: View,
-        _settings: impl std::borrow::Borrow<Settings>,
-        _lamps: &[Light],
-    ) -> Result<SceneFrame> {
-        Err(invalid(
-            "hybrid rendering is unavailable at the empty rebuild checkpoint",
-        ))
-    }
-}
+mod denoise;
+mod frame;
+mod probes;
+mod program;
+mod reconstruction;
+mod uniforms;
+mod view;
+pub use view::Renderer;

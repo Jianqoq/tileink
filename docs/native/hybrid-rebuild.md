@@ -16,3 +16,16 @@ Before removal the three `hybrid_split_` integration cases passed on DX12 and Vu
 - Reflections need screen and world query agreement [H2, H8]. The final image gets one reconstruction step. The tests also request individual layers without final AA.
 
 The bracketed IDs refer to the [research register](research-credits.md). These are design constraints for an independent implementation. They are not measurements of a replacement.
+
+## First renderable checkpoint
+
+The [first image sweep](experiments/hybrid-rebuild-v1.md) records this branch before any follow-up fixes. See [frame.rs](../../src/native/scene3d/sampling/scene/hybrid/frame.rs) for recording order and [program.rs](../../src/native/scene3d/sampling/scene/hybrid/program.rs) for resources. This revision is experimental. The integrated branch remains separate.
+
+1. Validate the target and reconstruction settings. Resolve geometry visibility by rasterization or camera queries and bind the hardware or compute traversal interface. Reuse the engine's scene, motion, texture and lighting infrastructure [H4, H10, H16].
+2. Write the G-buffer and a fresh reservoir of canonical light samples. Reproject compatible prior proposals and merge spatial neighbors before visibility [H6]. A designated directional source is evaluated separately. Its finite angular size enables single-emitter filtering. Contact visibility can only reduce this emitter's visibility. The ambient occlusion image is diagnostic [H3, H7, H8, H20].
+3. Filter demodulated sampled diffuse radiance through RELAX when enabled, or use the selected fallback. The direct glossy term bypasses this filter. A bounded prefix of delta sources is explicitly connected, but its diffuse light currently shares the signal with any sampled residual. Sky radiance may already include the solar disk [H7, H12, H18].
+4. Clear and allocate sparse probe records, distribute R2 directions with one shared frame shift, trace from actual surface points, deposit interval radiance and transmittance, merge coarse to fine and convolve for surface lookup [H1, H9, H13, H14]. A secondary hit can sample lighting. There is no persistent probe cache or iterative diffuse feedback in this revision. This signal stays outside NRD.
+5. Compose the base layer. Resolve reflection using a screen-space candidate and scene traversal on a miss. Follow dielectric continuations separately. Filter eligible reflections with REBLUR when enabled. Add reflection and transmission at composition [H2, H8, H11, H12, H17].
+6. Select one reconstruction path, which can also be disabled. Display conversion uses the shared output stage. Diagnostic views are separate from the final composite [H5, H15].
+
+The optional native runtimes are external dependencies. No third-party SDK binary or sample source is included. The new algorithms are independent implementations. See the [credits](research-credits.md) for source boundaries.

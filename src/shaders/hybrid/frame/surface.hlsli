@@ -1,0 +1,109 @@
+
+// Material, vertex, opacity and procedural hooks are the engine's shared
+// ones. Only the visible hit is encoded in the screen-space G-buffer.
+struct Patch {
+    SurfaceH m;
+    float3 x,ng,v;
+    uint2 primitive;
+};
+struct Boundary {
+    float dispersion;
+    TiVolume volume;
+    uint material;
+};
+
+TiHit primary_hit(uint2 p){
+    TiHit h=(TiHit)0;
+    float4 id=receiver(p,1);
+    float4 normal=receiver(p,0);
+    h.normal=normal.xyz;
+    h.t=normal.w;
+    h.obj=uint(id.x);
+    h.prim=uint(id.y);
+    h.uv=id.zw;
+    h.position=position_h(p).xyz;
+    return h;
+}
+Patch decode_hit(TiHit h,float3 v,float diameter,bool camera,out Boundary glass){
+    Patch s=(Patch)0;
+    s.x=h.position;s.ng=h.normal;s.v=v;
+    s.primitive=uint2(h.obj,h.prim);
+    glass=(Boundary)0;
+    TiFootprint fp=(TiFootprint)0;
+    if(camera)fp=ti_camera_frame(h.position,v,h.normal);
+    float4 a[16];
+    float4 uv;
+    float3 dn[2];
+    if(!ti_path_material(h,v,diameter,fp,dn,a,uv))return s;
+    SurfaceH m=(SurfaceH)0;
+    m.depth=depth_at(s.x);
+    m.n=dot(a[12].xyz,v)>0 && dot(a[12].xyz,s.ng)>0?normalize(a[12].xyz):s.ng;
+    m.albedo=max(0,a[0].rgb);
+    m.rough=saturate(a[1].y);
+    m.metal=saturate(a[1].x);
+    m.emit=max(0,a[2].rgb*a[2].w);
+    m.spec=saturate(a[4].rgb*a[4].w);
+    m.ior=max(1,a[3].z);
+    m.glass=saturate(a[8].z);
+    m.back=saturate(a[10].w);
+    m.back_color=max(0,a[10].rgb);
+    if(a[8].w<=0)m.flags|=SURFACE_SHEET;
+    if((uint(a[1].w)&16u)!=0)m.flags|=SURFACE_OPEN;
+    glass.dispersion=a[3].w;
+    glass.volume.absorption=-log(clamp(a[9].xyz,1.e-35,1))*a[9].w;
+    glass.volume.albedo=saturate(a[11].xyz);
+    glass.volume.rate=max(0,a[11].w);
+    if(a[14].z>0)m.flags|=SURFACE_FRONT;
+    if((uint(a[1].w)&TI_GLASS_BSDF)!=0)m.flags|=SURFACE_TRANSPORT;
+    if((uint(a[1].w)&2u)!=0){
+        m.emit+=m.albedo;
+        m.albedo=0;m.glass=0;m.spec=0;m.metal=0;
+        m.flags|=SURFACE_FLAT;
+    }
+    if(dot(dn[0],dn[0])+dot(dn[1],dn[1])>1e-16)m.flags|=SURFACE_CURVED;
+    glass.material=uint(a[14].x);
+    s.m=m;
+    return s;
+}
+Patch decode_hit(TiHit h,float3 v,float diameter){
+    Boundary unused;
+    return decode_hit(h,v,diameter,false,unused);
+}
+#if HAVE_G
+Patch from_screen(uint2 p){
+    Patch s;
+    s.m=surface_h(p);
+    s.x=position_h(p).xyz;
+    s.ng=geom_h(p);
+    s.v=toward_eye(s.x);
+    s.primitive=uint2(receiver(p,1).xy);
+    return s;
+}
+#endif
+
+// Anchor to the primitive and let the shared query code reject the
+// departure primitive and its numerical edge only [H10].
+bool closest_h(Patch s,float3 d,out TiHit h){
+    return ti_closest_from(s.x,d,0,INF_H,255u,s.primitive,h);
+}
+float3 micro_normal(SurfaceH m,float3 v,float2 u){
+    if(m.rough<=0)return m.n;
+    float alpha=max(m.rough*m.rough,.001);
+    return around_h(m.n,ti_visible_normal(along_h(m.n,v),alpha.xx,sqrt(u.x)*azimuth(u.y)));
+}
+float smith_exit_h(float nl,float a2){
+    if(nl<=0)return 0;
+    return 2*nl/(nl+sqrt(nl*nl*(1-a2)+a2));
+}
+float3 spec_response(Patch s,float3 d){
+    float nv=dot(s.m.n,s.v);
+    float nl=dot(s.m.n,d);
+    if(nv<=0||nl<=0||s.m.rough<=0)return 0;
+    float3 h=unit_h(s.v+d,s.m.n);
+    float nh=saturate(dot(h,s.m.n));
+    float a=max(.001,s.m.rough*s.m.rough);
+    float a2=a*a;
+    float len=nh*nh*a2+max(0,1-nh*nh);
+    float kernel=(a2/(PI_H*len*len))*smith_exit_h(nl,a2)*smith_exit_h(nv,a2)/(4*nv);
+    return mirror_tint(s.m,dot(h,s.v))*kernel;
+}

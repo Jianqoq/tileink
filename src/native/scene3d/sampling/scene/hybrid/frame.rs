@@ -1,3 +1,547 @@
+//! Frame graph for independent direct, visibility, indirect and optical signals.
+//! Every cross-stage dependency is an explicit resource in the native batch.
+use super::{
+    super::{GpuLights, GpuVisibility, Layout, paths::scratch},
+    Denoiser, Light, Mat4, Result, SamplingDevice, Settings, View, World, denoise, invalid, pbr,
+    probes::Grid,
+    program::{LightingTypes, OpticalPass, Pass, Programs, Proposals, SurfaceLayout},
+    reconstruction::Reconstruction,
+    view::History,
+};
+use crate::native::runtime::reconstruction::nrd_sdk::Signal;
+use crate::scene3d::sampling::resident::texture;
+use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeSubmission, NativeTexture};
+use std::time::Instant;
+
+pub(super) struct Input<'a> {
+    pub settings: &'a Settings,
+    pub world: World<'a>,
+    pub lights: &'a GpuLights,
+    pub index: u32,
+    pub key: Option<Light>,
+    pub view: View,
+    pub projection: Mat4,
+    pub vp: Mat4,
+    pub jitter: [f32; 2],
+    pub previous: Option<&'a History>,
+    pub output_size: [u32; 2],
+}
+
+pub(super) const fn fits_compact(slots: usize, rows: usize) -> bool {
+    slots > 0 && slots <= 16384 && rows > 0 && rows <= 1024
+}
+impl SurfaceLayout {
+    pub const fn select(slots: usize, rows: usize, constant: bool) -> Self {
+        if !fits_compact(slots, rows) {
+            Self::Full
+        } else if constant {
+            Self::Constant
+        } else {
+            Self::Tagged
+        }
+    }
+    pub const fn extent(self, [w, h]: [u32; 2]) -> [u32; 2] {
+        [
+            3 * w,
+            h + if matches!(self, Self::Full) {
+                h
+            } else {
+                (2 * h).div_ceil(3)
+            },
+        ]
+    }
+}
+
+struct Optical {
+    reflected: NativeTexture,
+    transmitted: NativeTexture,
+    resolved: NativeTexture,
+    color: NativeTexture,
+}
+impl Optical {
+    fn allocate(device: &SamplingDevice, size: [u32; 2]) -> Result<Self> {
+        let image = || texture(device, size);
+        Ok(Self {
+            reflected: image()?,
+            transmitted: image()?,
+            resolved: image()?,
+            color: image()?,
+        })
+    }
+}
+
+struct Indirect {
+    rays: NativeTexture,
+    irradiance: NativeTexture,
+}
+struct Surfaces {
+    format: SurfaceLayout,
+    g: [NativeTexture; 2],
+    reservoirs: [NativeTexture; 2],
+}
+impl Surfaces {
+    fn allocate(device: &SamplingDevice, size: [u32; 2], format: SurfaceLayout) -> Result<Self> {
+        let pair = |dim| -> Result<_> { Ok([texture(device, dim)?, texture(device, dim)?]) };
+        Ok(Self {
+            format,
+            g: pair(format.extent(size))?,
+            reservoirs: pair([size[0], 2 * size[1]])?,
+        })
+    }
+    fn advance(&mut self) {
+        self.g.swap(0, 1);
+        self.reservoirs.swap(0, 1);
+    }
+}
+pub(super) struct Pipeline {
+    programs: Programs,
+    surfaces: Option<Surfaces>,
+    pool: Option<NativeTexture>,
+    di: NativeTexture,
+    highlights: NativeTexture,
+    sun: NativeTexture,
+    visibility: NativeTexture,
+    gi: Option<Indirect>,
+    optics: Option<Optical>,
+    base: NativeTexture,
+    peak_scratch: u64,
+    filters: denoise::Filters,
+    pub active: [Denoiser; 3],
+    pub aa: Reconstruction,
+}
+
+// A frame borrows the live geometry and light table by handle only. The
+// batch retains the actual GPU leases across asynchronous submission.
+pub(super) struct Frame<'a> {
+    programs: &'a mut Programs,
+    pub size: [u32; 2],
+    layout: Layout,
+    material: Option<pbr::PointPathShader>,
+    features: LightingTypes,
+    table: Res,
+    constants: [[u32; 4]; 8],
+    config: Res,
+    lights: [Res; 3],
+    pool: Option<Res>,
+    world: Vec<Res>,
+    grid: Option<[Res; 2]>,
+}
+
+impl Frame<'_> {
+    fn dispatch(
+        &mut self,
+        b: &mut NativeShaderBatch,
+        pass: Pass,
+        size: [u32; 2],
+        args: &[Res],
+        target: Option<Res>,
+        layer: Option<u32>,
+    ) -> Result<()> {
+        if pass.buffer_only() != target.is_none() || args.len() != pass.slots().len() {
+            return Err(invalid("wrong hybrid pass resources"));
+        }
+        let code = self
+            .programs
+            .obtain(pass, size, self.layout, self.material, self.features)?;
+        let uniform = if let Some(i) = layer {
+            let mut block = self.constants;
+            block[5][0] = i;
+            b.buffer(bytemuck::bytes_of(&block).to_vec())?
+        } else {
+            self.config
+        };
+        let mut inputs = vec![uniform, self.table];
+        inputs.extend_from_slice(args);
+        if pass.grid() {
+            inputs.extend(self.grid.ok_or_else(|| invalid("missing split grid"))?);
+        }
+        if pass.scene() {
+            inputs.extend(self.lights);
+            if self.features.for_pass(pass).proposals == Proposals::Pool {
+                inputs.push(
+                    self.pool
+                        .ok_or_else(|| invalid("missing hybrid proposals"))?,
+                );
+            }
+            inputs.extend_from_slice(&self.world);
+        }
+        inputs.extend(target);
+        b.record(code, &inputs)
+    }
+    pub fn multi(&mut self, b: &mut NativeShaderBatch, pass: Pass, args: &[Res]) -> Result<()> {
+        self.dispatch(b, pass, self.size, args, None, None)
+    }
+    pub fn run(
+        &mut self,
+        b: &mut NativeShaderBatch,
+        pass: Pass,
+        args: &[Res],
+        target: &NativeTexture,
+    ) -> Result<Res> {
+        let dims = if matches!(pass, Pass::Temporal | Pass::Reconstructed | Pass::Samples) {
+            target.size
+        } else {
+            self.size
+        };
+        let output = b.overwrite_texture(target)?;
+        self.dispatch(b, pass, dims, args, Some(output), None)?;
+        Ok(output)
+    }
+    fn signal(
+        &mut self,
+        b: &mut NativeShaderBatch,
+        pass: Pass,
+        src: [Res; 3],
+        nrd: &denoise::Filters,
+        bindings: Option<&denoise::Bindings>,
+        signal: Signal,
+    ) -> Result<Res> {
+        let t = bindings.ok_or_else(|| invalid("NRD has no active guide set"))?;
+        let [motion, normals, depth] = t.guides;
+        let [hits, g, signal_in] = src;
+        self.multi(
+            b,
+            pass,
+            &[hits, g, signal_in, motion, normals, depth, t.input],
+        )?;
+        nrd.record(b, bindings, signal)?
+            .ok_or_else(|| invalid("missing requested NRD output"))
+    }
+    fn integrate(
+        &mut self,
+        b: &mut NativeShaderBatch,
+        geom: [Res; 2],
+        grid: Grid,
+        gi: &Indirect,
+    ) -> Result<Res> {
+        let layers = grid.tile[2];
+        self.grid = Some([
+            scratch(b, grid.extent[0] as usize)?,
+            scratch(b, grid.extent[1] as usize)?,
+        ]);
+        self.dispatch(b, Pass::Clear, grid.clear(), &[], None, None)?;
+        self.multi(b, Pass::Seed, &geom)?;
+        for level in 0..layers {
+            self.dispatch(
+                b,
+                Pass::Ascend,
+                grid.probes(level),
+                &geom[..1],
+                None,
+                Some(level),
+            )?;
+        }
+        for level in (0..layers).rev() {
+            self.dispatch(
+                b,
+                Pass::Descend,
+                grid.probes(level),
+                &geom[..1],
+                None,
+                Some(level),
+            )?;
+        }
+        let ray = self.run(b, Pass::Probe(!self.features.scattering), &geom, &gi.rays)?;
+        self.multi(b, Pass::Deposit, &[geom[0], geom[1], ray])?;
+        for level in (0..layers).rev() {
+            self.dispatch(
+                b,
+                Pass::Merge,
+                grid.cones(level),
+                &geom[..1],
+                None,
+                Some(level),
+            )?;
+        }
+        self.dispatch(b, Pass::Convolve, grid.octahedra(), &geom[..1], None, None)?;
+        self.run(b, Pass::Lookup, &geom, &gi.irradiance)
+    }
+}
+
+impl Pipeline {
+    pub fn new(device: &SamplingDevice, [w, h]: [u32; 2]) -> Result<Self> {
+        let image = || texture(device, [w, h]);
+        Ok(Self {
+            programs: Programs::default(),
+            surfaces: None,
+            pool: None,
+            di: image()?,
+            highlights: image()?,
+            sun: texture(device, [w, 2 * h])?,
+            visibility: image()?,
+            gi: None,
+            optics: None,
+            base: image()?,
+            peak_scratch: 0,
+            filters: denoise::Filters::default(),
+            active: [Denoiser::Off; 3],
+            aa: Reconstruction::default(),
+        })
+    }
+    pub fn output(&self) -> &NativeTexture {
+        self.aa
+            .output()
+            .unwrap_or_else(|| self.optics.as_ref().map_or(&self.base, |o| &o.color))
+    }
+    pub fn bytes(&self) -> u64 {
+        let bytes = |t: &NativeTexture| u64::from(t.size[0]) * u64::from(t.size[1]) * 16;
+        let per_pixel =
+            6 + if self.gi.is_some() { 2 } else { 0 } + if self.optics.is_some() { 4 } else { 0 };
+        self.surfaces
+            .as_ref()
+            .map_or(0, |s| 2 * (bytes(&s.g[0]) + bytes(&s.reservoirs[0])))
+            + self.pool.as_ref().map_or(0, bytes)
+            + per_pixel * bytes(&self.base)
+            + self.peak_scratch
+            + self.aa.bytes()
+            + self.filters.bytes()
+    }
+    fn ensure(
+        &mut self,
+        device: &SamplingDevice,
+        size: [u32; 2],
+        cfg: &Settings,
+        pooled: bool,
+        format: SurfaceLayout,
+    ) -> Result<()> {
+        match (cfg.indirect.levels, &self.gi) {
+            (0, _) => self.gi = None,
+            (_, None) => {
+                self.gi = Some(Indirect {
+                    rays: texture(device, size)?,
+                    irradiance: texture(device, size)?,
+                })
+            }
+            _ => (),
+        }
+        if cfg.reflections.is_none() {
+            self.optics = None;
+        } else if self.optics.is_none() {
+            self.optics = Some(Optical::allocate(device, size)?);
+        }
+        if !pooled {
+            self.pool = None;
+        } else if self.pool.is_none() {
+            self.pool = Some(texture(device, [256, 256])?);
+        }
+        if self.surfaces.as_ref().is_none_or(|s| s.format != format) {
+            self.surfaces = Some(Surfaces::allocate(device, size, format)?);
+        }
+        Ok(())
+    }
+
+    pub fn render(
+        &mut self,
+        input: &Input<'_>,
+        hits: &GpuVisibility,
+        jobs: &mut Vec<NativeSubmission>,
+    ) -> Result<()> {
+        let start = Instant::now();
+        let (device, size) = hits.extent();
+        let cfg = input.settings;
+        let palette = hits.hybrid_palette()?;
+        let world = input.world.bound();
+        let lights = input.lights.resolve_material(world, Some(palette), false)?;
+        let mut layout = world.descriptors();
+        layout.pages = palette.pages_count();
+        let grid = Grid::for_view(cfg.indirect, size)?;
+        self.peak_scratch = u64::from(grid.extent[0]) + u64::from(grid.extent[1]);
+        let sampled = lights.active > input.isolated();
+        self.active = self.filters.configure(device, size, input, sampled)?;
+        let [shadows, specular, diffuse] = self.active;
+        let uniforms = input.uniforms(hits, palette, &lights, grid, self.active)?;
+        let pooled = uniforms.sampled
+            && lights.active > cfg.direct.candidates
+            && (cfg.reflections.is_some() || cfg.indirect.levels != 0);
+        let format = SurfaceLayout::select(
+            world.instances().len(),
+            hits.hybrid_palette()?.solid_rows.len(),
+            palette.standard && palette.point_dielectric && palette.program.is_none(),
+        );
+        self.ensure(device, size, cfg, pooled, format)?;
+        let surfaces = self
+            .surfaces
+            .as_mut()
+            .ok_or_else(|| invalid("missing surface storage"))?;
+        let mut b = NativeShaderBatch::new(&device.context);
+        let emitters = b.import_texture(&lights.data)?;
+        let importance = b.import_texture(lights.light_table()?)?;
+        let sky = if let Some(source) = &input.lights.extra.environment {
+            b.import_texture(source.distribution(false)?)?
+        } else {
+            emitters
+        };
+        let mut scene = world.bind(&mut b)?;
+        palette.append(&mut b, &mut scene)?;
+        let mut frame = Frame {
+            programs: &mut self.programs,
+            size,
+            layout,
+            material: palette.program.as_ref().map(|p| p.source),
+            features: LightingTypes {
+                proposals: if pooled {
+                    Proposals::Pool
+                } else if uniforms.single_sky {
+                    Proposals::ConstantSky
+                } else {
+                    Proposals::Direct
+                },
+                format,
+                scattering: !palette.no_scattering,
+                enclosed: palette.has_closed_volumes,
+                sheets: palette.has_thin_glass,
+                dispersion: palette.has_dispersion,
+                mirrors: palette.may_have_mirror,
+                ray_generation: !layout.software
+                    && device.context.adapter.supports_local_ray_generation(size),
+                ..LightingTypes::default()
+            },
+            config: b.buffer(bytemuck::bytes_of(&uniforms.settings).to_vec())?,
+            constants: uniforms.settings,
+            table: b.buffer(bytemuck::cast_slice(&uniforms.raw).to_vec())?,
+            lights: [emitters, importance, sky],
+            world: scene,
+            pool: None,
+            grid: None,
+        };
+        let bindings = self.filters.begin(&mut b, input)?;
+        if let Some(table) = &self.pool {
+            frame.pool = Some(frame.run(&mut b, Pass::Samples, &[importance], table)?);
+        }
+        let receivers = b.import_texture(hits.hits())?;
+        let reuse = input.previous.is_some() && cfg.direct.history > 0 && sampled;
+        let mut begin = vec![receivers];
+        let old = if input.previous.is_some() {
+            Some(b.import_texture(&surfaces.g[0])?)
+        } else {
+            None
+        };
+        if reuse {
+            begin.push(old.ok_or_else(|| invalid("missing surface history"))?);
+            begin.push(b.import_texture(&surfaces.reservoirs[0])?);
+        }
+        let reservoir = b.overwrite_texture(&surfaces.reservoirs[1])?;
+        begin.push(reservoir);
+        let g = frame.run(&mut b, Pass::GBuffer(reuse), &begin, &surfaces.g[1])?;
+        let sun = b.overwrite_texture(&self.sun)?;
+        let highlights = b.overwrite_texture(&self.highlights)?;
+        let direct = frame.run(
+            &mut b,
+            Pass::Direct(cfg.direct.neighbors != 0 && sampled),
+            &[receivers, g, reservoir, highlights, sun],
+            &self.di,
+        )?;
+        let mut shadow_args = vec![receivers, g, sun];
+        if shadows == Denoiser::Nrd {
+            shadow_args.push(frame.signal(
+                &mut b,
+                Pass::ShadowSignal,
+                [receivers, g, sun],
+                &self.filters,
+                bindings.as_ref(),
+                Signal::Penumbra,
+            )?);
+        }
+        let visibility = frame.run(
+            &mut b,
+            Pass::Ambient(shadows == Denoiser::Nrd, cfg.occlusion.radius > 0.),
+            &shadow_args,
+            &self.visibility,
+        )?;
+        let mut lighting = vec![receivers, g, sun, visibility, direct, highlights];
+        if diffuse == Denoiser::Nrd {
+            lighting.push(frame.signal(
+                &mut b,
+                Pass::DiffuseSignal,
+                [receivers, g, direct],
+                &self.filters,
+                bindings.as_ref(),
+                Signal::Diffuse,
+            )?);
+        }
+        if let Some(gi) = &self.gi {
+            lighting.push(frame.integrate(&mut b, [receivers, g], grid, gi)?);
+        }
+        let base = frame.run(
+            &mut b,
+            Pass::Base {
+                diffuse: diffuse == Denoiser::Nrd,
+                indirect: self.gi.is_some(),
+            },
+            &lighting,
+            &self.base,
+        )?;
+        let color = if let (Some(o), Some(options)) = (&self.optics, cfg.reflections) {
+            let screen = options.screen_steps > 0;
+            let split = !layout.software && palette.has_glass;
+            let reflect = if split {
+                OpticalPass::Reflect
+            } else {
+                OpticalPass::Unified
+            };
+            let reflected;
+            let transmitted;
+            if split {
+                let scratch = b.overwrite_texture(&o.resolved)?;
+                reflected = frame.run(
+                    &mut b,
+                    Pass::Optics(screen, reflect),
+                    &[receivers, g, base, scratch],
+                    &o.reflected,
+                )?;
+                transmitted = frame.run(
+                    &mut b,
+                    Pass::Optics(screen, OpticalPass::Continue),
+                    &[receivers, g, base, reflected],
+                    &o.transmitted,
+                )?;
+            } else {
+                transmitted = b.overwrite_texture(&o.transmitted)?;
+                reflected = frame.run(
+                    &mut b,
+                    Pass::Optics(screen, reflect),
+                    &[receivers, g, base, transmitted],
+                    &o.reflected,
+                )?;
+            }
+            let signal = [receivers, g, reflected];
+            let nrd = specular == Denoiser::Nrd;
+            let clean = if nrd {
+                frame.signal(
+                    &mut b,
+                    Pass::Resolve(true),
+                    signal,
+                    &self.filters,
+                    bindings.as_ref(),
+                    Signal::Specular,
+                )?
+            } else {
+                frame.run(&mut b, Pass::Resolve(false), &signal, &o.resolved)?
+            };
+            frame.run(
+                &mut b,
+                Pass::Compose(nrd),
+                &[receivers, g, base, reflected, transmitted, clean],
+                &o.color,
+            )?
+        } else {
+            base
+        };
+        self.aa.record(
+            device,
+            &mut b,
+            &mut frame,
+            input,
+            [receivers, g, color, old.unwrap_or(g)],
+            None,
+        )?;
+        let job = b.submit()?;
+        jobs.push(job.measured("Hybrid lighting", start, 0));
+        surfaces.advance();
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SurfaceLayout, fits_compact};

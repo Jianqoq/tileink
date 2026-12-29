@@ -1,7 +1,535 @@
+//! Each shader declares its data dependencies once. No algorithm-specific bindings
+//! are added to Path. Grid passes access the current frame's scratch space only.
+use super::super::{Layout, QUERY, light_distribution, material};
+use super::{Result, pbr};
+use crate::ShaderPipeline;
+use crate::scene3d::sampling::{
+    program::{Launch, lighting_kernel},
+    resident,
+};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
+pub(super) enum OpticalPass {
+    Unified,
+    Reflect,
+    Continue,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
+pub(super) enum Pass {
+    Samples,
+    GBuffer(bool),
+    Direct(bool),
+    ShadowSignal,
+    Ambient(bool, bool),
+    DiffuseSignal,
+    Clear,
+    Seed,
+    Ascend,
+    Descend,
+    Probe(bool),
+    Deposit,
+    Merge,
+    Convolve,
+    Lookup,
+    Base { diffuse: bool, indirect: bool },
+    Optics(bool, OpticalPass),
+    Resolve(bool),
+    Compose(bool),
+    Temporal,
+    Guides(bool),
+    Reconstructed,
+}
+
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+pub(super) enum Proposals {
+    #[default]
+    Direct,
+    Pool,
+    ConstantSky,
+}
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+pub(super) enum Surface {
+    #[default]
+    General,
+    CoreRepeat,
+}
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+pub(super) enum Cutouts {
+    #[default]
+    General,
+    IndexedBlock,
+}
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq, Debug)]
+pub(super) enum SurfaceLayout {
+    #[default]
+    Full,
+    Tagged,
+    Constant,
+}
+#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+pub(super) struct LightingTypes {
+    pub proposals: Proposals,
+    pub surface: Surface,
+    pub cutouts: Cutouts,
+    pub ray_generation: bool,
+    pub basic_vertices: bool,
+    pub scattering: bool,
+    pub enclosed: bool,
+    pub sheets: bool,
+    pub dispersion: bool,
+    pub mirrors: bool,
+    pub format: SurfaceLayout,
+}
+impl LightingTypes {
+    pub fn for_pass(mut self, pass: Pass) -> Self {
+        use Pass::*;
+        if !pass.scene() {
+            return Self {
+                format: self.format,
+                ..Self::default()
+            };
+        }
+        self.ray_generation &= matches!(pass, Probe(_) | Optics(..));
+        self.scattering &= matches!(
+            pass,
+            Probe(false) | Optics(_, OpticalPass::Unified | OpticalPass::Continue)
+        );
+        if matches!(pass, Direct(_)) && self.proposals == Proposals::Pool {
+            self.proposals = Proposals::Direct;
+        }
+        self
+    }
+}
+
+macro_rules! shader {
+    ($name:literal) => {
+        include_str!(concat!("../../../../../shaders/hybrid/", $name, ".hlsli"))
+    };
+}
+macro_rules! shared {
+    ($name:literal) => {
+        include_str!(concat!(
+            "../../../../../shaders/sampling/scene/",
+            $name,
+            ".hlsli"
+        ))
+    };
+}
+
+impl Pass {
+    pub fn scene(self) -> bool {
+        matches!(
+            self,
+            Self::GBuffer(_) | Self::Direct(_) | Self::Probe(_) | Self::Optics(..)
+        )
+    }
+    pub fn grid(self) -> bool {
+        matches!(
+            self,
+            Self::Clear
+                | Self::Seed
+                | Self::Ascend
+                | Self::Descend
+                | Self::Probe(_)
+                | Self::Deposit
+                | Self::Merge
+                | Self::Convolve
+                | Self::Lookup
+        )
+    }
+    pub fn function(self) -> (&'static str, &'static str) {
+        use Pass::*;
+        match self {
+            Samples => ("build_pool", "Hybrid light pool"),
+            GBuffer(_) => ("initialize", "Hybrid surfaces and temporal ReSTIR"),
+            Direct(_) => ("shade_lights", "Hybrid spatial ReSTIR and visibility"),
+            ShadowSignal => ("pack_shadow", "Hybrid SIGMA input"),
+            Ambient(..) => ("surface_shadows", "Hybrid contact and GTAO"),
+            DiffuseSignal => ("pack_diffuse", "Hybrid RELAX input"),
+            Clear => ("clear_cache", "Split clear"),
+            Seed => ("seed_cache", "Split surface allocation"),
+            Ascend => ("count_rays", "Split count"),
+            Descend => ("prefix_rays", "Split ray offsets"),
+            Probe(_) => ("trace_sample", "Split trace"),
+            Deposit => ("scatter_sample", "Split deposit"),
+            Merge => ("merge_cones", "Split cone merge"),
+            Convolve => ("integrate_normals", "Split irradiance"),
+            Lookup => ("read_irradiance", "Split gather"),
+            Base { .. } => ("shade_base", "Hybrid light composition"),
+            Optics(_, OpticalPass::Continue) => ("trace_optical", "Hybrid optical continuation"),
+            Optics(..) => ("trace_optical", "Hybrid reflections"),
+            Resolve(_) => ("prepare_reflections", "Hybrid specular resolve"),
+            Compose(_) => ("combine_layers", "Hybrid optical composition"),
+            Temporal => ("tsr", "Hybrid temporal reconstruction"),
+            Guides(_) => ("prepare_display", "Hybrid reconstruction guides"),
+            Reconstructed => ("finish_display", "Hybrid reconstruction output"),
+        }
+    }
+    pub fn buffer_only(self) -> bool {
+        self.grid() && !matches!(self, Self::Probe(_) | Self::Lookup)
+            || matches!(
+                self,
+                Self::Guides(_) | Self::ShadowSignal | Self::DiffuseSignal | Self::Resolve(true)
+            )
+    }
+    // Returned in dispatch order. HLSL register allocation and texture formats
+    // are owned by the shared native sampling backend.
+    pub fn slots(self) -> Vec<&'static str> {
+        use Pass::*;
+        let mut bindings = Vec::new();
+        let a = &mut bindings;
+        let guides = [
+            "hy_motion_out",
+            "hy_normal_out",
+            "hy_depth_out",
+            "hy_signal_out",
+        ];
+        match self {
+            Samples => a.push("light_distribution"),
+            GBuffer(history) => {
+                a.push("receivers");
+                if history {
+                    a.extend(["old_g", "prior_di"]);
+                }
+                a.push("feedback_out");
+            }
+            Direct(_) => a.extend([
+                "receivers",
+                "gb",
+                "fresh_di",
+                "secondary_out",
+                "moments_out",
+            ]),
+            ShadowSignal | DiffuseSignal => {
+                a.extend(["receivers", "gb", "signal_in"]);
+                a.extend(guides);
+            }
+            Ambient(filtered, _) => {
+                a.extend(["receivers", "gb", "sun"]);
+                if filtered {
+                    a.push("hy_filtered");
+                }
+            }
+            Clear => (),
+            Ascend | Descend | Merge | Convolve => a.push("receivers"),
+            Seed | Probe(_) | Lookup => a.extend(["receivers", "gb"]),
+            Deposit => a.extend(["receivers", "gb", "samples"]),
+            Base { diffuse, indirect } => {
+                a.extend(["receivers", "gb", "sun", "visibility", "di", "glints"]);
+                if diffuse {
+                    a.push("hy_filtered");
+                }
+                if indirect {
+                    a.push("bounce");
+                }
+            }
+            Optics(_, kind) => {
+                a.extend(["receivers", "gb", "base"]);
+                if kind != OpticalPass::Continue {
+                    a.push("guide_out");
+                } else {
+                    a.push("reflected");
+                }
+            }
+            Resolve(nrd) => {
+                a.extend(["receivers", "gb", "reflected"]);
+                if nrd {
+                    a.extend(guides);
+                }
+            }
+            Compose(nrd) => {
+                a.extend(["receivers", "gb", "base", "reflected", "transmitted"]);
+                a.push(if nrd { "hy_filtered" } else { "resolved" });
+            }
+            Temporal => a.extend(["receivers", "gb", "hdr", "old_g", "previous_hdr"]),
+            Guides(virtual_hit) => {
+                a.extend(["receivers", "gb", "hdr"]);
+                if virtual_hit {
+                    a.extend(["virtual_motion", "virtual_depth"]);
+                }
+                a.extend(["hy_motion_out", "hy_depth_out", "hy_hdr_out"]);
+            }
+            Reconstructed => a.push("hy_upscaled"),
+        }
+        bindings
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Programs {
+    compiled: HashMap<(Pass, LightingTypes), Kernel>,
+}
+struct Kernel {
+    layout: Layout,
+    dimensions: [u32; 2],
+    point: Option<pbr::PointPathShader>,
+    code: ShaderPipeline,
+}
+impl Programs {
+    pub fn obtain(
+        &mut self,
+        stage: Pass,
+        size: [u32; 2],
+        layout: Layout,
+        point: Option<pbr::PointPathShader>,
+        features: LightingTypes,
+    ) -> Result<&ShaderPipeline> {
+        let features = features.for_pass(stage);
+        let layout = if stage.scene() {
+            layout
+        } else {
+            Layout::default()
+        };
+        let point = point.filter(|_| stage.scene());
+        let key = (stage, features);
+        if self
+            .compiled
+            .get(&key)
+            .is_none_or(|c| c.dimensions != size || !c.layout.supports(layout) || c.point != point)
+        {
+            let code = build(stage, size, layout, point, features)?;
+            self.compiled.insert(
+                key,
+                Kernel {
+                    layout,
+                    dimensions: size,
+                    point,
+                    code,
+                },
+            );
+        }
+        Ok(&self.compiled[&key].code)
+    }
+}
+
+fn build(
+    stage: Pass,
+    size: [u32; 2],
+    layout: Layout,
+    point: Option<pbr::PointPathShader>,
+    features: LightingTypes,
+) -> Result<ShaderPipeline> {
+    use Pass::*;
+    let scene = stage.scene();
+    let layout = if scene { layout } else { Layout::default() };
+    let mut inputs = vec!["raw_data"];
+    inputs.extend(stage.slots());
+    if stage.grid() {
+        inputs.extend(["frame_grid", "path_state"]);
+    }
+    let mut source = String::new();
+    let pooled = features.proposals == Proposals::Pool;
+    let mut define =
+        |name: &str, val: bool| writeln!(source, "#define {name} {}", u8::from(val)).unwrap();
+    define("HISTORY", matches!(stage, GBuffer(true)));
+    define("NEIGHBORS", matches!(stage, Direct(true)));
+    define("WITH_AO", matches!(stage, Ambient(_, true)));
+    define(
+        "EXTERNAL",
+        matches!(
+            stage,
+            Ambient(true, _) | Resolve(true) | Compose(true) | Base { diffuse: true, .. }
+        ),
+    );
+    define("INDIRECT", matches!(stage, Base { indirect: true, .. }));
+    define("VIRTUAL_HIT", matches!(stage, Guides(true)));
+    define("HAVE_G", inputs.contains(&"gb"));
+    define("HAVE_HITS", inputs.contains(&"receivers"));
+    define("HAVE_SCENE", scene);
+    define("LIGHT_POOL", pooled);
+    define(
+        "START_REFLECTION",
+        matches!(stage, Optics(_, OpticalPass::Reflect)),
+    );
+    define(
+        "CONTINUE_GLASS",
+        matches!(stage, Optics(_, OpticalPass::Continue)),
+    );
+    define("TRACE_MIRROR", matches!(stage, Probe(true)));
+    define("SKIP_SCREEN", matches!(stage, Optics(false, _)));
+    define("WITH_VOLUME", features.scattering);
+    define("CLOSED_MEDIA", features.enclosed);
+    define("HY_SHEET_GUIDES", features.sheets);
+    define("PRISM", features.dispersion);
+    define("HAS_MIRROR", features.mirrors);
+    define("TI_NO_SCATTERING", !features.scattering);
+    define("TI_FLAT_SKY", features.proposals == Proposals::ConstantSky);
+    define("TI_NO_MAPS", layout.pages == 0);
+    define("TI_POINT_PROGRAM", point.is_some());
+    define(
+        "TI_POINT_EMISSION",
+        point.is_some_and(|p| p.emission.is_some()),
+    );
+    define("TI_CORE_REPEAT", features.surface == Surface::CoreRepeat);
+    define("TI_BASIC_VERTICES", features.basic_vertices);
+    define("TI_INTEGRATE", scene);
+    define("HAVE_SIGNAL_OUT", inputs.contains(&"hy_signal_out"));
+    define("EXTENDED_IDS", features.format == SurfaceLayout::Full);
+    let label = stage.function().0;
+    writeln!(source, "#define STAGE_{label} 1").unwrap();
+    if scene {
+        inputs.extend(["emitters", "light_distribution", "sky"]);
+        if pooled {
+            inputs.push("light_pool");
+        }
+        layout.append_inputs(&mut inputs, true);
+        source.push_str("#define TI_PREFIX 4\n#define TI_OPTICAL_INTERFACE_ONLY 1\n");
+        source.push_str(QUERY);
+        source.push_str("\n#define TI_POINT_PARAM(i) asfloat(TI_RAW(43u+(i)))\n#define TI_POINT_COUNT (TI_RAW(41u).x)\n#define TI_POINT_ROW(i) TI_RAW(51u+(i))\n#define TI_POINT_WORD(i) TI_RAW_WORD(51u,i)\n");
+        if let Some(code) = point {
+            writeln!(
+                source,
+                "\n{}\n{}",
+                code.emission.unwrap_or_default(),
+                code.path
+            )
+            .unwrap();
+        }
+        source.push_str(material::PATH_SURFACE);
+        source.push_str(light_distribution::ADDRESS);
+        source.push_str(shared!("env_draw"));
+        source.push_str(shared!("emitter_map"));
+        source.push_str(shared!("light_segment"));
+        source.push_str(shared!("nee_global"));
+        source.push_str(shared!("media"));
+        source.push_str(shared!("medium_transport"));
+        source.push_str(shared!("bsdf"));
+    } else {
+        source.push_str("\n// TI_SCENE_FUNCTIONS\n");
+        if stage == Samples {
+            source.push_str(light_distribution::ADDRESS);
+            source.push_str(shared!("nee_global"));
+        }
+    }
+    source.push_str(shader!("frame/uniforms"));
+    if scene {
+        source.push_str(shader!("frame/surface"));
+        source.push_str(shader!("direct/connection"));
+    }
+    if stage.grid() {
+        source.push_str(shader!("split/layout"));
+    }
+    if matches!(stage, Probe(_) | Optics(..)) {
+        source.push_str(shader!("optical/screen"));
+        source.push_str(shader!("optical/transport"));
+    }
+    if matches!(
+        stage,
+        ShadowSignal
+            | DiffuseSignal
+            | Resolve(true)
+            | Compose(true)
+            | Ambient(true, _)
+            | Base { diffuse: true, .. }
+    ) {
+        source.push_str(shader!("reconstruction/nrd"));
+    }
+    source.push_str(match stage {
+        Samples => shader!("direct/presample"),
+        GBuffer(_) | Direct(_) => shader!("direct/resample"),
+        ShadowSignal | DiffuseSignal => shader!("reconstruction/lighting"),
+        Ambient(..) => shader!("visibility/ambient"),
+        Clear | Seed | Ascend | Descend => shader!("split/allocation"),
+        Probe(_) => shader!("split/trace"),
+        Deposit => shader!("split/deposit"),
+        Merge | Convolve | Lookup => shader!("split/integrate"),
+        Base { .. } => shader!("frame/lighting"),
+        Optics(..) => shader!("optical/reflections"),
+        Resolve(_) | Compose(_) => shader!("optical/composite"),
+        Temporal | Guides(_) | Reconstructed => shader!("reconstruction/display"),
+    });
+    let body = format!(
+        "if(all(p<uint2({}u,{}u))) {label}(p);\n}}\n",
+        size[0], size[1]
+    );
+    let launch = if stage.buffer_only() {
+        Launch::BufferUpdate
+    } else if features.ray_generation {
+        Launch::RayGeneration
+    } else {
+        Launch::Compute("")
+    };
+    let program = lighting_kernel(
+        size,
+        &inputs,
+        &resident::prelude(&source),
+        launch,
+        &body,
+        layout,
+    )?;
+    // The source entry and the native execution metadata form one ABI
+    // [H16]. DispatchRaysIndex must be compiled as a library entry.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    if features.ray_generation {
+        use crate::native::runtime::program_shader::KernelExecution;
+        use crate::shared::shader::ShaderKernelCode;
+        let mut rays = program;
+        for pass in std::rc::Rc::make_mut(&mut rays.passes) {
+            if let ShaderKernelCode::Source { execution, .. } = &mut pass.kernel.code {
+                *execution = KernelExecution::RayGeneration;
+            }
+        }
+        return Ok(rays);
+    }
+    Ok(program)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::native::runtime::program_shader::{dxc, pipeline};
+    #[test]
+    fn hybrid_reprojected_light_reservoirs_compile_for_both_traversals() {
+        for software in [true, false] {
+            let layout = Layout {
+                meshes: 2,
+                software,
+                opacity: true,
+                masks: 1,
+                pages: 1,
+                transport_masks: true,
+                ..Default::default()
+            };
+            for stage in [Pass::GBuffer(true), Pass::Direct(true), Pass::Samples] {
+                let kind = LightingTypes {
+                    proposals: Proposals::Pool,
+                    ..Default::default()
+                }
+                .for_pass(stage);
+                check(
+                    &build(stage, [64, 48], layout, None, kind).unwrap(),
+                    stage.function().1,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hybrid_split_stages_compile_for_both_targets() {
+        for stage in [
+            Pass::Clear,
+            Pass::Seed,
+            Pass::Ascend,
+            Pass::Descend,
+            Pass::Probe(true),
+            Pass::Deposit,
+            Pass::Merge,
+            Pass::Convolve,
+            Pass::Lookup,
+        ] {
+            let scene = Layout {
+                meshes: 1,
+                software: true,
+                ..Default::default()
+            };
+            let kernel = build(stage, [73, 51], scene, None, LightingTypes::default()).unwrap();
+            check(&kernel, stage.function().1);
+        }
+    }
+
     #[test]
     fn hybrid_proposals_follow_the_pass_and_execution_mode() {
         let pooled = LightingTypes {
@@ -186,6 +714,7 @@ mod tests {
                 Pass::Probe(false),
                 Pass::Probe(true),
                 Pass::Merge,
+                Pass::ShadowSignal,
                 Pass::DiffuseSignal,
                 Pass::Base {
                     diffuse: true,

@@ -1,0 +1,147 @@
+
+// H6. A canonical sample is (emitter index, unit square). The mapping
+// to a solid angle is evaluated at the actual receiver on every replay.
+struct SampleH {
+    uint light;
+    float2 uv;
+};
+struct Incident {
+    float3 irradiance;
+    float3 glossy;
+    float3 dir;
+    float distance;
+    uint2 end;
+};
+SampleH make_sample(uint key,float2 uv){
+    SampleH s;s.light=key;s.uv=uv;return s;
+}
+float3 diffuse_response(SurfaceH s,float cosine){
+    return cosine>=0?(1-s.back)*cosine:s.back*s.back_color*(-cosine);
+}
+float sample_target(Incident v,Patch s){
+    float3 x=diffuse_h(s.m,s.v)*v.irradiance+v.glossy;
+    return max(0,ti_luma(x));
+}
+Incident evaluate_connection(Patch s,float3 dir,float3 flux,float t,uint2 end,bool finite_gloss){
+    Incident result=(Incident)0;
+    float cos_base=dot(s.ng,dir);
+    float cos_shading=dot(s.m.n,dir);
+    if(cos_shading*cos_base<=0 && (s.m.flags&SURFACE_CURVED)==0)return result;
+    result.dir=dir;
+    result.distance=t;
+    result.end=end;
+    result.irradiance=flux*diffuse_response(s.m,cos_shading)/PI_H;
+    if(finite_gloss)result.glossy=flux*spec_response(s,dir);
+    return result;
+}
+
+Incident connection(Patch s,SampleH draw,bool secondary){
+    uint id=draw.light;
+    uint kind=uint(TI_LOAD(emitters,ti_emitter_at(id,0u)).w);
+    if(kind==6u && TI_RAW(42u).w!=0u){
+        // The Jacobian cancels cosine for the constant sky. Two-sided
+        // receivers pick a hemisphere in proportion to the corresponding lobe.
+        float weight=s.m.back;
+        bool rear=draw.uv.x<weight;
+        float p=rear?weight:1-weight;
+        float2 uv=float2((draw.uv.x-(rear?0:weight))/max(1.e-20,p),draw.uv.y);
+        float3 dir=cosine_h(saturate(uv),rear?-s.m.n:s.m.n);
+        float pdf=p*abs(dot(s.m.n,dir))/PI_H;
+        return evaluate_connection(s,dir,sky_color(dir)/max(1.e-20,pdf),INF_H,~0u,secondary||!optical_lobe(s.m));
+    }
+    TiEmitterRay r=ti_light_ray(id,kind,s.x,draw.uv-.5);
+    if(r.distance_to_light<=0||r.cone<=0)return (Incident)0;
+    float intensity=r.density>0?rcp(r.density):kind==0u?1:rcp(max(1.e-20,r.distance_to_light*r.distance_to_light));
+    float3 color=r.emission;
+#if TI_POINT_PROGRAM
+    if(kind==6u)color=ti_program_sky(r.direction,color);
+#endif
+    // An intersectable emitter is evaluated by the reflection estimator
+    // when that estimator owns the lobe. Analytic emitters always need NEE.
+    bool nee=kind<4u||secondary||!optical_lobe(s.m);
+    return evaluate_connection(s,r.direction,color*(intensity*r.cone),r.distance_to_light,r.endpoint,nee);
+}
+
+#if HY_SHEET_GUIDES
+// The shared visibility traversal multiplies candidate sheet transmission
+// without imposing a traversal order. Covered and uncovered areas enter once.
+float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 direction,float distance){
+    float opacity=saturate(ti_coverage(id.x,id.y,uv,false));
+    if(opacity==0)return 1;
+    TiHit h=(TiHit)0;
+    h.t=distance; h.obj=id.x; h.prim=id.y; h.uv=uv;
+    ti_resolve_geometry(h,direction,true);
+    SurfaceH m=decode_hit(h,-direction,0).m;
+    float3 filter=0;
+    if((m.flags&SURFACE_SHEET)!=0 && m.glass>0){
+        float f=transmitted_h(saturate(dot(-direction,m.n)),1/m.ior);
+        filter=(1-glass_f(f,m))*saturate(m.albedo)*m.glass*(1-m.metal);
+    }
+    return lerp(1,filter,opacity);
+}
+#endif
+float3 visibility_rgb(Patch s,Incident light){
+    if(light.distance<=0)return 0;
+#if HY_SHEET_GUIDES
+    TiShadowSheet sheets=ti_shadow_sheet(true);
+    float coverage=ti_trace_transmittance(s.x,light.dir,0,light.distance,s.primitive,light.end,255u,s.ng,false,true,sheets);
+    return sheets.tint*coverage;
+#else
+    return ti_transmittance(s.x,light.dir,0,light.distance,s.primitive,light.end,255u,s.ng,false,true);
+#endif
+}
+float visibility_h(Patch s,Incident light){
+    if(light.distance<=0)return 0;
+    return ti_transmittance(s.x,light.dir,0,light.distance,s.primitive,light.end,255u,s.ng,false,true);
+}
+Incident key_connection(Patch s,float2 u){
+    if(KEY_COLOR.w==0)return (Incident)0;
+    float radius=KEY_AXIS.w;
+    float3 d=KEY_AXIS.xyz;
+    float weight=1;
+    if(radius>0){
+        float cap=2*pow(sin(.5*radius),2);
+        float h=cap*u.x;
+        d=around_h(d,float3(azimuth(u.y)*sqrt(h*(2-h)),1-h));
+        // Directional light is specified as normal irradiance.
+        weight=rcp(1-.5*cap);
+    }
+    return evaluate_connection(s,d,KEY_COLOR.rgb*weight,INF_H,~0u,true);
+}
+SampleH choose_light(uint2 pixel,uint stream,uint i,out float inv){
+#if LIGHT_POOL
+    uint index=mix_h(dimension_seed(pixel,stream)+i);
+    float4 record=TI_LOAD(light_pool,uint2(index&255u,(index>>8)&255u));
+    inv=record.w;
+    return make_sample(uint(record.x),record.yz);
+#else
+    float2 u=sample_square(pixel,stream,i);
+    float2 q=sample_square(pixel,stream+1u,i);
+    uint key=ti_static_draw(light_distribution,LAMPS.x,q.x,inv,LAMPS.y);
+    return make_sample(key,u);
+#endif
+}
+float3 sum_incident(Patch s,Incident light){
+    return diffuse_h(s.m,s.v)*light.irradiance+light.glossy;
+}
+// A probe or optical ray has no screen-space reservoir at its new receiver.
+// Draw independently there. The sampling measure is the same as at the lens.
+float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool include_emission){
+    float3 L=include_emission?s.m.emit:0;
+    if((s.m.flags&SURFACE_FLAT)!=0)return L;
+    if(KEY_COLOR.w!=0){
+        Incident k=key_connection(s,sample_square(pixel,stage+3u,sample_id));
+        L+=sum_incident(s,k)*visibility_rgb(s,k);
+    }
+    [loop]for(uint i=0;i<LAMPS.y;++i){
+        Incident delta=connection(s,make_sample(i,.5),true);
+        L+=sum_incident(s,delta)*visibility_rgb(s,delta);
+    }
+    if(LAMPS.x>LAMPS.y){
+        float inv;
+        SampleH pick=choose_light(pixel,stage,sample_id,inv);
+        Incident c=connection(s,pick,true);
+        L+=sum_incident(s,c)*(inv*visibility_rgb(s,c));
+    }
+    return sane(L);
+}

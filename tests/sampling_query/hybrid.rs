@@ -1286,7 +1286,9 @@ fn hybrid_gtao_avoids_corner_spokes_and_screen_edge_bleeding() -> Result<()> {
         }
         assert!(
             v(95, 71) > 0.999 && v(183, 28) > 0.999,
-            "edge leak or self shadow"
+            "edge leak or self shadow, foreground {}, background {}",
+            v(95, 71),
+            v(183, 28)
         );
         assert!(v(97, 45) < 0.85, "lost contact darkening");
         let mut peak = 0.0_f32;

@@ -135,9 +135,9 @@ pub struct Cascades {
 impl Default for Cascades {
     fn default() -> Self {
         Self {
-            levels: 3,
-            spacing: 0.5,
-            directions: 8,
+            levels: 4,
+            spacing: 0.03125,
+            directions: 32,
             capacity: 16_384,
         }
     }
