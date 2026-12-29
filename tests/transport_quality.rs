@@ -160,8 +160,10 @@ impl Object {
                 }
                 if matches!(self.kind, Kind::Mist) {
                     mat.ior = 1.;
-                    mat.scatter_color = [0.92; 3];
-                    mat.scatter_distance = 5.5;
+                    // Cycles Volume Scatter alone has sigma_s = sigma_t =
+                    // density * color (D83). The native color is an albedo.
+                    mat.scatter_color = [1.; 3];
+                    mat.scatter_distance = 5.5 / 0.92;
                 }
                 if matches!(self.kind, Kind::Absorb) {
                     mat.ior = 1.;

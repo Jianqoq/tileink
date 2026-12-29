@@ -172,7 +172,11 @@ pub struct Material {
     /// Linear tint multiplying the base color of the back-facing diffuse
     /// lobe. White preserves the front-side color (see D80 in research credits).
     pub diffuse_color: [f32; 3],
+    /// Single-scattering albedo at a sampled medium collision. A white
+    /// albedo scatters without absorption at collisions. Independent
+    /// Beer absorption still uses attenuation_color and attenuation_distance.
     pub scatter_color: [f32; 3],
+    /// Mean free path between collisions, in world metres.
     pub scatter_distance: f32,
     pub maps: [Option<Map>; SLOTS],
     pub shader: Option<std::sync::Arc<super::graph::Graph>>,
