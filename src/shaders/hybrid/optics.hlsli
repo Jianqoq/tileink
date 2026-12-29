@@ -130,6 +130,9 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     // its front reflection is stochastic. Curved/refraction paths and
     // stochastically selected branches cannot use this signal.
     bool straight=transmit && reuse && (m.boundary&6u)==0u;
+    // D93. No random direction, visibility draw or sampled lobe is
+    // allowed in a chain whose directly seen light bypasses REBLUR.
+    bool exact=reuse && hy_delta(m) && !joint && !sampledSheet;
     bool mirror=ti_luma(m.f0)>0.5f;
     float3 beta=1,result=0;
 #if HY_ENCLOSED
@@ -292,7 +295,10 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 #if HY_LOCAL_SAMPLES
         if(separate && step==0u && any(emission>0))emission*=hy_residual(h.obj,firstPos);
 #endif
-        if(local && any(emission>0)) {
+        // Reuse each lobe's two record words only when the endpoint
+        // has no competing response. Keep stochastic light in the filter.
+        bool emitter=!any(hy_diffuse(m)+m.f0>0) && m.transmit==0;
+        if((local || (exact && emitter)) && any(emission>0)) {
             float2 packed=hy_link(HY_IR_BASE,emission);
             if(packed.x>0) {
                 link=float2(-float(uint(packed.x)>>17u),packed.y);
@@ -413,6 +419,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
             if(address==0u || !sampled)direct+=extraLight;
         }
         result+=beta*direct;
+        exact=exact && hy_delta(m) && probability==1;
         if(solidReflection) {
             mayReflectAfterSolid=false;
             reflectNext=true;

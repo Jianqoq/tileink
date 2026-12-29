@@ -670,6 +670,106 @@ fn hybrid_auto_omm_and_exact_cutout_fallback_agree() -> Result<()> {
 
 /// A perfect plane reflects an off-camera white panel behind the
 /// receiver. No direction should see more than its unit radiance.
+// A small light with no other illuminated objects. In a perfect mirror
+// both the black surround and the visible emission are deterministic.
+#[test]
+fn hybrid_reflected_emitter_keeps_its_support_after_reconstruction() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [1., 0.5, 0.],
+            emissive_strength: 1.,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+    ];
+    let instances = [0, 1].map(|i| pbr::Instance {
+        material: i,
+        geometry: &chain,
+        motion_id: i as u64 + 1,
+        model: if i == 0 {
+            Mat4::IDENTITY
+        } else {
+            Mat4::from_translation(Vec3::Z * 2.) * Mat4::from_scale(Vec3::new(0.03, 0.3, 1.))
+        },
+    });
+    let scene = pbr::Scene {
+        instances: &instances,
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(96, 64)?;
+    let view = View {
+        camera: Mat4::from_translation(-Vec3::Z),
+        vertical_fov: 0.6,
+        ..View::default()
+    };
+    let cfg = Settings {
+        specular: Denoiser::Nrd,
+        indirect: Cascades {
+            levels: 1,
+            ..Default::default()
+        },
+        reflections: Some(Reflections {
+            screen_steps: 0,
+            ..Default::default()
+        }),
+        ..direct_only()
+    };
+    let mut renderer = Renderer::new(&ctx);
+    renderer
+        .render(
+            &scene,
+            &target,
+            view,
+            Settings {
+                specular: Denoiser::Off,
+                ..cfg
+            },
+            &[],
+        )?
+        .wait()?;
+    let reference = dev.read_f32(renderer.linear().unwrap())?;
+    assert!(reference[32 * 96 + 48][0] > 0.99 && reference[32 * 96 + 42][0] < 0.001);
+    let mut renderer = Renderer::new(&ctx);
+    for _ in 0..4 {
+        renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
+    }
+    let active = renderer.report().unwrap().specular;
+    if active == Denoiser::Nrd {
+        let pixels = dev.read_f32(renderer.linear().unwrap())?;
+        let l = pixels[32 * 96 + 48];
+        assert!(
+            l[0] > 0.99 && (l[1] - 0.5).abs() < 0.004 && l[2] < 0.001,
+            "center {l:?}"
+        );
+        // Compare against geometric support without coverage jitter.
+        let leak = pixels
+            .iter()
+            .zip(&reference)
+            .filter(|(_, r)| r[0] < 0.001)
+            .map(|(q, _)| q[0])
+            .fold(0., f32::max);
+        assert!(leak < 0.001, "reflected emitter outside its support {leak}");
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hybrid_diffuse_probe_resolves_a_light_in_a_mirror() -> Result<()> {
     let Some((ctx, dev)) = device()? else {

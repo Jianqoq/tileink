@@ -30,6 +30,10 @@ void hy_compose(uint2 p) {
             layer=TI_LOAD(optical,p).rgb;
         // Restore material boundaries after REBLUR. The sharp transmitted
         // emission has already crossed the pane and must be added only once.
+        if(hy_reuse_receiver(m)){
+            float2 reflected=TI_LOAD(optical,p).xy;
+            if(reflected.x<0)layer+=hy_unpack_rgb(reflected.y)*exp2(-reflected.x-64.f);
+        }
         if(hy_reuse_receiver(m) && m.transmit>0 && TI_RAW(20u).w>0) {
             float2 link=TI_LOAD(optical,p).zw;
             if(link.x<=HY_RESPONSE_TAG)reflection*=hy_unpack_rgb(link.y);
