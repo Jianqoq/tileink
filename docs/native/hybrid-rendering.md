@@ -97,6 +97,8 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 **相机光学深度**　可选的 `Reflections::max_optical_bounces` 按连续光学事件计数，包括第一次反射或透射、配对出射和全反射。最后一次仍可看到终点的发光面。未设置时保留原来的有限步数，设置时最多可缩短到一步。透射层数独立约束进入的材料数，漫射探针也有自己的预算。见[资料 D95](research-credits.md)及[光路核对](snapshot-review.md#matched-optical-depth-at-grazing-angles)。
 
+**介质内部的部分反射**　闭合界面在反射和透射都可用时，前三个次级分叉分别计算两侧贡献。每条首交光路最多重走八条路径，仍受原光学深度限制。之后根据两侧的能量选择一侧并除以选择概率。全反射和无折射率差的界面不占用分叉次数。玻璃后的漫射引导只接管穿透光路。见 [D103](research-credits.md) 与[部分反射验证](snapshot-review.md#keeping-the-other-lobe-inside-glass)。
+
 **折射色散**　`Material::dispersion` 表示红、蓝折射率相对中心值的偏移量。另一种输入 `Material::abbe_number` 使用[按 D65 计算的柯西折射率](spectral-calibration.md)。遇到有色散的闭合介质时，在相同相机样本和随机数下分别追踪 RGB，离开介质和内部全反射保留通道。三个端点无法共用单一透射任务或接收面，因此含色散的变体在当前着色器内完成透射。漫反射首交后的间接光也会在遇到有色散的界面时分色，包含独立调度的前向探针。光学路径内执行的漫反射续追沿用已有通道。参见 [D97、D99](research-credits.md)。
 
 **闭合介质的体散射**　表面之间的均匀介质保留未散射透射项和单次散射。开启间接光时还会在介质内按相函数采样方向，沿新的方向计算下一个可见散射点的直接光。每段的散射阶数受当前光学事件后的剩余深度约束，最少保留一次。相函数光线遇到表面停止，不跨表面继续随机游走。见 [D82 和 D101](research-credits.md) 与[解析测试](snapshot-review.md#recovering-light-between-multiple-scatter-points)。

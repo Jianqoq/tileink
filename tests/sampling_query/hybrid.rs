@@ -3826,6 +3826,142 @@ fn interface_box(ctx: &NativeContext) -> Result<Mesh> {
     Ok(Mesh::with_software_queries(ctx, &verts, &indices, None)?)
 }
 
+/// Both camera-side lobes survive the first refracting segment. Returning
+/// from the back interface costs one reflection and another front crossing,
+/// but it never enters a second layer. Compare linear energy before NRD.
+#[test]
+fn hybrid_partial_return_keeps_the_emitter_behind_the_camera() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let glass = interface_box(&ctx)?;
+    let plate = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let box_lod = LodChain::new(&glass);
+    let quad = LodChain::new(&plate);
+    let instance = |material, model| pbr::Instance {
+        material,
+        geometry: if material == 0 { &box_lod } else { &quad },
+        motion_id: material as u64 + 1,
+        model,
+    };
+    let emit = |rgb| pbr::Material {
+        color: [0., 0., 0., 1.],
+        emissive: rgb,
+        emissive_strength: 1.,
+        ..matte()
+    };
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[
+            pbr::Material {
+                specular: 1.,
+                roughness: 0.,
+                transmission: 1.,
+                thickness: 2.,
+                ior: 1.5,
+                ..matte()
+            },
+            emit([1., 0., 0.]),
+            emit([0., 1., 0.]),
+        ],
+        instances: &[
+            instance(0, Mat4::IDENTITY),
+            instance(
+                1,
+                Mat4::from_translation(Vec3::Z * 4.) * Mat4::from_rotation_y(std::f32::consts::PI),
+            ),
+            instance(2, Mat4::from_translation(-Vec3::Z * 2.)),
+        ],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let target = ctx.create_texture(9, 9)?;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        for depth in [2, 3] {
+            let settings = Settings {
+                intersection,
+                view: ViewMode::Transmission,
+                reflections: Some(Reflections {
+                    screen_steps: 0,
+                    transmission_layers: 1,
+                    max_optical_bounces: std::num::NonZeroU32::new(depth),
+                    ..Default::default()
+                }),
+                environment: [0.; 3],
+                ..direct_only()
+            };
+            let view = View {
+                vertical_fov: 0.02,
+                ..View::default()
+            };
+            renderer
+                .render(&scene, &target, view, settings, &[])?
+                .wait()?;
+            let rgb = Vec3::from_slice(&dev.read_f32(renderer.linear().unwrap())?[40]);
+            // T T reaches green. T R T reaches red at the next depth.
+            let expected = Vec3::new(if depth == 3 { 0.04 } else { 0. }, 1., 0.) * 0.96 * 0.96;
+            assert!(
+                (rgb - expected).abs().max_element() < 0.002,
+                "{intersection:?} depth {depth} {rgb} vs {expected}"
+            );
+        }
+    }
+    // A matte receiver activates the rear probe. It owns the transmitted
+    // diffuse signal, but not the partial return toward the red source.
+    let mut materials = scene.materials.to_vec();
+    materials[2] = pbr::Material {
+        color: [0., 1., 0., 1.],
+        specular: 0.,
+        ..matte()
+    };
+    let matte_scene = pbr::Scene {
+        materials: &materials,
+        ..scene
+    };
+    let target = ctx.create_texture(96, 64)?;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let settings = Settings {
+            intersection,
+            diffuse: Denoiser::Nrd,
+            specular: Denoiser::Nrd,
+            indirect: Cascades {
+                levels: 1,
+                ..Default::default()
+            },
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                transmission_layers: 1,
+                max_optical_bounces: std::num::NonZeroU32::new(3),
+                ..Default::default()
+            }),
+            environment: [0.; 3],
+            ..direct_only()
+        };
+        let view = View {
+            vertical_fov: 0.02,
+            ..View::default()
+        };
+        for _ in 0..4 {
+            renderer
+                .render(&matte_scene, &target, view, settings, &[])?
+                .wait()?;
+        }
+        let pixels = dev.read_f32(renderer.linear().unwrap())?;
+        let red = pixels.iter().map(|p| p[0]).sum::<f32>() / pixels.len() as f32;
+        let expected = 0.04 + 0.96 * 0.04 * 0.96;
+        assert!(
+            (red - expected).abs() < 0.004,
+            "{intersection:?} {red} vs {expected}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// Enter on +Z, turn at +X and +Y under total internal reflection,
 /// leave on -Z. Only this path reaches the small emitter at (-.3,-.08).
 #[test]

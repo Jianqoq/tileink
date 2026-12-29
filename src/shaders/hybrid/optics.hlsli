@@ -120,16 +120,26 @@ float hy_survival(HySurface next,float3 beta) {
     float3 bound=beta*next.color*((1-next.metal)*next.transmit);
     return clamp(max(bound.r,max(bound.g,bound.b))*16,0.125f,1);
 }
-float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,
+// D103. A route records the secondary glass interfaces that reflected.
+// Route zero transmits whenever possible. Replaying a prefix enables a
+// bounded split without a separate media stack and hit record per child.
+#define HY_SPLIT_GLASS (HY_ENCLOSED && !HY_REFLECT_FIRST)
+bool hy_split_glass(HySurface m) {
+    return (m.boundary&2u)!=0u && m.transmit>0 && m.metal<1 && hy_trace_specular(m);
+}
+float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,
+                 bool rearOwned,uint route,inout uint pending,out float3 sharp,
                  inout uint seed,out float distance,out float source,out float2 link,out float2 reflectedResponse
 #if HY_DISPERSION
-                 ,uint band,out bool dispersed,out float3 exactLight
+                 ,uint band,out bool dispersed
 #endif
                  ) {
 #if HY_DISPERSION
     dispersed=false;
-    exactLight=0;
 #endif
+    sharp=0;
+    uint split=1u;
+    uint rearSeed=hy_seed(p,0xa1c569afu)+2u*0x9e3779b9u;
     link=0;
     reflectedResponse=0;
     bool mirrorResponse=!transmit && !joint && hy_mirror_demodulation(m);
@@ -209,6 +219,44 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         float3 d;
         bool through=(transmit||step>0) && !reflectNext;
         reflectNext=false;
+#if HY_SPLIT_GLASS
+        if(step!=0u && through && f>0 && f<1 && hy_split_glass(m)) {
+            // At most eight walks per primary lobe. TIR and matched
+            // interfaces cost an event but do not consume a split.
+            if(split<8u) {
+                // A longer continuation can only be created after the
+                // last requested reflection, never on a shared prefix.
+                if(split>route)pending|=1u<<(route|split);
+                if((route&split)!=0u) {
+                    through=false;
+                    reflected=true;
+                    rearOwned=false;
+                    if(route<2u*split) {
+                        // The parent already counted every source on this
+                        // prefix, including volume scattering and emission.
+                        result=0;
+                        sharp=0;
+                        link=0;
+                    }
+                    // The shared prefix must replay the same microfacets
+                    // even when this route schedules a later reflection.
+                    seed=hy_hash(seed^(route&(2u*split-1u)));
+                }
+                split*=2u;
+            }else {
+                // Beyond three decisions sample one of the two lobes to
+                // bound the work. Keep the actual branch probability.
+                float r=ti_luma(hy_interface(m,vh,m.transmit,f));
+                float t=(1-m.metal)*m.transmit*(1-f)*ti_luma(m.color);
+                float q=r/max(1.e-30f,r+t);
+                through=hy_next(seed)>=q;
+                beta/=(through?1-q:q);
+                reflected=reflected || !through;
+                rearOwned=rearOwned && through;
+                exact=false;
+            }
+        }
+#endif
         bool embedded=media.depth>0u;
         if(through) {
             bool tir=volume && cosT==0 && eta>1;
@@ -311,6 +359,15 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
             break;
         }
 #endif
+#if HY_SPLIT_GLASS
+        if(rearOwned) {
+            // The probe already integrated the all-transmission path.
+            // Replay its normals for the prefix and add only child lobes.
+            if(!follow)break;
+            micro=hy_micro(m,v,hy_draw(rearSeed));
+            continue;
+        }
+#endif
         bool local=straight && step==0u && m.transmit==0;
         float3 emission=beta*m.emission;
 #if HY_LOCAL_SAMPLES
@@ -320,9 +377,9 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // has no competing response. Keep stochastic light in the filter.
         bool emitter=!any(hy_diffuse(m)+m.f0>0) && m.transmit==0;
         if((local || (exact && emitter)) && any(emission>0)) {
-#if HY_DISPERSION
-            if(dispersed){
-                exactLight+=emission;
+#if HY_SPLIT_GLASS || HY_DISPERSION
+            if(!local){
+                sharp+=emission;
                 emission=0;
             }else
 #endif
@@ -395,14 +452,20 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // A sharp reflection can reveal receivers absent from the primary
         // reservoir. Choose a proposal at this hit and keep the shadow budget.
         bool reflectedReceiver=!through && step==0u && sourceRoughness<0.08f;
+        bool traced=glossy || solidReflection;
+#if HY_SPLIT_GLASS
+        // A surviving branch now samples visible emitters with the
+        // reflection lobe. Leave analytic sources with NEE.
+        traced=traced || (follow && hy_split_glass(m));
+#endif
         float3 direct;
 #if HY_VOLUME
         if(media.depth>0u && ti_volume(media).rate>0)
-            direct=hy_volume_surface(media,h,m,v,seed,glossy || solidReflection,irradiance);
+            direct=hy_volume_surface(media,h,m,v,seed,traced,irradiance);
         else
 #endif
             direct=hy_sample_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse,
-                                     irradiance,glossy || solidReflection,traceEmitters,reflectedReceiver);
+                                     irradiance,traced,traceEmitters,reflectedReceiver);
         bool enclosed=false;
 #if HY_ENCLOSED
         enclosed=TI_RAW(0u).w!=0u && (media.depth>0u || (refracted && crossed>0u));
@@ -420,7 +483,9 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         }
 #endif
         uint address=0;
-        if(reuse && !enclosed && !local && !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {
+        // Only the original branch has space for an irradiance link.
+        // Side paths retain their own unmodified direct estimates.
+        if(route==0u && reuse && !enclosed && !local && !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {
             uint a=hy_claim_irradiance(m,h.position);
             if(a!=0u) {
                 link=hy_link(a,beta*hy_diffuse(m));
@@ -469,6 +534,66 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     }
     return hy_clean(result);
 }
+float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,bool rearOwned,
+                 inout uint seed,out float distance,out float source,out float2 link,out float2 reflectedResponse
+#if HY_DISPERSION
+                 ,uint band,out bool dispersed,out float3 exactLight
+#endif
+                 ) {
+    uint start=seed,pending=1u;
+    float3 sum=0,sharp=0;
+    distance=source=0;
+    link=reflectedResponse=0;
+#if HY_DISPERSION
+    dispersed=false;
+    exactLight=0;
+#endif
+#if HY_SPLIT_GLASS
+    [loop]while(pending!=0u){
+        // Bit k indicates a pending walk whose lobe choices are the
+        // binary digits of k. New entries always have a higher index.
+        uint route=firstbitlow(pending);
+        pending&=pending-1u;
+#else
+    {
+        uint route=0u;
+#endif
+        uint rng=start;
+        float len,kind;
+        float2 record,response;
+        float3 emission;
+        bool splitBand=false;
+        sum+=hy_follow_one(p,h,m,v,micro,transmit,joint,sampledSheet,
+                          rearOwned,route,pending,emission,rng,len,kind,record,response
+#if HY_DISPERSION
+                          ,band,splitBand
+#endif
+                          );
+#if HY_DISPERSION
+        dispersed=dispersed || splitBand;
+#endif
+        sharp+=emission;
+        if(route==0u){
+            seed=rng;
+            distance=len;
+            source=kind;
+            link=record;
+            reflectedResponse=response;
+        }
+    }
+#if HY_DISPERSION
+    if(dispersed && link.x==0)exactLight=sharp;
+    else
+#endif
+    if(any(sharp>0)){
+        float2 packed=hy_link(HY_IR_BASE,sharp);
+        if(packed.x>0 && link.x==0)
+            link=float2(-float(uint(packed.x)>>17u),packed.y);
+        else sum+=sharp;
+    }
+    return hy_clean(sum);
+}
+
 void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     float4 links=0;
     float3 r=0,t=0;
@@ -496,6 +621,7 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     float transHit=0;
     uint first=spec?0u:1u,last=glass?1u:0u;
     float3 rear=0;
+    bool replaced=false;
 #if HY_FILTERED
     if(hy_rear_candidate(m)) {
         float4 sampleBehind=TI_LOAD(bounce_ray,p);
@@ -507,6 +633,12 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
                 first=1u;
                 links.w=-1;
             }
+#if HY_SPLIT_GLASS
+            if(m.transmit>0) {
+                replaced=true;
+                last=1u;
+            }
+#endif
             rear=sampleBehind.rgb;
         }
     }
@@ -542,7 +674,7 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
             float2 record,factor;
             bool dispersed;
             float3 exact;
-            float3 rgb=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,rng,
+            float3 rgb=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,replaced && branch==1u,rng,
                                  depth,endpoint,record,factor,band,dispersed,exact);
             if(i==0u){
                 seed=rng;len=depth;kind=endpoint;link=record;response=factor;
@@ -558,7 +690,7 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
             else value+=sharp;
         }
 #else
-        float3 value=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,seed,len,kind,link,response);
+        float3 value=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,replaced && branch==1u,seed,len,kind,link,response);
 #endif
         if(branch==0u) {
             r=value;hit=len;source=kind;links.xy=link;
