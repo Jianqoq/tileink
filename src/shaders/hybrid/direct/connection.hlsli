@@ -35,6 +35,64 @@ Incident evaluate_connection(Patch s,float3 dir,float3 flux,float t,uint2 end,bo
     return result;
 }
 
+// D86, H29. Reuse Tileink's solid-angle proposal for fresh secondary
+// mesh-light draws. Screen-space reservoir replay keeps area samples.
+struct MeshConeH {
+    float3 corner;
+    float3 edge_u;
+    float3 edge_v;
+    float half_angle;
+};
+
+MeshConeH mesh_cone_h(uint key,uint kind,float3 receiver){
+    MeshConeH cone;
+    cone.edge_u=TI_LOAD(emitters,ti_emitter_at(key,2u)).xyz;
+    cone.edge_v=TI_LOAD(emitters,ti_emitter_at(key,3u)).xyz;
+    float3 center=TI_LOAD(emitters,ti_emitter_at(key,1u)).xyz-receiver;
+    cone.corner=center-(cone.edge_u+cone.edge_v)/3;
+    float3 b=cone.corner+cone.edge_u,c=cone.corner+cone.edge_v;
+    float det=dot(cone.corner,cross(cone.edge_u,cone.edge_v));
+    float la=length(cone.corner),lb=length(b),lc=length(c);
+    float norm=la*lb*lc;
+    float denom=norm+lc*dot(cone.corner,b)+la*dot(b,c)+lb*dot(c,cone.corner);
+    float angle=atan2(abs(det),denom);
+    // Classify the stable angular range before drawing either variate.
+    // Reverse evaluation uses exactly the same classification.
+    cone.half_angle=angle>=.00015f&&angle<=3.11f&&norm>0&&
+        (det<0||kind==5u)?angle:0;
+    return cone;
+}
+
+TiEmitterRay draw_mesh_cone(uint key,MeshConeH cone,float2 xi){
+    float3 a=normalize(cone.corner);
+    float3 b=normalize(cone.corner+cone.edge_u);
+    float3 c=normalize(cone.corner+cone.edge_v);
+    float3 tangent=normalize(cross(cross(a,c),a));
+    // Invert the area of the spherical subtriangle ABE, with E on AC.
+    // Then draw uniformly in the cosine along the great circle BE.
+    float sine,cosine;
+    sincos(cone.half_angle*xi.x,sine,cosine);
+    float x=abs(dot(cross(a,b),tangent))*cosine-dot(b,tangent)*sine;
+    float y=.5f*dot(a+b,a+b)*sine;
+    float3 end=((x*x-y*y)*a+2*x*y*tangent)/max(x*x+y*y,1.e-30f);
+    float mu=clamp(1-xi.y*(1-dot(b,end)),-1,1);
+    float3 direction=mu*b+sqrt(saturate((1-mu)*(1+mu)))*unit_h(cross(cross(b,end),b),0);
+    float3 cross_ray=cross(cone.corner,direction);
+    float det=dot(direction,cross(cone.edge_u,cone.edge_v));
+    if(det==0)return (TiEmitterRay)0;
+    float2 bary=max(0,float2(dot(cone.edge_v,cross_ray),-dot(cone.edge_u,cross_ray))/det);
+    bary/=max(1,bary.x+bary.y);
+    float3 delta=cone.corner+bary.x*cone.edge_u+bary.y*cone.edge_v;
+    TiEmitterRay ray=(TiEmitterRay)0;
+    ray.distance_to_light=length(delta);
+    ray.direction=unit_h(delta,b);
+    ray.emission=TI_LOAD(emitters,ti_emitter_at(key,0u)).xyz;
+    ray.density=rcp(2*cone.half_angle);
+    ray.cone=1;
+    ti_mesh_endpoint(key,bary,ray);
+    return ray;
+}
+
 Incident connection(Patch s,SampleH draw,bool secondary,out float emitter_pdf){
     emitter_pdf=0;
     uint id=draw.light;
@@ -50,7 +108,11 @@ Incident connection(Patch s,SampleH draw,bool secondary,out float emitter_pdf){
         emitter_pdf=p*abs(dot(s.m.n,dir))/PI_H;
         return evaluate_connection(s,dir,sky_color(dir)/max(1.e-20,emitter_pdf),INF_H,~0u,secondary||!optical_lobe(s.m));
     }
-    TiEmitterRay r=ti_light_ray(id,kind,s.x,draw.uv-.5);
+    MeshConeH cone=(MeshConeH)0;
+    if(secondary&&(kind==4u||kind==5u))cone=mesh_cone_h(id,kind,s.x);
+    TiEmitterRay r;
+    if(cone.half_angle>0)r=draw_mesh_cone(id,cone,draw.uv);
+    else r=ti_light_ray(id,kind,s.x,draw.uv-.5);
     if(r.distance_to_light<=0||r.cone<=0)return (Incident)0;
     float intensity=r.density>0?rcp(r.density):kind==0u?1:rcp(max(1.e-20,r.distance_to_light*r.distance_to_light));
     float3 color=r.emission;

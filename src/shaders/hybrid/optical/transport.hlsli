@@ -106,12 +106,16 @@ float mesh_weight_h(PathH a,TiHit hit){
     uint2 range=TI_POINT_ROW(TI_POINT_COUNT+half_page.y+rank).xy;
     if(hit.prim>=range.y)return 1;
     uint key=range.x+hit.prim;
-    float3 u=TI_LOAD(emitters,ti_emitter_at(key,2u)).xyz;
-    float3 v=TI_LOAD(emitters,ti_emitter_at(key,3u)).xyz;
-    float projected=-.5*dot(a.dir,cross(u,v));
-    if(TI_LOAD(emitters,ti_emitter_at(key,0u)).w==5)projected=abs(projected);
-    if(projected<=0)return 1;
-    float density=hit.t*hit.t/projected;
+    uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0u)).w);
+    MeshConeH cone=mesh_cone_h(key,kind,a.org);
+    float density;
+    if(cone.half_angle>0)density=rcp(2*cone.half_angle);
+    else{
+        float projected=-.5*dot(a.dir,cross(cone.edge_u,cone.edge_v));
+        if(kind==5u)projected=abs(projected);
+        if(projected<=0)return 1;
+        density=hit.t*hit.t/projected;
+    }
     return isfinite(density)?ti_power(a.pdf.x,emitter_mass_h(key)*density):1;
 }
 // A probe or optical ray has no screen-space reservoir at its new receiver.

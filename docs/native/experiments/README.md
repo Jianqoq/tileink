@@ -20,6 +20,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 |---|---|
 | 重建分支首版、双后端 1080p、68 个场景和未通过项 | [混合光追重建检查点](hybrid-rebuild-v1.md) |
 | 混合光追的天空、网格灯与粗糙镜面二次反射，白炉与地面亮斑 | [二次光照与探针重建](hybrid-probe-lighting.md) |
+| 混合光追二次命中的近距离网格灯，绿墙亮斑 | [立体角采样和双后端验证](hybrid-near-mesh-light.md) |
 | 全路径追踪、太阳与点光源、曲面明暗交界台阶 | [全路径曲面明暗交界](path-shadow-terminator.md)。检查凸曲面的相邻面、真实同网格挡片和有限光源端点。 |
 | 混合光追与路径追踪同机位性能，ReSTIR DI、间接光、反射滤波 | [Lumenfold 庭院双后端](hybrid-garden-performance.md) |
 | Bistro、3D 画质修复前后 GPU 帧时、混合光追描述符容量 | [同回放短测与修复](bistro-snapshot-cost.md) |
