@@ -63,3 +63,51 @@ RTX 4090, driver 621.47. 1080p fixed poses, the default hybrid reconstruction wi
 The horizontal metric uses the largest positive excess above both neighboring rows, averaged over a span of 104 pixels. It is a diagnostic, not a rule that horizontal highlights are wrong. The low-level far-field assertion compares to a known diffuse solution. It exercises hardware and software queries, deliberately fills the coarsest level, and retains all existing limits. Four other focused checks for occlusion, split continuity, changing surfaces and parallel planes pass on both APIs. A diagnostic typo was corrected before sampling. Two older one-level mirror lighting checks have failures predating this change. They remain visible with their original limits.
 
 The isolated views and 11 affected production scenes were reviewed across both APIs. Single-frame RGB MAE moved from 1.228 to 1.221 on DX12 and 1.176 to 1.226 on Vulkan for the horizon. For `glass_caustic` it rose from 0.680 to 0.816 and 0.663 to 0.837 respectively. The ground caustic in that test remains visible. Continue evaluating the estimator separately from allocation. With the allocation correction alone the horizon still occasionally reached 37.38 DX12 and 16.94 Vulkan in ground linear luma, so those white patches cannot be considered resolved at this stage.
+
+## Glossy probe footprints
+
+### Residual after allocation
+
+Base revision `5cee3fe6` includes the parent-link and pixel-footprint fixes. The bright strip in `atmosphere_horizon` and the bright patches below the spheres in `atmosphere_day` and `hdr_spot` move between frames. The second screenshot comparing two hybrid versions captures a residual patch after the allocation fix. The raw diffuse probe signal produces the patch before denoising or AA. Tagging secondary hits found bright contributions from both the conductor and the ordinary glossy dielectric. A daytime peak at (1615,921) contained 8.3926 from the dielectric and none from the conductor. At another pixel, (382,974), the conductor provided 4.69 from next-event estimation and 0.895 from continuation. Individual bright sky samples had sky radiance divided by solid-angle density of about 100–180. These diagnostic values are for the selected lookups.
+
+A sparse diffuse probe traces one direction per eligible receiver. Its angular bin and spatial footprint cover a much larger region than a narrow secondary GGX lobe. A large sample of that lobe can be reconstructed over a whole cell. This persists after using a correct MIS weight. PBRT §13.4 and Weier et al. discuss the variance of glossy paths after scattering. Tokuyoshi and Kaplanyan describe adding projected normal variance to the GGX distribution. Akenine-Möller et al. describe propagating the ray footprint. Consulted work and alternatives are listed in [H27](../research-credits.md).
+
+Tileink independently estimates a GGX lobe averaged over the probe's directional footprint at the first rough, non-transmitting glossy hit. A base bin covers solid angle 4π/N. For an equal-area spherical cap the slope disk has radius squared 1/(N−1), with per-axis variance equal to one quarter of radius squared. The second term projects the existing normal derivatives onto the footprint at the hit distance. The sum contributes to squared GGX alpha. The filter caps the new alpha at 0.3 and retains the original roughness when it already exceeds the cap. NEE evaluation and glossy continuation use the same filtered lobe in the probe. Camera-visible specular shading, delta events and dielectric transmission retain their original roughness. The filter is a finite-footprint approximation and broadens some real indirect highlights. It introduces no rays, history reads or extra visibility queries.
+
+### Controlled comparisons
+
+Same machine, fixed poses and optical depth as the storage comparison. DX12 616 and Vulkan diagnostic readbacks, frames 30–125. Ground metrics exclude projected spheres. The HDR region uses the floor below the left sphere. Units are linear luminance before display mapping.
+
+| Measurement | DX12 allocation fix → with filter | Vulkan allocation fix → with filter |
+| --- | ---: | ---: |
+| Horizon ground peak, P95 | 8.3867 → 1.0938 | 6.0175 → 1.0971 |
+| Horizon ground peak, maximum | 37.3775 → 1.1026 | 16.9396 → 1.1044 |
+| Day ground peak, P95 | 3.8988 → 1.4043 | 5.2539 → 1.4016 |
+| HDR floor, average per-pixel temporal standard deviation | 0.01564 → 0.00055 | 0.01469 → 0.00054 |
+
+The angular-only trial already reduced the remaining secondary peaks. Adding the projected normal term helped curved objects. In isolated trials without the projected-area allocation change, the filtered HDR floor standard deviation reached 0.00063 DX12 and 0.00069 Vulkan, while the horizon still showed long bands. With live parent links and the glossy filter but the older spatial levels, the line metric P95 fell to around 0.002 on both APIs, yet other bright ground residuals remained. The combined tests support keeping the allocation fix and the finite-footprint filter. Sample-space partitioning, specular-manifold search and bidirectional resampling were considered for their long paths but were not implemented.
+
+### Production shader repeat
+
+The right side of the supplied daylight screenshot matches the allocation-only DX12 PNG to 0.126 display levels per channel after scaling to the screenshot. The left side matches the earlier MIS-only DX12 image to 0.129. A second 96-frame readback loaded the final shader files. The horizon ground maximum was 1.1032 on DX12 and 1.1110 on Vulkan. Daylight P95 was 1.3997 and 1.4071. The HDR floor standard deviation was 0.00056 and 0.00060. One DX12 HDR frame retained a small peak of 0.1884. The highlight on the metal sphere remains visible in both atmosphere cases.
+
+A second regression uses a unit directional light, a rough conductor and an unobstructing Lambertian receiving plane. Over eight sequences the allocation-only build reported software mean 0.66476 and peak 2.14367. It failed the energy range and bright-cell bounds. With the filter the means on DX12 SW / HW are 0.79019 / 0.78915, and peaks are 0.81932 / 0.83680. The target mean is one for lossless infinite parallel planes. The remaining difference is visible in the finite probe reconstruction. White-furnace and second-glossy-surface mirror regressions additionally check the camera paths. The legacy view-specific glossy cap failure is unchanged on DX12 at mean 1.03569 and RMS 3.90842 (see the original hybrid sweep). The new test covers diffuse probe output rather than that optical pass.
+
+Vulkan ran the same new regression. SW / HW means were 0.79104 / 0.79287 and peaks 0.81392 / 0.83812. Five targeted checks passed on each API. The sixth was the legacy camera-reflection glossy cap check described above. Release Clippy completed with the existing repository warnings.
+
+The following comparisons use the normal snapshot test at native 1080p against the fixed Cycles 8192 SPP references. The filter can change the spatial footprint of a real indirect highlight and some errors rise slightly. The dark area's intermittent green streak in the all-diffuse `bounce` scene was present in both allocators' replays and requires a separate mesh-light sampling fix. This scene has no eligible glossy probe hit, so its single-frame differences do not support attributing the green streak to the filter.
+
+| 1080p scene | DX12 RGB MAE | Vulkan RGB MAE |
+| --- | ---: | ---: |
+| atmosphere_day | 1.7888 → 1.7735 | 1.7747 → 1.7775 |
+| atmosphere_horizon | 1.2209 → 1.0013 | 1.2262 → 1.0036 |
+| atmosphere_haze | 1.1936 → 1.2032 | 1.1919 → 1.2028 |
+| hdr_spot | 1.5836 → 1.5686 | 1.5444 → 1.5639 |
+| skinned_mirror_shadow | 2.5602 → 2.5607 | 2.5697 → 2.5500 |
+| indirect_far_field | 0.5194 → 0.5170 | 0.5194 → 0.5193 |
+| glass_caustic | 0.8155 → 0.8427 | 0.8374 → 0.8360 |
+| glass_dispersion_caustic | 4.6683 → 4.4797 | 4.5846 → 4.5091 |
+| vitrine_water | 13.7406 → 13.7091 | 13.7242 → 13.6969 |
+| bounce | 5.9046 → 5.8973 | 6.0043 → 5.8880 |
+| room | 11.2627 → 11.2290 | 11.2166 → 11.3283 |
+| indirect_wall_leak | 7.8643 → 7.8950 | 7.8868 → 7.8665 |

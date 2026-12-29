@@ -11,6 +11,9 @@ struct Boundary {
     float dispersion;
     TiVolume volume;
     uint material;
+#if STAGE_trace_sample
+    float normal_change_sq;
+#endif
 };
 
 TiHit primary_hit(uint2 p){
@@ -62,7 +65,11 @@ Patch decode_hit(TiHit h,float3 v,float diameter,bool camera,out Boundary glass)
         m.albedo=0;m.glass=0;m.spec=0;m.metal=0;
         m.flags|=SURFACE_FLAT;
     }
-    if(dot(dn[0],dn[0])+dot(dn[1],dn[1])>1e-16)m.flags|=SURFACE_CURVED;
+    float normal_change_sq=dot(dn[0],dn[0])+dot(dn[1],dn[1]);
+    if(normal_change_sq>1e-16)m.flags|=SURFACE_CURVED;
+#if STAGE_trace_sample
+    glass.normal_change_sq=normal_change_sq;
+#endif
     glass.material=uint(a[14].x);
     s.m=m;
     return s;

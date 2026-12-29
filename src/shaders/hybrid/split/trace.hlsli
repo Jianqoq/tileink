@@ -27,7 +27,10 @@ void trace_sample(uint2 p){
     TiHit hit;
     if(closest_h(a,d,hit)){
         distance=hit.t;
-        Patch b=decode_hit(hit,-d,pixel_width(a.m.depth));
+        float footprint=pixel_width(a.m.depth);
+        Boundary boundary;
+        Patch b=decode_hit(hit,-d,footprint,false,boundary);
+        filter_probe_hit(b,boundary,hit.t,footprint);
         light=shade_hit(b,p,37u,FRAME_NO,false,false,(TiInterface)0);
     }
 #endif

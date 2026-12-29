@@ -1145,6 +1145,101 @@ fn hybrid_split_keeps_far_rays_when_parent_storage_fills() -> Result<()> {
     Ok(())
 }
 
+/// Unit irradiance reflected between parallel planes [H27]. A narrow
+/// glossy lobe conserves its energy but needs to be integrated over a
+/// probe bin before reconstruction turns a single sample into a patch.
+#[test]
+fn hybrid_probe_glossy_return_does_not_create_bright_cells() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            roughness: 0.1,
+            metallic: 1.,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+    ];
+    let instances = [
+        Mat4::IDENTITY,
+        Mat4::from_translation(Vec3::Z) * Mat4::from_scale(Vec3::splat(100.)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(material, model)| pbr::Instance {
+        motion_id: material as u64 + 1,
+        model,
+        material,
+        geometry: &chain,
+    })
+    .collect::<Vec<_>>();
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(144, 108)?;
+    let view = View {
+        vertical_fov: 0.6,
+        ..View::default()
+    };
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let settings = Settings {
+            intersection,
+            view: ViewMode::Indirect,
+            indirect: Cascades {
+                spacing: 0.4,
+                ..Default::default()
+            },
+            ..direct_only()
+        };
+        let light = Light::new(
+            LightKind::Directional {
+                direction: [0., 0., 1.],
+            },
+            [std::f32::consts::PI; 3],
+        );
+        let mut peak = 0.0_f32;
+        let mut average = 0.0;
+        for _ in 0..8 {
+            renderer
+                .render(&scene, &target, view, settings, &[light])?
+                .wait()?;
+            let pixels = dev.read_f32(renderer.linear().unwrap())?;
+            let interior = pixels.as_chunks::<144>().0[18..90]
+                .iter()
+                .flat_map(|row| &row[24..120]);
+            for pixel in interior {
+                peak = peak.max(pixel[0]);
+                average += pixel[0];
+            }
+        }
+        // The unit conductor returns the source flux to the opposite
+        // Lambertian plane. Allow finite angular quadrature and masking.
+        average /= 8. * 72. * 96.;
+        eprintln!("{intersection:?} glossy probe mean {average} peak {peak}");
+        assert!(
+            (0.75..1.25).contains(&average),
+            "glossy probe flux {average}"
+        );
+        assert!(peak < 2., "glossy probe bright cell {peak}");
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A Lambertian plane lit by two half-planes has a continuous red/blue
 /// transition. Sampling a single world cell produces a false hard edge
 /// exactly where the camera crosses the x=0 probe boundary.

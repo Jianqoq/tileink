@@ -187,6 +187,26 @@ bool has_continuation(SurfaceH m){
     if(m.glass>0)return true;
     return optical_lobe(m) && (m.metal>0||any(m.spec>0));
 }
+#if STAGE_trace_sample
+// H27. Integrate a finite directional footprint at the first diffuse
+// probe hit. The base bin covers 4*pi/N. Its projected slope disk has
+// radius squared 1/(N-1), with variance R^2/4 along each axis.
+// Add the two-axis normal variance to GGX alpha squared. The original
+// surface remains unchanged for camera rays, ideal events and glass.
+void filter_probe_hit(inout Patch hit,Boundary boundary,float distance,float footprint){
+    if(hit.m.rough<=0||hit.m.glass>0||
+       (hit.m.metal<=0&&!any(hit.m.spec>0)))return;
+    float slope_sq=rcp(max(1.,float(level_info(0u).y)-1.));
+    float angular_sine_sq=4*slope_sq/((1+slope_sq)*(1+slope_sq));
+    float projected_scale=distance/max(footprint,1.e-12);
+    float variance=.5*slope_sq
+        +.25*projected_scale*projected_scale*angular_sine_sq*boundary.normal_change_sq;
+    float alpha=hit.m.rough*hit.m.rough;
+    // Limit the regularization to alpha 0.3, and never narrow a lobe.
+    hit.m.rough=sqrt(max(alpha,sqrt(min(.09,alpha*alpha+variance))));
+}
+#endif
+
 ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool allow_screen,bool probe){
     ReturnH result=(ReturnH)0;
     result.exact=true;
@@ -222,6 +242,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 result.radiance+=a.weight*hit.m.emit*mesh_weight_h(a,h);
             if((hit.m.flags&SURFACE_FLAT)==0 && any(a.weight>0)){
                 bool bounce=has_continuation(hit.m)&&a.event<event_limit();
+#if STAGE_trace_sample
+                if(first)filter_probe_hit(hit,info,h.t,footprint);
+#endif
                 bool keep_both=a.medium.depth>0&&face.op==2u&&!next_extra&&a.event+1u<event_limit();
                 float3 rho=diffuse_h(hit.m,hit.v);
                 if(any(rho>0)||hit.m.rough>0){
