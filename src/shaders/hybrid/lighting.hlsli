@@ -84,6 +84,11 @@ float hy_visible(float3 pos,float3 normal,uint2 from,TiEmitterRay light) {
 #if HY_SHEET_GUIDES
 // A parallel dielectric sheet leaves a straight transmitted connection.
 // Evaluate Fresnel and tint at the shadow hit (PBRT and Mitsuba, D57, D59).
+float3 hy_sheet_weight(HySurface pane,float3 direction) {
+    float cosT;
+    float f=ti_glass_fresnel(saturate(abs(dot(pane.n,direction))),rcp(pane.eta),cosT);
+    return pane.color*((1-f)/(1+f));
+}
 float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 direction,float distance) {
     float alpha=saturate(ti_coverage(id.x,id.y,uv,false));
     if(alpha<=0)return 1;
@@ -95,15 +100,13 @@ float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 directio
     HySurface pane=hy_decode(hit,-direction,false,0.f);
     if(pane.live<=0 || pane.transmit!=1 || pane.metal!=0 || pane.rough>=0.08f || (pane.boundary&6u)!=0u)
         return 1-alpha;
-    float cosT;
-    float f=ti_glass_fresnel(abs(dot(pane.n,direction)),rcp(pane.eta),cosT);
-    return lerp(1,pane.color*((1-f)/(1+f)),alpha);
+    return lerp(1,hy_sheet_weight(pane,direction),alpha);
 }
 #endif
-float3 hy_sample_visibility(float3 pos,float3 normal,uint2 from,TiEmitterRay light,uint sheet) {
+float3 hy_sample_visibility(float3 pos,float3 normal,uint2 from,TiEmitterRay light,bool throughSheets) {
 #if HY_SHEET_GUIDES
-    if(sheet!=~0u){
-        TiShadowSheet path=ti_shadow_sheet(sheet);
+    if(throughSheets){
+        TiShadowSheet path=ti_shadow_sheet(true);
         float visibility=ti_trace_transmittance(pos,light.direction,0.f,light.distance_to_light,
                                                 from,light.endpoint,settings.layout_info.z,normal,false,true,path);
         return visibility*path.tint;
@@ -258,7 +261,7 @@ bool hy_sample_local_groups(HySurface m,float3 pos,float3 v,uint2 id,float3 albe
 // test. Emission and the angle-dependent specular response stay local.
 float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,bool knownDiffuse,
                        out float3 irradiance,bool reflectedConnection=false,bool traceEmitters=false,
-                       bool localReceiver=false,uint sheet=~0u) {
+                       bool localReceiver=false,bool throughSheets=false) {
     irradiance=0;
     float3 albedo=knownDiffuse?0:hy_diffuse(m);
     float3 c=0;
@@ -270,7 +273,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
         if(any(rgb>0)){
             TiEmitterRay sun=(TiEmitterRay)0;
             sun.direction=d; sun.distance_to_light=HY_INF; sun.endpoint=~0u;
-            float3 visibility=hy_sample_visibility(pos,m.g,id,sun,sheet);
+            float3 visibility=hy_sample_visibility(pos,m.g,id,sun,throughSheets);
             c+=rgb*visibility;
             irradiance+=HY_RADIANCE*light*visibility;
         }
@@ -296,7 +299,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
                 }
             }else
 #endif
-                draw=hy_optical_light(pos,draw,seed,sheet==~0u?hy_local_count():TI_RAW(hy_local_table()).z);
+                draw=hy_optical_light(pos,draw,seed,throughSheets?TI_RAW(hy_local_table()).z:hy_local_count());
         }
 #endif
         float weight=draw.w;
@@ -359,7 +362,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
         float3 rgb=glossy+albedo*light;
         hy_resample_cap(m,pos,v,albedo,draw.xyz,seed,r,light,rgb,weight);
         if(any(rgb>0)){
-            float3 visibility=weight*hy_sample_visibility(pos,m.g,id,r,sheet);
+            float3 visibility=weight*hy_sample_visibility(pos,m.g,id,r,throughSheets);
             c+=rgb*visibility;
             irradiance+=light*visibility;
         }

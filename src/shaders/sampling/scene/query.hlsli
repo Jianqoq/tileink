@@ -428,12 +428,12 @@ struct TiShadowSheet {
 float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 direction,float distance,float exterior);
 #elif HY_SHEET_GUIDES
 struct TiShadowSheet {
-    uint instance;
+    bool enabled;
     float3 tint;
 };
-TiShadowSheet ti_shadow_sheet(uint instance) {
+TiShadowSheet ti_shadow_sheet(bool enabled) {
     TiShadowSheet sheet;
-    sheet.instance=instance;
+    sheet.enabled=enabled;
     sheet.tint=1;
     return sheet;
 }
@@ -592,7 +592,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
                 continue;
             }
 #elif HY_SHEET_GUIDES
-            if(id.x==sheet.instance){
+            if(sheet.enabled){
                 sheet.tint*=ti_shadow_sheet_filter(id,uv,a+t*v,v,t);
                 if(!any(sheet.tint>0))return 0;
                 continue;
@@ -624,7 +624,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #if TI_PATH_SHEETS
     TiShadowSheet sheet=(TiShadowSheet)0;
 #else
-    TiShadowSheet sheet=ti_shadow_sheet(~0u);
+    TiShadowSheet sheet=ti_shadow_sheet(false);
 #endif
     return ti_trace_transmittance(a,v,lo,hi,from_id,to_id,mask,departure,scattering,direct_light,sheet);
 }

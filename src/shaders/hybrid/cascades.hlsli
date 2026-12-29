@@ -93,16 +93,28 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float3 start=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
     float3 v=normalize(HY_CAMERA-start);
     uint2 id=uint2(TI_LOAD(receivers,hy_plane(p,1u)).xy);
+    // Carry the complete straight delta chain to the first diffuse
+    // receiver (D1, D59, D78). Visibility from there samples the sheets
+    // on its own segment, which may differ from the camera segment.
+    uint remaining=TI_RAW(20u).w;
+    float2 cone=ti_camera_cone(start);
+    float3 beta=1;
+    HySurface m=pane;
     TiHit hit;
-    if(dot(v,pane.g)<=0 || !hy_closest(start,-v,id,pane.g,hit))return;
-    float2 cone=ti_advance_cone(ti_camera_cone(start),hit.t,pane.rough*pane.rough,1);
-    HySurface m=hy_decode(hit,v,false,cone.x);
+    [loop]for(;;) {
+        if(remaining==0u)return;
+        if(dot(v,m.g)<=0 || !hy_closest(start,-v,id,m.g,hit))return;
+        remaining--;
+        beta*=hy_sheet_weight(m,v);
+        cone=ti_advance_cone(cone,hit.t,m.rough*m.rough,1);
+        m=hy_decode(hit,v,false,cone.x);
+        if(!hy_rear_candidate(m) || any(m.emission>0))break;
+        start=hit.position;
+        id=uint2(hit.obj,hit.prim);
+    }
     float3 albedo=hy_diffuse(m);
     if(m.live<=0 || m.transmit>0 || m.back>0 || any(m.emission>0) || !any(albedo>0) ||
        m.depth<=0 || m.depth>=HY_NRD_RANGE || ti_luma(m.f0)>=ti_luma(albedo))return;
-    float cosT;
-    float f=ti_glass_fresnel(saturate(dot(pane.n,v)),1/pane.eta,cosT);
-    float3 beta=pane.color*((1-f)/(1+f));
     uint3 q=uint3(saturate(beta*albedo)*255+0.5f);
     if(!any(q))return;
     uint seed=hy_seed(p,0xada46a1bu);
@@ -111,14 +123,14 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     visible=settings.region.z>settings.features.w;
 #endif
     float3 irr;
-    float3 direct=hy_sample_light(m,hit.position,v,uint2(hit.obj,hit.prim),seed,false,irr,false,visible,true,id.x);
+    float3 direct=hy_sample_light(m,hit.position,v,uint2(hit.obj,hit.prim),seed,false,irr,false,visible,true,true);
     float3 highlight=max(0,direct-albedo*irr);
     float3 indirect;
     bool diffuse;
     float distance;
     float3 next=hy_extend(hit,m,v,hy_seed(p,0x936a870cu),
                           visible?HY_VISIBLE_EMITTERS:HY_TRANSMITTED_MATTE,
-                          TI_RAW(20u).w-1u,diffuse,indirect,distance,p);
+                          remaining,diffuse,indirect,distance,p);
     if(diffuse)irr+=next/max(albedo,1.e-6f);
     else highlight+=next;
     float3 previous=hit.position;

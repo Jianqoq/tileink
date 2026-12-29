@@ -118,7 +118,7 @@ HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2
                     if(alpha<=0)continue;
                     if(shadow){
 #if HY_SHEET_GUIDES
-                        if(obj==sheet.instance){
+                        if(sheet.enabled){
                             sheet.tint*=ti_shadow_sheet_filter(id,uv,o+t*d,d,t);
                             if(!any(sheet.tint>0) && !nearest){q.tr=0;return q;}
                             continue;
@@ -143,7 +143,7 @@ HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2
 #if HY_SHEET_GUIDES
 HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2 target,
                 uint enclosing,float3 departure,bool shadow,bool scattering,bool nearest) {
-    TiShadowSheet sheet=ti_shadow_sheet(~0u);
+    TiShadowSheet sheet=ti_shadow_sheet(false);
     return hy_walk_sheet(o,d,lo,hi,mask,source,target,enclosing,departure,shadow,scattering,nearest,sheet);
 }
 float ti_trace_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,

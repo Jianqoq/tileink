@@ -16,3 +16,9 @@ Apply coverage, tint and the two-interface Fresnel transmission at actual inters
 | layers | 69.11 → 1.17 | 69.11 → 1.17 | 69.10 → 0.42 | 69.10 → 0.42 |
 
 The same release capture left paper, coated, stripes and slide byte-identical on both backends. The real blocker and its shadow remain visible. Hybrid has a separate path for the receiver behind a sheet.
+
+## Hybrid receivers behind stacked sheets
+
+The hybrid probe stopped on its second pane and its direct shadow filter accepted only the camera's first instance. An unfiltered test on the software traversal reported green minus red of 0.14380 on the bare receiver, 0.03047 behind one tinted pane and **zero** behind two. Trace the straight transmission chain up to the configured interface count. Carry the product of the filters, cone and remaining budget, and use the actual diffuse receiver for depth and normal guides. Test all intersected eligible sheets independently on the light segment. A solid, emitting or rough interface remains on the optical walker. See [D1, D59, D78](research-credits.md).
+
+Hybrid RGB error for layers fell from 68.20 to 3.52 on each backend. The other nine controls (paper, pane, tint, blocked, coated, stripes, slide, vitrine_clear and vitrine_water) stayed byte-identical. Hardware and software checks exercised two sheets, the intervening opaque blocker and a compact mesh source. Two small false highlights from point lights remain visible on the clear sheet here.

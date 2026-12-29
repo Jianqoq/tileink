@@ -1823,7 +1823,7 @@ fn hybrid_window_lights_hidden_receivers_within_the_layer_budget() -> Result<()>
 /// Both crossings must tint the light, and an unrelated blocker still casts
 /// a shadow. Compare with the same receiver seen without glass.
 #[test]
-fn hybrid_rear_direct_light_crosses_the_same_thin_sheet() -> Result<()> {
+fn hybrid_rear_direct_light_crosses_each_thin_sheet() -> Result<()> {
     let ctx = graphics::context()?;
     let dev = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -1856,7 +1856,11 @@ fn hybrid_rear_direct_light_crosses_the_same_thin_sheet() -> Result<()> {
     let pane = place(0, Vec3::ZERO, 16.);
     let panel = place(1, Vec3::new(0., 0., -0.6), 16.);
     let blocker = place(2, Vec3::new(0.31, 0., 0.35), 0.22);
-    let instances = [panel, pane, blocker];
+    let rear = pbr::Instance {
+        motion_id: 4,
+        ..place(0, Vec3::new(0., 0., -0.25), 16.)
+    };
+    let instances = [panel, pane, rear, blocker];
     let light = Light::new(
         LightKind::Point {
             position: [0.45, 0., 0.8],
@@ -1920,9 +1924,15 @@ fn hybrid_rear_direct_light_crosses_the_same_thin_sheet() -> Result<()> {
             continue;
         };
         let transmitted = sample(&instances[..2])?.unwrap();
+        let twice = sample(&instances[..3])?.unwrap();
         let occluded = sample(&instances)?.unwrap();
         // At normal incidence (0.5 * (1 - 0.04) / (1 + 0.04))^2 ≈ 0.213.
         let ratio = transmitted / uncovered;
+        // Both camera and shadow segments traverse the second sheet.
+        assert!(
+            (twice / uncovered - ratio.powi(2)).abs() < 0.006,
+            "{intersection:?}: uncovered {uncovered}, one {transmitted}, two {twice}"
+        );
         assert!(
             uncovered > 0.05 && (0.17..0.25).contains(&ratio) && occluded.abs() < 0.03 * uncovered,
             "{intersection:?}: uncovered {uncovered}, through {transmitted}, blocked {occluded}, ratio {ratio}"
