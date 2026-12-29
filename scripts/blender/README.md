@@ -274,7 +274,7 @@ Use `program.material(slot, width, height, base=0, surface=1, transmission=1, no
 
 ## Regression tests
 
-The [RR detail tests](rr_quality/README.md) compare native Path RR F at 1 and 4 SPP against saved Cycles images. The local automotive fixture uses 8192 SPP. The bundled cases use 4096 SPP. Use the affected scene and backend for a targeted check. Every new RR artifact needs a reproducing view or region.
+The [3D snapshot test](../../tests/transport_quality/README.md) renders the same procedural scenes with hybrid tracing or native Path RR F at 1 and 4 SPP. The Rust test supplies the camera, lights, triangles and materials to [the Cycles baker](bake_transport.py) once per new case. It saves one denoised 8192 SPP reference PNG. Normal runs reuse that file without starting Blender.
 
 From a writable repository root, after packaging,
 

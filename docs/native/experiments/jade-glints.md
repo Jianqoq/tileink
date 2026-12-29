@@ -51,8 +51,8 @@ RTX 4090，驱动 621.47，DX12 和 Vulkan。原版 01 Jade Studio 默认相机�
 
 ## 独立检查
 
-Blender 5.3.1 的 `glossy_pair` 用方形面光源、金球和带粗糙度的绿环重现双重反射。1920 × 1080 原生，Path，RR F，标准 TLAS，轮盘与缓存关闭，6 次反弹，DX12 和 Vulkan 各 1、4 SPP。固定相机，Cycles 4096 SPP，无自适应采样和降噪。参考文件只存本地，摘要在[清单](../../../scripts/blender/rr_quality/reference/manifest.json)。
+Blender 5.3.1 的 `glossy_pair` 用方形面光源、金球和带粗糙度的绿环重现双重反射。1920 × 1080 原生，Path，RR F，标准 TLAS，轮盘与缓存关闭，6 次反弹，DX12 和 Vulkan 各 1、4 SPP。固定相机，Cycles 4096 SPP，无自适应采样和降噪。参考文件只存本地，摘要在[清单](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/reference/manifest.json)。
 
 第 8 帧相同。对第 24、29、30 帧按两后端取算术平均，双反射区域 1 SPP 的 RGB MAE 降低 0.6%，相邻帧误差增加 6.9%。4 SPP 分别增加 3.7% 和 1.9%。全图相邻帧误差分别降低 17.4% 和 45.1%。独立场景没有复现原场景所有收益。
 
-首次仅用 32 位置建立的临时基准复跑通过 240 项。加入基线后，[正式阈值](../../../scripts/blender/rr_quality/best.csv)逐项保留两版较低值。8 位置有 86 项未通过，32 位置有 105 项未通过，其中 1 SPP 为 44 项，4 SPP 为 61 项。其他用例阈值未改。下一次优先检查粗糙多跳反射的采样方差及其与相机序列的相关性。只有在新方案能改善独立场景并保住线条对比度时，才有理由重复相同周期扫描。
+首次仅用 32 位置建立的临时基准复跑通过 240 项。加入基线后，[正式阈值](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/best.csv)逐项保留两版较低值。8 位置有 86 项未通过，32 位置有 105 项未通过，其中 1 SPP 为 44 项，4 SPP 为 61 项。其他用例阈值未改。下一次优先检查粗糙多跳反射的采样方差及其与相机序列的相关性。只有在新方案能改善独立场景并保住线条对比度时，才有理由重复相同周期扫描。

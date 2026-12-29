@@ -56,5 +56,5 @@ RTX 4090，驱动 621.47，原生 1920×1080，全路径追踪，Compute，RR F�
 ## 回归覆盖
 
 - DX12 与 Vulkan 的 `filtered_path_projected_sky_requires_matching_proposals` 验证适用范围和退回条件。`filtered_path_distant_lights_write_rr_without_an_intermediate_atlas` 验证 Compute、RayGen 和缓存路径的宏与真实编译。只有 Compute 在上述山谷计时。
-- 标准 [Blender 质量检查](../../../scripts/blender/rr_quality/README.md)对 wires、grove、courtyard、thicket 各跑 1 和 4 SPP。两端共 384 组比较、1436 项限制。树查询版、扩大到一般表面路径的试验版和专门变体均通过。64 张 EXR 与 128 位置对照逐字节相同。打包后在 grove 和 thicket 又验证 588 项。这些测试只能证明既有画面保持原样，不能用来证明新采样器改善了画面。实际变化由山谷双后端回放验证。
+- 标准 [Blender 质量检查](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md)对 wires、grove、courtyard、thicket 各跑 1 和 4 SPP。两端共 384 组比较、1436 项限制。树查询版、扩大到一般表面路径的试验版和专门变体均通过。64 张 EXR 与 128 位置对照逐字节相同。打包后在 grove 和 thicket 又验证 588 项。这些测试只能证明既有画面保持原样，不能用来证明新采样器改善了画面。实际变化由山谷双后端回放验证。
 - 单独诊断把 grove 的基色换成 4×4 线性常色贴图并添加 UV，参考仍为原场景。DX12 的 1 和 4 SPP 在改动前后各有 133 项超过原无贴图限制。两次诊断的 12 张 EXR 逐字节相同，不能归因于本次选灯。该输入未制作独立的 Cycles 参考，不能把这些超限算作通过。保留原阈值和图像不动。

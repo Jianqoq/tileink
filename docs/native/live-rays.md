@@ -279,7 +279,7 @@ Tileink 独立实现了 [SHaRC 的更新、合并和查询](https://github.com/N
 
 ## 运行
 
-从仓库根目录执行。先按[测量流程](transport-sweep.md)构建对应 SDK 桥。可用 `scripts/reference/benchmark.py` 的 `--stress --scenes optics` 生成带遮挡与灯光变化的展台。相机展台也可通过 `scripts/reference/run.py --scene optics` 单独运行。
+从仓库根目录执行。先按[测量流程](transport-sweep.md)构建对应 SDK 桥。可用 `scripts/reference/benchmark.py` 的 `--stress --scenes optics` 生成带遮挡与灯光变化的展台。复查原相机展台测试时，可在[旧实验版本](https://github.com/Jianqoq/tileink/tree/816c78a268049ca442e2a60f48de825f74f5d241)运行 `scripts/reference/run.py --scene optics`。
 
 ```powershell
 blender -b target/lt9-interior/interior.blend --python-exit-code 1 -P scripts/reference/cycles_timing.py -- 1920x1080x1x5 1920x1080x16x5 1920x1080x64x3

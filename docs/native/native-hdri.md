@@ -4,7 +4,7 @@
 
 本轮覆盖四个 Blender 场景，DX12 和 Vulkan 各测 1080p、1440p、4K。共 72 组基线、36 组室内采样对照和 8 组环境旋转测量。所有输出按目标尺寸直接渲染。关闭降噪、时域超分辨率、ReSTIR、辐射缓存和自适应分辨率。
 
-[逐项测量与收敛指数](native-hdri.csv) · [光追视口接入](live-rays.md) · [生成场景](../../scripts/reference/native_scenes.py) · [运行测量](../../scripts/reference/native_sweep.py) · [构建本地对照页](../../scripts/reference/native_review.py)
+[逐项测量与收敛指数](native-hdri.csv) · [光追视口接入](live-rays.md) · [生成场景](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/native_scenes.py) · [运行测量](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/native_sweep.py) · [构建本地对照页](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/native_review.py)
 
 ## 结果摘要
 

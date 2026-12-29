@@ -117,7 +117,7 @@ Local 根据整个场景决定保存哪些路径状态。标准无贴图材质�
 
 在 DX12 或 Vulkan 上先提交主可见性、材质和光源，再调用 `GpuReferenceTracer::new(&primary)` 与 `render(scene, &primary, &lights, settings)`。等待末次提交后读取 `output()` 的浮点线性 RGB。Alpha 为有效样本比例，低于 1 时不能用作参考。每次调用从零开始，支持最多 32 次次级命中。
 
-仓库根目录运行 `python scripts/reference/run.py --blender blender` 可生成原始模型、Cycles 对照、两端 EXR、PNG 和误差报告。`--scene` 支持 workshop、automotive、interior、machine、glass。默认三帧，使用 OptiX。可加 `--cpu` 让 Cycles 在 CPU 上运行。Tileink 的路径仍在 GPU 上计算。
+仓库的 `tests/transport_quality` 按场景保存 1080p 渲染 PNG。每个场景共用一张降噪后的 Cycles 8192 SPP 参考图。按该目录的 README 运行 Rust 测试，用 `quality-hybrid` 或 `quality-path` 选择混合光追或全路径追踪。用 tests 下的打开脚本启动对照页，复核逐图 Git 变更。
 
 Path 的 RR 每帧只使用一个抖动的引导位置。最多三层表面参与引导生成，最后执行一次重建。
 

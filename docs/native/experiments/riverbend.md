@@ -4,7 +4,7 @@
 
 ## 复测前先确认
 
-原版山谷，870998 个实例，风在 GPU 上变化。RTX 4090、621.47、原生 1920×1080、全路径追踪、Compute、RR F、1 SPP、最多 6 次反弹。不开轮盘、ORCA、ReSTIR、连续 LOD 和 RTX Mega Geometry。相机固定，另有慢移、横移和切镜对照。对照为 `7dcf5cbe` 的 1 SPP 行为。早期 `pre` 取自亮度修复后的 `rr-final`，在两端第 7–10 帧复核了它与该提交 1 SPP 的 RAW 和 RR 逐像素一致性。画质试验使用同姿态 Tileink 256 SPP RAW，独立的 [Cycles 测试](../../../scripts/blender/rr_quality/README.md) 用 4096 SPP。
+原版山谷，870998 个实例，风在 GPU 上变化。RTX 4090、621.47、原生 1920×1080、全路径追踪、Compute、RR F、1 SPP、最多 6 次反弹。不开轮盘、ORCA、ReSTIR、连续 LOD 和 RTX Mega Geometry。相机固定，另有慢移、横移和切镜对照。对照为 `7dcf5cbe` 的 1 SPP 行为。早期 `pre` 取自亮度修复后的 `rr-final`，在两端第 7–10 帧复核了它与该提交 1 SPP 的 RAW 和 RR 逐像素一致性。画质试验使用同姿态 Tileink 256 SPP RAW，独立的 [Cycles 测试](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md) 用 4096 SPP。
 
 [分区误差表](riverbend-rr.csv)使用线性 RGB。左上角为原点，以下范围不含右、下边界。
 
@@ -112,10 +112,10 @@
 
 ### 跨场景检查
 
-[逐项数据](rr-gates.csv)来自同一套 [Cycles 4096 SPP 参考](../../../scripts/blender/rr_quality/reference/manifest.json)。按后端、预算、镜头、帧、区域、误差类型比较。降幅为正表示改善，运动保护没测的项目留空。静态山谷的相关度指标与这里的绝对误差不能直接换算。
+[逐项数据](rr-gates.csv)来自同一套 [Cycles 4096 SPP 参考](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/reference/manifest.json)。按后端、预算、镜头、帧、区域、误差类型比较。降幅为正表示改善，运动保护没测的项目留空。静态山谷的相关度指标与这里的绝对误差不能直接换算。
 
 - `previous-30` 对照 `complete-30`。在 1 SPP 的 828 项中，128 个采样位置比原来的 8 个改善 346 项、退步 238 项，244 项不变。4 SPP 的 828 项全部一致。静态山谷晚帧的改善没有覆盖所有运动场景。
-- `grove` 第 26 帧的运动枝叶轮廓，DX12 线性 RGB MAE 从 0.018121 升至 0.019374，Vulkan 从 0.018119 升至 0.019375。分别增加 6.91% 和 6.93%。[当前回归表](../../../scripts/blender/rr_quality/best.csv)是 128 个位置版本的可重复测量，作为临时门槛。它不证明相对旧版处处改善，也不代表已经完成 50% 的目标。
+- `grove` 第 26 帧的运动枝叶轮廓，DX12 线性 RGB MAE 从 0.018121 升至 0.019374，Vulkan 从 0.018119 升至 0.019375。分别增加 6.91% 和 6.93%。[当前回归表](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/best.csv)是 128 个位置版本的可重复测量，作为临时门槛。它不证明相对旧版处处改善，也不代表已经完成 50% 的目标。
 - `di-staticOnly-grove`、`di-resumed-courtyard` 对照 `di-steady-grove`。运动结束立即恢复长序列会改变刚静止几帧内的覆盖。`calm-dx`、`calm-vk` 改用现有的相机和几何更新信息，连续静止一个周期后才扩展。只保存起始帧号，不积累图像。中庭恢复旧版，运动轮廓变成 0.018112 和 0.018123。`nd-dry-calm-old/new` 在静态山谷采集帧的 RAW、RR 均与各自 `native` 对照相同。
 - 运动保护与长序列在相同的细线、中庭和枝叶测试中逐项比较，改善 131 项，退步 119 项。中庭 82 项、枝叶 37 项超限，按后端分为 DX12 60 项和 Vulkan 59 项。未采用。既没有放宽门槛，也没有把两个方案各自好看的项目拼在一起。
 - 最初两次测试有 109 项不一致，均在 `studio`。Blender 生成 UV 球的顺序变化造成平滑法线微差。按坐标与面序固定网格，保留原朝向和对应 Cycles 文件。独立进程复验相同后记录临时门槛。`complete-30` 的 444 组共 1,656 项全部通过。

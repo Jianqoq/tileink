@@ -37,8 +37,6 @@ mod point_path;
 mod pose_lod;
 #[path = "sampling_query/progressive.rs"]
 mod progressive;
-#[path = "sampling_query/rigid_stream.rs"]
-mod rigid_stream;
 #[path = "sampling_query/transport.rs"]
 mod transport;
 #[path = "sampling_query/visibility.rs"]

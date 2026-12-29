@@ -68,7 +68,8 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Subject | Source pointers in the 3D bibliography |
 | --- | --- |
 | Mirrors, glass and motion decomposition | M1–M5 |
-| Denoising, thin shadows and reconstruction | D1–D58 |
+| Denoising, thin shadows and reconstruction | D1–D60 |
+| [Snapshot scenes, Cycles references, local PNG gallery and Git filters](tests/transport_quality/README.md) | D1, D59–D75 |
 | BRDFs, sampling and path weights | S1–S5 |
 | Direct lighting and resampling | L1–L5 |
 | Indirect illumination, screen tracing, occlusion and backend selection | H1–H5 |
@@ -77,5 +78,7 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Receiver-local light sampling for hybrid reflections | [Bistro receiver experiment](docs/native/experiments/bistro-hybrid-receiver-lighting.md#研究与署名) |
 
 ## Maintaining this record
+
+The resvg reference PNGs and matching Tileink outputs are stored with their SVG fixtures. [Snapshot layout and local gallery](tests/transport_quality/README.md).
 
 Before deciding on a technical change, check the original work online and review existing results. Add the authors or maintainers, title, publication year or revision, stable link and the specific idea consulted. Point back from the implementation or experiment, even for rejected approaches. If the original source or version cannot be recovered, record the gap. Distinguish later verification from the original influence. For reused code and assets, preserve the upstream license, notices and modification history separately.

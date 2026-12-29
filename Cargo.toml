@@ -82,6 +82,9 @@ sha2 = "0.11.3"
 
 [features]
 default = ["dx12"]
+# Opt-in integration tests only. No effect on renderer or SDK discovery.
+quality-hybrid = []
+quality-path = []
 dx12 = [
     "dep:meshopt",
     "dep:tempfile",

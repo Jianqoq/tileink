@@ -119,7 +119,7 @@ With `PathSampling::Adaptive`, set `adaptive_target_error` on `GpuTransport` or 
 
 On DX12 or Vulkan, submit visibility, materials and lights, then call `GpuReferenceTracer::new(&primary)` and `render(scene, &primary, &lights, settings)`. Wait for the last submission before reading scene-linear RGB from `output()`. Alpha reports the valid sample fraction. Reject reference frames below one. Each call starts fresh and allows up to 32 secondary hits.
 
-Run `python scripts/reference/run.py --blender blender` from the repository root for source assets, Cycles comparisons, EXR, PNG and numerical results from both backends. Choose workshop, automotive, interior, machine or glass with `--scene`. The default uses three views and OptiX. Pass `--cpu` for CPU Cycles. Tileink transport stays on the GPU.
+The repository stores individual 1080p PNGs by scene in `tests/transport_quality`. Each case shares one denoised Cycles 8192 SPP reference PNG. Follow that directory's README to run the Rust test with `quality-hybrid` or `quality-path`. Use the launcher in `tests` to review per-image Git changes in the gallery.
 
 Path uses a single jittered guide position per frame. Up to three surface layers contribute to one set of guides for a single RR evaluation.
 

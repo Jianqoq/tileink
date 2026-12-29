@@ -148,9 +148,9 @@
 
 ## 复现
 
-1. 复用 [Blender 场景和 Cycles 参考图](dynamic-lighting.md)的 `artifacts/native-hdri/library`。按每份导出重新渲染两张目标图，使用 [cycles_timing.py](../../scripts/reference/cycles_timing.py)，如下面的 1080p 客厅示例。用 [compare.metric](../../scripts/reference/compare.py) 对照同目录 `cycles-0.rgb` 得到目标。也可直接用仓库中的 [24 条目标记录](sampling-targets.csv)。
+1. 复用 [Blender 场景和 Cycles 参考图](dynamic-lighting.md)的 `artifacts/native-hdri/library`。按每份导出重新渲染两张目标图，使用 [cycles_timing.py](../../scripts/reference/cycles_timing.py)，如下面的 1080p 客厅示例。用 [compare.metric](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/compare.py) 对照同目录 `cycles-0.rgb` 得到目标。也可直接用仓库中的 [24 条目标记录](sampling-targets.csv)。
 2. 基线从 `f7ae0543` 取渲染器，移入与本次相同的 `examples/reference_trace/live.rs` 以支持 `TRACE_SWEEP`。正式比较使用原版着色器。前后版本分别执行下面两条 Release 构建命令，每次构建后把 `reference_trace.exe` 另存为相应目录下的 `dx12.exe`、`vulkan.exe`。设 `$before`、`$after` 为这两个版本的目录。
-3. 在仓库根目录用 [match_cycles.py](../../scripts/reference/match_cycles.py) 运行固定档位扫描、计时和严格复核。输出文件必须是新路径。`--refresh` 根据 CSV 所列的每个档位重新渲染以筛选预算。省略时直接从实测曲线选择，再独立计时验证。实时对照沿用[运动回放入口](dynamic-lighting.md)，改为 120 帧，静态 Path 清除运动和直接光覆盖项。
+3. 在仓库根目录用 [match_cycles.py](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/match_cycles.py) 运行固定档位扫描、计时和严格复核。输出文件必须是新路径。`--refresh` 根据 CSV 所列的每个档位重新渲染以筛选预算。省略时直接从实测曲线选择，再独立计时验证。实时对照沿用[运动回放入口](dynamic-lighting.md)，改为 120 帧，静态 Path 清除运动和直接光覆盖项。
 
 ```powershell
 $library='artifacts/native-hdri/library'

@@ -188,7 +188,7 @@ w  = Ω (0.75 Y + 0.25 Y² M1 / M2)
 
 ## 复测
 
-在仓库根目录分别编译两个版本的 release 版 `reference_trace`。DX12 使用默认特性，Vulkan 使用 `--no-default-features --features vulkan`，各目录放置 `dx12.exe` 和 `vulkan.exe`。[比较脚本](../../scripts/reference/match_cycles.py)的 `--detail-reference` 让两个版本共同对照历史基线。以下示例中的 `before` 与 `after` 为可执行文件目录，输出路径需尚不存在。
+在仓库根目录分别编译两个版本的 release 版 `reference_trace`。DX12 使用默认特性，Vulkan 使用 `--no-default-features --features vulkan`，各目录放置 `dx12.exe` 和 `vulkan.exe`。[比较脚本](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/match_cycles.py)的 `--detail-reference` 让两个版本共同对照历史基线。以下示例中的 `before` 与 `after` 为可执行文件目录，输出路径需尚不存在。
 
 ```powershell
 python scripts/reference/match_cycles.py artifacts/native-hdri/library before after docs/native/sampling-targets.csv docs/native/boundary-curve.csv measured.csv --refresh

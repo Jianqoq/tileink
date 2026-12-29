@@ -1,5 +1,7 @@
 # 3D 渲染实验索引
 
+当前画质回归使用[小场景 PNG 快照](../../../tests/transport_quality/README.md)。旧实验的命令、判分与测量值仅作为历史记录。复查旧工具时使用[迁移前的版本](https://github.com/Jianqoq/tileink/tree/816c78a268049ca442e2a60f48de825f74f5d241)，日常测试直接检查固定的 Cycles 参考图与本次渲染图。
+
 每次先在网上核对原论文、作者说明或官方实现，再结合既有实验决定方案。记录每一项查阅来源及贡献，包含未采用的思路。方法的出处和本机测量分开写，作者、原文与采用范围登记在[研究来源与致谢](../research-credits.md)。
 
 先查相同算法的结论，再确定要验证的变化。这个索引包含已合入的方案、负结果、对照、诊断和未完成的实验。原始日志中缺失的字段留空。即使临时目录清空，仓库中仍有方案、测量数据和复测理由。
@@ -84,7 +86,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 
 ## RR F 复测
 
-[30 帧短测](frames30.csv)记录整帧时间与显存。[静态山谷](riverbend-static.csv)对同一批像素分别用 Tileink 256 SPP 和两套 Cycles 4096 SPP 参考图评分。[多场景对照](rr-gates.csv)逐项保留旧版、长序列、运动保护试验的误差。指标定义和失败条件见 [RR 测试](../../../scripts/blender/rr_quality/README.md)。
+[30 帧短测](frames30.csv)记录整帧时间与显存。[静态山谷](riverbend-static.csv)对同一批像素分别用 Tileink 256 SPP 和两套 Cycles 4096 SPP 参考图评分。[多场景对照](rr-gates.csv)逐项保留旧版、长序列、运动保护试验的误差。指标定义和失败条件见 [RR 测试](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md)。
 
 ## 数据口径
 

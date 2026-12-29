@@ -2,7 +2,7 @@
 
 以 `1f17d63d` 为起点。[已有对照](rr-windshield.csv) 的 layered 和 layeredt 仅用第一界面估计后续能量。此次复测的变量是沿镜面链的材质求值、逐段能量、虚像和分层重建。已有对照没有相同条件下的 4 SPP 计时。
 
-本机 RTX 4090，原生 1920×1080，展厅汽车 55 mm，相机每帧转动 0.15°，第 24 帧到位，第 30 帧保持静止。Path Local、RR F、6 次反弹上限、原始几何、标准 TLAS、关闭轮盘、缓存、ReSTIR PT 和超分。按 [汽车用例](../../../scripts/blender/rr_quality/README.md#automotive-glass) 使用本地 Cycles 8192 SPP 的线性 RGB，保留原有全部误差限值。
+本机 RTX 4090，原生 1920×1080，展厅汽车 55 mm，相机每帧转动 0.15°，第 24 帧到位，第 30 帧保持静止。Path Local、RR F、6 次反弹上限、原始几何、标准 TLAS、关闭轮盘、缓存、ReSTIR PT 和超分。按 [汽车用例](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md#automotive-glass) 使用本地 Cycles 8192 SPP 的线性 RGB，保留原有全部误差限值。
 
 ### 旧入口混合分层试验，已撤下
 

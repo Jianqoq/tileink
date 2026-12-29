@@ -2,7 +2,7 @@
 
 本次沿 [Bevy 视口](https://github.com/Jianqoq/tileink/blob/0a055ce01454643c79a48ec3616212f798aa0d37/bevy_tileink/src/gpu.rs) → [原生帧入口](../../src/native/scene3d/pbr/rays.rs) → [主可见性](../../src/native/scene3d/sampling/scene/visibility.rs) → [传输](../../src/native/scene3d/sampling/scene/reference.rs) → 显示与读回审查。覆盖 DX12 和 Vulkan，保持原生分辨率。性能基线取本次改动开始时的工作区，包含上一轮自适应和 HDRI 修改，构建前只加入相同的测量与读回逻辑。不能直接用更早的提交或只计积分器的测试替代。
 
-[逐项 CSV](hybrid-gbuffer.csv) · [视口使用说明](live-rays.md) · [测量程序](../../scripts/reference/viewport_sweep.py) · [核对程序](../../scripts/reference/viewport_review.py) · [场景来源](native-hdri.md)
+[逐项 CSV](hybrid-gbuffer.csv) · [视口使用说明](live-rays.md) · [测量程序](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/viewport_sweep.py) · [核对程序](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/viewport_review.py) · [场景来源](native-hdri.md)
 
 ## 主要结果
 
@@ -94,7 +94,7 @@
 
 ## 退化排查与复测
 
-对主表中 P50 上升或 P95 上升超过 5% 的情况，以及验证层修正前出现过这些情况的场景，按旧、新、新、旧的顺序交替执行。每次预热 12 帧并计时 48 帧，程序自动核对每张原始输出。各列为相应版本两次测量的算术平均，传输列是单独的阶段均值。保留正式测量，不用复测替换个别慢帧。[复测 CSV](hybrid-repeat.csv) · [筛选与执行脚本](../../scripts/reference/viewport_repeat.py)
+对主表中 P50 上升或 P95 上升超过 5% 的情况，以及验证层修正前出现过这些情况的场景，按旧、新、新、旧的顺序交替执行。每次预热 12 帧并计时 48 帧，程序自动核对每张原始输出。各列为相应版本两次测量的算术平均，传输列是单独的阶段均值。保留正式测量，不用复测替换个别慢帧。[复测 CSV](hybrid-repeat.csv) · [筛选与执行脚本](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/viewport_repeat.py)
 
 | 机位 | 场景 | 后端 | SPP | 主表 P50 变化 | 复测 P50 ms | 复测变化 | 复测 P95 ms | 传输 ms |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |

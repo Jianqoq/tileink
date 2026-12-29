@@ -32,7 +32,7 @@ RTX 4090，驱动 621.47，DX12 Agility 620 与 Vulkan。原生 1920 × 1080，P
 
 1 SPP 横移倒影误差 DX12 从 8.54 降到 8.07，Vulkan 从 8.62 降到 8.21。24 和 80 mm 时旧规则本已启用，改善不足 4%。Vulkan 快速后退仍有 11.00 到 8.41 的停稳差距。1 SPP 前后 12 mm 时窗帘误差增加 0.016 到 0.100。4 SPP 后退停稳后的倒影在 DX12 从 6.50 升到 6.94，Vulkan 从 6.33 升到 6.81。
 
-独立运行[原生回放](../../../scripts/blender/rr_quality/bistro_drift.py)对比线性 HDR，使用 RGB、梯度和亮度误差 P99 各自的历史最低值。[逐项限制](../../../scripts/blender/rr_quality/bistro_drift.csv)保留横移历史，新增两种轴向运动。新旧直接对照有 252 项改善、102 项回退、6 项持平。按历史最低值新版仍有 110/360 项未通过，窗帘 85、倒影 23、含框区域 2。1 SPP 前后两向在运动终点和停稳时的倒影指标全部通过。未放宽任何限制。
+独立运行[原生回放](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/bistro_drift.py)对比线性 HDR，使用 RGB、梯度和亮度误差 P99 各自的历史最低值。[逐项限制](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/bistro_drift.csv)保留横移历史，新增两种轴向运动。新旧直接对照有 252 项改善、102 项回退、6 项持平。按历史最低值新版仍有 110/360 项未通过，窗帘 85、倒影 23、含框区域 2。1 SPP 前后两向在运动终点和停稳时的倒影指标全部通过。未放宽任何限制。
 
 ## 采集时的 GPU 计时
 

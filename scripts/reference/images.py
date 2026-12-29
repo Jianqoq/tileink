@@ -6,6 +6,17 @@ import bpy
 import numpy as np
 
 
+def floats(path, rgb):
+    """Read a saved Cycles frame for the optional timing capture."""
+    img = bpy.data.images.load(str(path), check_existing=False)
+    try:
+        arr = np.empty(len(img.pixels), 'f')
+        img.pixels.foreach_get(arr)
+        arr.reshape(img.size[1], img.size[0], 4)[::-1, :, :3].copy().tofile(rgb)
+    finally:
+        bpy.data.images.remove(img)
+
+
 def main(folder, archive=True, info=None):
     scene=bpy.context.scene
     scene.view_settings.view_transform='Standard'

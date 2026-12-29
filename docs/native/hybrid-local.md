@@ -119,7 +119,7 @@ B 只有 26/48 组 P50 下降，单独拆分收益不稳定。C 相对 B 的 48 
 
 使用 `PathSchedule::Local` 选择此路径。需要可用的光栅首击、Deferred Hybrid、固定 1 SPP、至少两次反弹、无分块灯光、无间接空间滤波、无缓存和光学辅助输出。其他配置沿用原有调度。新增枚举项会影响外部穷举匹配。 [回归测试](../../tests/sampling_query/deferred.rs)覆盖 83×367、末尾 7 行、部分区域、密集与空队列、连续两帧及轮盘开关。
 
-可从仓库根目录用下面的命令复查单一机位。将 `local` 改为 `mega` 复查 A，将 `TRACE_ROULETTE` 设为 `1` 开启轮盘。主表双机位使用 [pan_input](../../scripts/reference/viewport_sweep.py) 预处理同一目录，再由 [measure](../../scripts/reference/direct_sweep.py) 传入这两个环境变量。B、全屏 C 及旧布局仅保留实验数据。
+可从仓库根目录用下面的命令复查单一机位。将 `local` 改为 `mega` 复查 A，将 `TRACE_ROULETTE` 设为 `1` 开启轮盘。主表双机位使用 [pan_input](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/viewport_sweep.py) 预处理同一目录，再由 [measure](../../scripts/reference/direct_sweep.py) 传入这两个环境变量。B、全屏 C 及旧布局仅保留实验数据。
 
 ```powershell
 $env:TRACE_MODE = 'hybrid'

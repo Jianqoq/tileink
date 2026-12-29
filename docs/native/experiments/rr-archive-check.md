@@ -2,7 +2,7 @@
 
 这次复核要确认拆分提交后，哪些差异来自这批渲染器改动，哪些在改动前就存在。使用同一版 Blender 导出器和场景包，以 `8ee7aec2` 为对照，复测 `5fa8f58c`。测试和阈值见 `4a703776`。本次只检查画质，不改变渲染算法、采样预算、额外可见性或阴影查询数。没有重新测量帧率和显存。
 
-Windows，RTX 4090，驱动 621.47，Blender 5.3.1。原生 1920 × 1080，Path，RR F，全像素，1 和 4 SPP，6 次反弹，原始几何，关闭辐射度缓存。参考为本地 Blender Cycles 4096 SPP 线性图像。运行方式和区域定义见 [RR 质量检查](../../../scripts/blender/rr_quality/README.md)。
+Windows，RTX 4090，驱动 621.47，Blender 5.3.1。原生 1920 × 1080，Path，RR F，全像素，1 和 4 SPP，6 次反弹，原始几何，关闭辐射度缓存。参考为本地 Blender Cycles 4096 SPP 线性图像。运行方式和区域定义见 [RR 质量检查](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md)。
 
 ## 历史误差线
 

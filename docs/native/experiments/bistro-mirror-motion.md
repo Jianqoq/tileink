@@ -20,7 +20,7 @@
 
 ## 独立参考
 
-[mirror_pan](../../../scripts/blender/rr_quality/README.md#mirror-motion) 使用独立平面镜、两组镜后可见的栏杆和几何标记。每个姿态使用本机 Blender 5.3.1 Cycles OptiX 4096 SPP。原生 1080p、6 跳、30 帧、原始几何、标准 TLAS，关闭轮盘和缓存。表中为第 24 帧栏杆误差，左为原设置，右为临时反射引导。
+[mirror_pan](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md#mirror-motion) 使用独立平面镜、两组镜后可见的栏杆和几何标记。每个姿态使用本机 Blender 5.3.1 Cycles OptiX 4096 SPP。原生 1080p、6 跳、30 帧、原始几何、标准 TLAS，关闭轮盘和缓存。表中为第 24 帧栏杆误差，左为原设置，右为临时反射引导。
 
 | 后端 | SPP | RGB MAE | 相邻帧亮度误差变化 MAE |
 |---|---:|---:|---:|

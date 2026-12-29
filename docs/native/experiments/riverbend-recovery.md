@@ -53,7 +53,7 @@ Canopy 1 px 选中 739,438,417,949 个展开三角形，减少 30.88%，274,440 
 
 [实际 Demo 吞吐量](riverbend-recovery-app.csv)为本机独立 Demo，基于 8d4d5c88 工作树，提前提交一帧，第 60 帧读回。baseline 和 fixed 关闭 MG 时使用本轮交替顺序，baseline-prior 为同配置上轮缓存的旧 MG 数据，不能从中推断小幅速度变化。首份 JSON 已正常记录，后处理脚本误把显存对象当数值，改读 after。各后端 SDK、视图、选级、轮盘和尺寸均复核。
 
-Bistro 1 和 4 SPP 两端第 61 帧的线性图与基线逐字节相同。另测 automotive、courtyard、grove、mirror_pan、studio、thicket、window_drift、wires。两端 1 和 4 SPP 的 644 行实测 CSV 哈希相同，基线和修改版同有 852 个历史最低值未过。冻结的 Riverbend 包增加了[单独的回归检查](../../../scripts/blender/rr_quality/riverbend.py)。两帧、两场景、两后端、两档 SPP、六区域、三指标共 288 项，其中 14 个水岸亮度绝对误差 P99 超出冻结包最小值。所有区域平均色差和梯度通过。保留各自最小值与失败状态。
+Bistro 1 和 4 SPP 两端第 61 帧的线性图与基线逐字节相同。另测 automotive、courtyard、grove、mirror_pan、studio、thicket、window_drift、wires。两端 1 和 4 SPP 的 644 行实测 CSV 哈希相同，基线和修改版同有 852 个历史最低值未过。冻结的 Riverbend 包增加了[单独的回归检查](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/riverbend.py)。两帧、两场景、两后端、两档 SPP、六区域、三指标共 288 项，其中 14 个水岸亮度绝对误差 P99 超出冻结包最小值。所有区域平均色差和梯度通过。保留各自最小值与失败状态。
 
 ## 水岸误差定位
 
@@ -70,7 +70,7 @@ Blender 的静态播放器导入只在打开 render graph、没有单独指定 R
 - 石头上单一标准 sRGB 贴图接入乘法和色相运算后，旧导出丢失了整张图。现在保留可辨认的底色图，提示未恢复的变色。首个导出版本对首个四边形宽度多算了 1，造成地形网格没有通过验证。该次作为单独恢复 UV 的 uv 对照，DX12 全图 0.009388，46.96 FPS，6515 MiB。用拓扑和孔洞用例修正宽度检测。渲染器不按贴图或物体名称选择行为。
 - checked 的 match 记录为两者结合。首次使用每 texel 一个样本，全图 0.007344，但 DX12 下的岩壁梯度误差从 0.016404 上升至 0.016451。两端两场景都有 1 SPP 第 61 帧岩壁梯度回退。改为每方向两倍分辨率求值并在线性空间做 2 × 2 平均，结果仍为同样的纹理尺寸。Canopy DX12 岩壁梯度降至 0.014910。离线求值增加导入开销，不增加每帧完整路径与阴影样本。prefilter 记录是该结果。
 - 正式包 Canopy 和 Classic 分别包含 26 和 15 张图片。没有烘焙直接光或阴影。原工程里的水面混合、部分法线和粗糙度、程序染色以及大气仍有无法完整转换的内容。和此前记录相同，天空及大气条件采用各自保存的统一参考。CPU 导入测试覆盖中止、恢复网格与节点、纹理上限、错误拓扑和歧义贴图。
-- 首次运行带哈希检查的脚本时临时目录的硬链接创建受限。用相同文件重新执行后通过。[新导出包的标准](../../../scripts/blender/rr_quality/riverbend_converted.csv)与[冻结包的标准](../../../scripts/blender/rr_quality/riverbend.csv)分别固定。使用相同的 Cycles 参考和检测区域。两端 1 与 4 SPP 的 96 行共 288 项均低于本轮起点。独立进程重复检测新包，实测与新标准逐字节相同。所有阶段的结果在[分区记录](riverbend-recovery-quality.csv)中。脚本、测试标准和报告只包含代码、散列值与数字。
+- 首次运行带哈希检查的脚本时临时目录的硬链接创建受限。用相同文件重新执行后通过。[新导出包的标准](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/riverbend_converted.csv)与[冻结包的标准](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/riverbend.csv)分别固定。使用相同的 Cycles 参考和检测区域。两端 1 与 4 SPP 的 96 行共 288 项均低于本轮起点。独立进程重复检测新包，实测与新标准逐字节相同。所有阶段的结果在[分区记录](riverbend-recovery-quality.csv)中。脚本、测试标准和报告只包含代码、散列值与数字。
 
 ## 最终静态导出结果
 
@@ -125,6 +125,6 @@ Blender 的静态播放器导入只在打开 render graph、没有单独指定 R
 
 ## 复现与后续条件
 
-复核路径见 [RR 质量说明](../../../scripts/blender/rr_quality/README.md)。还检查了 release 的两端簇与姿态集成用例、页数、打包容量、抖动序列、Blender 导出恢复和 Python 评分。集成测试早期发现切回原模后页面复用失败，修正后两端各 9 个簇集成用例均通过。静态快照里没有聚类姿态更新，不能据此声称对风动场景有同等节省。
+复核路径见 [RR 质量说明](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md)。还检查了 release 的两端簇与姿态集成用例、页数、打包容量、抖动序列、Blender 导出恢复和 Python 评分。集成测试早期发现切回原模后页面复用失败，修正后两端各 9 个簇集成用例均通过。静态快照里没有聚类姿态更新，不能据此声称对风动场景有同等节省。
 
 仅在导出器能保留更多法线、粗糙度或水面混合输入时重新做材质隔离。若有新的布局能改变簇的遍历成本，或支持动态更新和分区管理，再复测同样的 1 px 对照。新的参考需要单独保存。保留本轮使用的所有误差线。

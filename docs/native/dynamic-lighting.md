@@ -223,4 +223,4 @@ foreach ($spp in 16,24,32,64,96,112,128,144,160,192,256) {
 }
 ```
 
-静态比较读取各方的 RGB32F 与 `lounge-1080/cycles-0.rgb`，用 [compare.metric](../../scripts/reference/compare.py) 逐通道计算线性误差。两线程初测使用场景原种子，不带 `--linear` 和 `--seed`。
+静态比较读取各方的 RGB32F 与 `lounge-1080/cycles-0.rgb`，用 [compare.metric](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/compare.py) 逐通道计算线性误差。两线程初测使用场景原种子，不带 `--linear` 和 `--seed`。

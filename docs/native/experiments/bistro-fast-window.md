@@ -56,9 +56,9 @@ GPU 时间取另外四个抵达序号各方向最后 15 个无读回移动帧，
 
 ## 独立 RR 回归
 
-[原生测试](../../../scripts/blender/rr_quality/bistro_drift.py)新增 bistro_fast_approach 和 bistro_fast_retreat，逐条启动进程，用同一终点参考比较线性 HDR。1 SPP 移动终点两个倒影区的平均 RGB MAE，DX12 前进降低 9.92%、后退降低 12.71%，Vulkan 前进降低 12.32%、后退降低 16.26%。后退时窗帘 MAE 分别升高 1.19% 和 3.96%。低速与横移的倒影变化从降低 0.38% 到升高 2.34%。4 SPP 的 300 项记录均与基线相同。
+[原生测试](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/bistro_drift.py)新增 bistro_fast_approach 和 bistro_fast_retreat，逐条启动进程，用同一终点参考比较线性 HDR。1 SPP 移动终点两个倒影区的平均 RGB MAE，DX12 前进降低 9.92%、后退降低 12.71%，Vulkan 前进降低 12.32%、后退降低 16.26%。后退时窗帘 MAE 分别升高 1.19% 和 3.96%。低速与横移的倒影变化从降低 0.38% 到升高 2.34%。4 SPP 的 300 项记录均与基线相同。
 
-高速 1 SPP 共 120 项，91 项改善，29 项退步。含慢移、横移、停稳及 4 SPP 时，新旧直接对照有 160 项改善、138 项退步和 302 项持平。保留原有最低误差，收紧 49 项，新增高速 240 项。[最终限制](../../../scripts/blender/rr_quality/bistro_drift.csv)仍有 224/600 项未通过，其中窗帘 117、倒影 75、含框区域 32。保留高速改动用于本地预览，未通过完整回归。下一次应首先减少透射欠采样并降低主层切换对相邻像素的影响，复查后退和较暗的反射。
+高速 1 SPP 共 120 项，91 项改善，29 项退步。含慢移、横移、停稳及 4 SPP 时，新旧直接对照有 160 项改善、138 项退步和 302 项持平。保留原有最低误差，收紧 49 项，新增高速 240 项。[最终限制](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/bistro_drift.csv)仍有 224/600 项未通过，其中窗帘 117、倒影 75、含框区域 32。保留高速改动用于本地预览，未通过完整回归。下一次应首先减少透射欠采样并降低主层切换对相邻像素的影响，复查后退和较暗的反射。
 
 ## 整帧复核
 

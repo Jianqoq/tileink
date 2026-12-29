@@ -55,8 +55,8 @@ Windows，RTX 4090，驱动 621.47，未锁频。Minecraft Java 26.3，Fabric Lo
 
 ## 独立回归
 
-[刚体流式加载用例](../../../scripts/blender/rr_quality/README.md) 使用独立的固定镜面、细条和斜边。在第 8 至 25 帧增删画面外的物体。测试会检查历史连续、显式关闭和彻底替换等场景。在原生 1080p、DX12 与 Vulkan、RR F、1/4 SPP 下均运行 30 帧，对照本地 Blender Cycles 4096 SPP 的同姿态线性 EXR。DX12 采用当前机器可用的回退运行时，仅用于独立场景。
+[刚体流式加载用例](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md) 使用独立的固定镜面、细条和斜边。在第 8 至 25 帧增删画面外的物体。测试会检查历史连续、显式关闭和彻底替换等场景。在原生 1080p、DX12 与 Vulkan、RR F、1/4 SPP 下均运行 30 帧，对照本地 Blender Cycles 4096 SPP 的同姿态线性 EXR。DX12 采用当前机器可用的回退运行时，仅用于独立场景。
 
-[60 行首次基准](../../../scripts/blender/rr_quality/rigid_stream.csv) 覆盖全图、细条和斜边，30 帧全图 RGB MAE 在两个采样预算下都为 DX12 0.002298、Vulkan 0.002299。此用例使用确定性镜面和底色，不能据此断言游戏的 1 和 4 SPP 相同。游戏实际镜面用移动序列验证，未用独立用例的参考替代游戏误差。已有质量门槛保持不变。
+[60 行首次基准](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/rigid_stream.csv) 覆盖全图、细条和斜边，30 帧全图 RGB MAE 在两个采样预算下都为 DX12 0.002298、Vulkan 0.002299。此用例使用确定性镜面和底色，不能据此断言游戏的 1 和 4 SPP 相同。游戏实际镜面用移动序列验证，未用独立用例的参考替代游戏误差。已有质量门槛保持不变。
 
 同一路线仅在实例标识、流式逻辑、相机更新时序、RR 输入或游戏版本改变，或需要调查帧时间波动时重测。更密集的实体数量和其他地图需要独立采样。

@@ -65,6 +65,8 @@ Path 每帧只生成一份引导。单样本路径使用相机抖动。启用多
 
 ## 复现与数值验收
 
+当前图像对照见[小场景 PNG 快照](../../tests/transport_quality/README.md)。以下命令在[旧实验版本](https://github.com/Jianqoq/tileink/tree/816c78a268049ca442e2a60f48de825f74f5d241)运行。
+
 需要原生 Rust 工具链、Python、NumPy、支持射线查询的 GPU 和 Blender。本轮使用 Blender 5.3.1、OptiX 和同一份导出几何。
 
 ```powershell
@@ -74,7 +76,7 @@ python scripts/reference/run.py --blender "F:\Blender\blender.exe" --scene glass
 
 选择新目录。用 `--cpu` 可让 Cycles 改用 CPU。每个场景生成同名 Blender 工程和 GLB、求值后的三角形与角点法线、材质参数、相机和光源。两个后端直接读取 `scene.json` 和 `triangles.bin`。仅映射生成脚本中的 Principled 参数。用 `review.html` 比较同机位的原图，`metrics.json` 记录显示变换前的线性误差。两端和 Cycles 使用不同随机序列。帧间残差包含视差，不能单独代表闪烁。
 
-[展台](../../scripts/reference/workshop.py) 三机位为 480 × 320、六次次级命中。Cycles 为 512 样本。以下为本机实测。
+[展台](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/workshop.py) 三机位为 480 × 320、六次次级命中。Cycles 为 512 样本。以下为本机实测。
 
 | 样本 | DX12 / Vulkan 平均绝对误差 | DX12 均方根误差 | DX12 RGB 总量比 | DX12 帧间残差 | 后端间平均绝对误差 |
 | --- | --- | --- | --- | --- | --- |
@@ -84,7 +86,7 @@ python scripts/reference/run.py --blender "F:\Blender\blender.exe" --scene glass
 
 旧版 512 样本总量比为 1.0386，均方根误差 0.02373。固定 128 样本，单改高光角度后总量比从 1.03851 变为 0.97142，加入分层能量修正后为 1.00143。解耦选灯后，单通道峰值误差从 7.129 降至 0.861。没有曝光校准。单个场景接近参考仍不能证明所有材质一致。
 
-[扩展场景](../../scripts/reference/industrial.py) 为原创程序化测试模型，每组两个机位，360 × 240，Tileink 128 样本，Cycles 256 样本。
+[扩展场景](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/reference/industrial.py) 为原创程序化测试模型，每组两个机位，360 × 240，Tileink 128 样本，Cycles 256 样本。
 
 | 场景 | 三角形 | DX12 / Vulkan 平均绝对误差 | DX12 总量偏差 |
 | --- | --- | --- | --- |

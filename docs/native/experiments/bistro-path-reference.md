@@ -28,7 +28,7 @@ Tileink 使用原生 1080p、Local 全路径、6 次反弹、100% 光照像素�
 
 ## 柱脚和菜单脚的投影
 
-沿用[投影脚本](../../../scripts/check_hybrid_shadows.py)的暗部条带和相邻受光条带。报告线性 Rec.709 亮度的 `1 - 暗部均值 / 受光均值`，数值越高，投影越明显。
+沿用[投影脚本](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/check_hybrid_shadows.py)的暗部条带和相邻受光条带。报告线性 Rec.709 亮度的 `1 - 暗部均值 / 受光均值`，数值越高，投影越明显。
 
 | 输入或输出 | 柱脚 | 菜单脚 | 牌下细线 |
 | --- | ---: | ---: | ---: |
@@ -55,6 +55,6 @@ Vulkan 按同一设置改用 SDK 默认的 RR 预设。索引 59 的整帧重建
 
 ## 回归与资料
 
-本地测试参考 `target/rr-quality-references/bistro-static-4096.rgb` 是校验过的裁区线性 RGB32F 未降噪数据。原始多层 EXR 保留在 `target/mc-dev/lf-p0/cold/compare-filter/bistro-lanes/pt131-bistro-corrected-crop.exr`。它和测试资产留在本机。新[静态 Bistro 回归](../../../scripts/blender/rr_quality/README.md#bistro-exterior-menus-and-shadows)为两个后端、两种采样数、七个区域建立独立限值。把柱脚暗区替换为周围受光亮度，会同时触发 RGB 与边缘误差检查。
+本地测试参考 `target/rr-quality-references/bistro-static-4096.rgb` 是校验过的裁区线性 RGB32F 未降噪数据。原始多层 EXR 保留在 `target/mc-dev/lf-p0/cold/compare-filter/bistro-lanes/pt131-bistro-corrected-crop.exr`。它和测试资产留在本机。新[静态 Bistro 回归](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md#bistro-exterior-menus-and-shadows)为两个后端、两种采样数、七个区域建立独立限值。把柱脚暗区替换为周围受光亮度，会同时触发 RGB 与边缘误差检查。
 
 材质判断参考 Khronos 的透射规范和 Blender Principled 薄片说明。RR 输入的边界依据 NVIDIA Streamline 指南及 RTXPT 重建说明。查阅了 SVGF 的低样本重建、Heitz 等人的照明加权可见性和 NVIDIA NRD 的逐灯 SIGMA 及多灯权重建议。Zhang 等人的多灯阴影贴图研究提供按当前贡献分配预算的对照。PBRT 的选灯概率、ReSTIR DI 的空间与时间重采样及 ReSTIR PT Enhanced 的路径重用用作比较。常量薄片补齐和诊断独立实现。文献、版本及先前采用情况见[致谢 D1、D2、D23、D25、D45、D46、L1、A18](../research-credits.md)。

@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tileink · 渲染快照</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #101316; color: #f0f3f6; font: 15px/1.6 system-ui, "Microsoft Yahei UI", sans-serif; color-scheme: dark }
+  main, nav, .top { max-width: 1390px; margin: auto; padding: 0 22px }
+  header { border-bottom: 1px solid #32383f; background: #161a1e }
+  .top, nav, .row, .pick { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+  .top, nav, dialog .row { justify-content: space-between }
+  .top { padding-block: 20px }
+  h1, h2, p, figure { margin: 0 }
+  h1 { font-size: 22px; letter-spacing: .03em }
+  h2 { font-size: 17px; font-weight: 600 }
+  b, .num, .reference figcaption { color: #88dec9 }
+  small, p, code, figcaption { color: #adb6be; font-size: 13px }
+  code, .num { font: 13px ui-monospace, Consolas, monospace }
+  button, select { font: inherit; cursor: pointer; border: 1px solid #39434a; color: #dce4ea; background: #1c2227; padding: 6px 14px; border-radius: 6px }
+  button:hover, select:hover { background: #2c363e }
+  button[aria-pressed=true] { background: #87e2c8; color: #121b1d; border-color: #87e2c8 }
+  .topbar { position: sticky; top: 0; z-index: 2; background: #101316fa; border-bottom: 1px solid #32383f }
+  nav { padding-block: 12px }
+  article { padding: 20px 0 24px; border-bottom: 1px solid #293136 }
+  .row { margin-bottom: 10px }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: center }
+  .reference { grid-row: 1 / -1; grid-column: 1 }
+  .grid button { display: block; width: 100%; padding: 0; border: 0; background: #050506; overflow: hidden; cursor: zoom-in }
+  .grid button:hover, .grid button:focus-visible { outline: 2px solid #87e2c8 }
+  img { display: block; width: 100%; aspect-ratio: 5/3; object-fit: contain }
+  figcaption { margin-bottom: 5px; overflow-wrap: anywhere }
+  .change { margin-left: 8px; color: #ffc688; font-size: 12px }
+  .changed button { outline: 1px solid #c28f58 }
+  #updated { font-size: 12px }
+  dialog { width: min(96vw, 1100px); background: #161a1e; border: 1px solid #434951; border-radius: 12px; color: white; padding: 16px }
+  dialog::backdrop { background: #000a }
+  .stage { position: relative; overflow: hidden; margin: 10px 0; cursor: ew-resize; touch-action: none; background: #050506 }
+  .stage img { max-height: 62vh; image-rendering: pixelated; user-select: none; pointer-events: none }
+  .stage img + img { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--where)) 0 0) }
+  .stage::after { content: ""; position: absolute; left: var(--where); top: 0; bottom: 0; width: 1px; background: #fff9 }
+  .single .stage::after, .single #ref, .single input, .single #left { display: none }
+  .single .stage { cursor: default }
+  input { width: 100%; accent-color: #87e2c8; margin: 0 0 14px }
+  main > p { padding: 22px 0 40px }
+  @media (max-width: 920px) {
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: none !important }
+    .reference { grid-row: auto }
+    nav, .top, main { padding-inline: 12px }
+    button, select { padding: 5px 10px; font-size: 13px }
+    .pick { gap: 6px }
+    .hint { display: none }
+  }
+</style>
+<header>
+  <div class="top">
+    <div>
+      <h1><b>Tileink</b>　渲染快照</h1>
+      <p id="summary" aria-live="polite">双击同目录的 open.cmd 读取本地快照</p>
+    </div>
+    <p id="reference-info"></p>
+  </div>
+</header>
+<div class="topbar">
+  <nav>
+    <div class="pick">
+      <select aria-label="测试套件" id="suite"><option value="3d">3D 光路</option><option value="2d">2D SVG</option></select>
+      <button data-api="">双后端</button>
+      <button data-api="dx12">DX12</button>
+      <button data-api="vulkan">Vulkan</button>
+      <select aria-label="场景分组" id="category"><option value="">全部场景</option></select>
+      <select aria-label="Git 变更范围" id="scope">
+        <option value="all">全部图片</option>
+        <option value="diff">Git 变更组 · 含暂存</option>
+        <option value="work">仅未暂存</option>
+        <option value="index">仅已暂存</option>
+      </select>
+      <small id="updated"></small>
+    </div>
+    <small class="hint">点击图片放大，拖动分隔线对照 Cycles</small>
+  </nav>
+</div>
+<main>
+  <section></section>
+  <p id="details"></p>
+</main>
+<dialog aria-label="光路对照放大图">
+  <div class="row"><h2 id="title"></h2><button id="close">关闭　Esc</button></div>
+  <div class="row"><b id="left">左　参考图</b><select id="compare" aria-label="左侧对照图" hidden></select><select id="variant" aria-label="右侧渲染图"></select></div>
+  <div class="stage"><img id="tile" alt="选中图片"><img id="ref" alt="Cycles"></div>
+  <input type="range" min="0" max="100" value="50" aria-label="参考图占比">
+  <div class="row"><button id="prev">← 上一组</button><small id="position"></small><button id="next">下一组 →</button></div>
+</dialog>
+
+<!-- Local PNG paths and Git comparisons generated by snapshots.py. See D63–D64. -->
+<script src="../artifact/snapshot-view.js"></script>
+<script>
+  // Optional display names. New folders appear immediately under 其他场景.
+  const descriptions = {
+    albedo: ["色板与灰阶", "直接光与遮挡"],
+    falloff: ["点光源距离衰减", "直接光与遮挡"],
+    colored: ["双色交叠阴影", "直接光与遮挡"],
+    hard: ["点光源硬阴影", "直接光与遮挡"],
+    soft: ["面光源软阴影", "直接光与遮挡"],
+    slits: ["细杆与细阴影", "直接光与遮挡"],
+    seal: ["隔墙漏光", "直接光与遮挡"],
+    sky: ["天空光与接触阴影", "直接光与遮挡"],
+    paper: ["裸露纸面", "玻璃与透射"],
+    pane: ["单层透明玻璃", "玻璃与透射"],
+    leaf_front_light: ["叶片正面光", "植被与裁切"],
+    leaf_back_light: ["叶片背光透射", "植被与裁切"],
+    omm_leaf_shadow: ["叶片覆盖率和阴影", "OMM 裁切"],
+    omm_leaf_reflection: ["镜中的裁切叶片", "OMM 裁切"],
+    omm_sweep_start: ["裁切叶片运动 · 开始", "OMM 裁切"],
+    omm_sweep_mid: ["裁切叶片运动 · 中间", "OMM 裁切"],
+    omm_sweep_end: ["裁切叶片运动 · 结束", "OMM 裁切"],
+    vitrine_open: ["展柜无介质对照", "玻璃与透射"],
+    vitrine_clear: ["清玻璃内物体", "玻璃与透射"],
+    vitrine_frosted: ["毛玻璃内物体", "玻璃与透射"],
+    vitrine_water: ["水面反射与浸没物体", "玻璃与透射"],
+    vitrine_liquid_glass: ["波纹玻璃内物体与倒影", "玻璃与透射"],
+    water_entry_air: ["玻璃水槽 · 相机在空气中", "玻璃与透射"],
+    water_entry_wall: ["玻璃水槽 · 相机在玻璃内", "玻璃与透射"],
+    water_entry_submerged: ["玻璃水槽 · 相机在水下", "玻璃与透射"],
+    water_total_internal: ["水下全反射与透射临界角", "玻璃与透射"],
+    glass_caustic: ["透明球与地面焦散", "玻璃与透射"],
+    glass_prism: ["棱镜折射 · 无色散", "玻璃与透射"],
+    glass_dispersion: ["棱镜折射 · RGB 色散", "玻璃与透射"],
+    glass_dispersion_caustic: ["三棱镜投到地面的色散焦散", "玻璃与透射"],
+    glass_absorption_depth: ["玻璃吸收随厚度变化", "玻璃与透射"],
+    atmosphere_day: ["日间大气", "大气"],
+    atmosphere_haze: ["低太阳与霾", "大气"],
+    fog_clear: ["无雾光照", "体积光"],
+    fog_beams: ["雾中光束", "体积光"],
+    fog_soft_shadow: ["雾中面积光和软阴影", "体积光"],
+    tint: ["有色玻璃透射", "玻璃与透射"],
+    blocked: ["玻璃前遮挡", "玻璃与透射"],
+    layers: ["双层玻璃", "玻璃与透射"],
+    coated: ["玻璃倒影与背景", "玻璃与透射"],
+    stripes: ["窄条反光", "玻璃与透射"],
+    slide: ["横移中的反光", "玻璃与透射"],
+    solid: ["玻璃球折射", "玻璃与透射"],
+    frost: ["磨砂玻璃", "玻璃与透射"],
+    diodes: ["直视小灯", "镜面与小灯"],
+    mirror: ["一次反射的小灯", "镜面与小灯"],
+    double: ["二次反射的小灯", "镜面与小灯"],
+    shell: ["直视受光球体", "镜面与小灯"],
+    mirror_shell: ["一次反射的球体", "镜面与小灯"],
+    mirror_object_start: ["物体在镜中移动 · 开始", "镜面与小灯"],
+    mirror_object_mid: ["物体在镜中移动 · 中间", "镜面与小灯"],
+    mirror_object_end: ["物体在镜中移动 · 结束", "镜面与小灯"],
+    mirror_rail_disocclusion: ["细栏杆扫过镜面边缘", "镜面与小灯"],
+    double_shell: ["二次反射的球体", "镜面与小灯"],
+    pan: ["镜面连续横移", "镜面与小灯"],
+    cut: ["镜面相机切换", "镜面与小灯"],
+    rough: ["金属粗糙度", "镜面与小灯"],
+    room: ["室内色彩反弹", "间接光与网格灯"],
+    bounce: ["遮挡后的间接光", "间接光与网格灯"],
+    indirect_wall_leak: ["分隔墙与间接光漏光", "间接光与网格灯"],
+    separate: ["独立网格灯", "间接光与网格灯"],
+    merged: ["合并网格灯", "间接光与网格灯"],
+    textured_mesh_light: ["纹理网格灯与镜中发光", "间接光与网格灯"],
+    mirrored_uv_normal: ["镜像 UV 的法线贴图", "材质与贴图"],
+    hdr_spot: ["HDRI 小亮源与阴影", "环境光"],
+    skinned_mirror_shadow: ["蒙皮物体的倒影与阴影", "动态几何"],
+    geometry_lod_switch: ["LOD 切换前、中、后", "动态几何"],
+  };
+  const $ = selector => document.querySelector(selector);
+  const dialog = $("dialog"), stage = $(".stage"), slider = $("input");
+  const category = $("#category"), variant = $("#variant"), scope = $("#scope"), compare = $("#compare");
+  const modes = { hybrid: "混合光追 DLAA", "hybrid-alpha": "常规 Alpha 裁切", atmosphere: "PBR 大气", "path-1": "全路径 1 SPP", "path-4": "全路径 4 SPP" };
+  const lodStages = { before: "切换前", switch: "切换当帧", after: "切换后" };
+  const lodSuffix = /-(before|switch|after)(?=\.png$)/;
+  const order = Object.keys(descriptions);
+  const suitePicker = $("#suite");
+  const data = window.snapshotView;
+  let suite = suitePicker.value, scenes = [];
+  function groupFor(name) {
+    if (suite === "3d") return name.slice(0, name.lastIndexOf("/"));
+    return name.replace(/(?:\.native)?\.png$/i, "");
+  }
+
+  function filename(name) {
+    return name.slice(name.lastIndexOf("/") + 1);
+  }
+
+  function loadSuite() {
+    suite = suitePicker.value;
+    const inventory = new Map();
+    const changes = data.changes[suite] ?? {};
+    const current = new Set(data.suites[suite] ?? []);
+    for (const path of new Set([...current, ...Object.keys(changes)])) {
+      const id = groupFor(path);
+      if (!inventory.has(id)) {
+        const [title, group] = suite === "2d" ? [id, id.split("/")[0]]
+          : Object.hasOwn(descriptions, id) ? descriptions[id] : [id, "其他场景"];
+        inventory.set(id, {id, title, group, reference: null, outputs: [],
+                           changed: new Map(), removed: []});
+      }
+      const scene = inventory.get(id);
+      const file = filename(path);
+      if (changes[path]) scene.changed.set(file, changes[path]);
+      if (!current.has(path)) scene.removed.push(file);
+      else if (suite === "3d" ? file === "cycles.png" : !file.endsWith(".native.png")) {
+        scene.reference = file;
+      } else {
+        scene.outputs.push(file);
+      }
+    }
+    scenes = [...inventory.values()].sort((a, b) => {
+      const rank = id => order.includes(id) ? order.indexOf(id) : order.length;
+      return rank(a.id) - rank(b.id) || a.id.localeCompare(b.id);
+    });
+    if (suite === "3d") for (const scene of scenes) {
+      const phases = Object.keys(lodStages);
+      scene.outputs.sort((a, b) => a.replace(lodSuffix, "").localeCompare(b.replace(lodSuffix, ""))
+        || phases.indexOf(a.match(lodSuffix)?.[1]) - phases.indexOf(b.match(lodSuffix)?.[1]));
+    }
+    category.replaceChildren(new Option("全部场景", ""));
+    for (const group of new Set(scenes.map(scene => scene.group))) category.add(new Option(group, group));
+    document.querySelectorAll("[data-api]").forEach(button => { button.hidden = suite === "2d" });
+    $("#reference-info").textContent = suite === "3d"
+      ? "Blender Cycles · 8192 SPP · Open Image Denoise" : "resvg 参考图 · Tileink SVG 渲染";
+    $("#left").textContent = suite === "3d" ? "左　Cycles" : "左　resvg";
+    $("#details").textContent = suite === "3d"
+      ? "混合光追使用 NRD 与 DLAA。全路径追踪使用 RR F，最多反弹 6 次。"
+      : "同一 SVG 的参考图与当前渲染结果。";
+  }
+  function matches(status) {
+    if (!status) return false;
+    if (scope.value === "work") return status[1];
+    if (scope.value === "index") return status[0];
+    return status[0] || status[1];
+  }
+  let backend = "", current = 0, rows = [];
+  function label(file) {
+    if (suite === "2d") return file.endsWith(".native.png") ? "Tileink" : "resvg 参考";
+    if (file === "cycles.png") return "Cycles · 8192 SPP";
+    const [api, mode] = file.split(".");
+    const stage = mode.slice(mode.lastIndexOf("-") + 1);
+    if (Object.hasOwn(lodStages, stage)) {
+      return api.toUpperCase() + " · " + modes[mode.slice(0, -stage.length - 1)] + " · " + lodStages[stage];
+    }
+    return api.toUpperCase() + " · " + (Object.hasOwn(modes, mode) ? modes[mode] : file);
+  }
+
+  function url(scene, file) {
+    const dir = suite === "2d" ? scene.id.slice(0, scene.id.lastIndexOf("/")) : scene.id;
+    const root = suite === "2d" ? "../src/svg/tests/" : "transport_quality/";
+    return root + [...dir.split("/"), file].map(encodeURIComponent).join("/");
+  }
+
+  function element(type, parent, text) {
+    const node = document.createElement(type);
+    if (text) node.textContent = text;
+    parent.append(node);
+    return node;
+  }
+
+  function draw() {
+    document.querySelectorAll("[data-api]").forEach(button => {
+      button.setAttribute("aria-pressed", button.dataset.api === backend);
+    });
+    const section = $("section");
+    section.replaceChildren();
+    const diff = scope.value !== "all";
+    const timestamp = data.time;
+    $("#updated").textContent = diff
+      ? "Git 快照　" + new Date(timestamp * 1000).toLocaleString("zh-CN") : "";
+    if (diff && !Object.hasOwn(data.changes, suite)) {
+      $("#summary").textContent = "暂无本地 Git 状态";
+      element("p", section, "请双击 tests/open.cmd 更新 Git 状态。");
+      return;
+    }
+    const visible = file => suite === "2d" || file === "cycles.png" || !backend || file.startsWith(backend + ".");
+    rows = scenes.filter(s => !category.value || s.group === category.value)
+      .filter(s => !diff || [...s.changed].some(([file, status]) => visible(file) && matches(status)))
+      .map(scene => ({
+        ...scene,
+        outputs: scene.outputs.filter(visible),
+        removed: scene.removed.filter(visible)
+      }))
+      .filter(s => s.reference || s.outputs.length || (diff && s.removed.length));
+    let count = 0;
+    rows.forEach((scene, index) => {
+      const article = element("article", section);
+      const row = element("div", article);
+      row.className = "row";
+      element("span", row, String(index + 1).padStart(2, "0")).className = "num";
+      element("h2", row, scene.title);
+      if (scene.title !== scene.id) element("code", row, scene.id);
+      if (diff) for (const file of scene.removed.filter(f => matches(scene.changed.get(f)))) {
+        element("span", row, "已删除　" + file).className = "change";
+      }
+      const grid = element("div", article);
+      grid.className = "grid";
+      const files = scene.reference ? [scene.reference, ...scene.outputs] : scene.outputs;
+      if (scene.reference && scene.outputs.length > 3) {
+        grid.style.gridTemplateRows = "repeat(" + Math.ceil(scene.outputs.length / 3) + ",auto)";
+      }
+      for (const file of files) {
+        const figure = element("figure", grid);
+        if (file === scene.reference) figure.className = "reference";
+        const caption = element("figcaption", figure, label(file));
+        const status = scene.changed.get(file);
+        if (diff && matches(status)) {
+          figure.classList.add("changed");
+          const state = status[0] && status[1] ? "暂存后有修改" : status[0] ? "已暂存" : "未暂存";
+          element("span", caption, state).className = "change";
+        }
+        const button = element("button", figure);
+        const img = element("img", button);
+        img.loading = "lazy";
+        img.alt = scene.title + " · " + label(file);
+        img.onerror = () => {
+          button.disabled = true;
+          caption.textContent = "无法读取 " + file;
+        };
+        img.src = url(scene, file);
+        button.onclick = () => zoom(index, file);
+        count++;
+      }
+    });
+    $("#summary").textContent = rows.length + " 个场景　·　" + count + " 张 PNG";
+    if (!rows.length) element("p", section, diff ? "当前范围内没有变更的 PNG。" : "当前筛选没有可用快照。");
+    if (diff) element("p", section, "仅标记有变更的 PNG，同组其他图片保留作对照。Git 操作后可双击 tests/open.cmd 刷新。");
+  }
+
+  function zoom(index, file) {
+    const priorLeft = dialog.open && index === current ? compare.value : "";
+    current = index;
+    const scene = rows[current];
+    const pair = scene.reference && scene.outputs.length;
+    const files = scene.outputs.length ? scene.outputs : [scene.reference];
+    const selected = files.includes(file) ? file : files[0];
+    variant.replaceChildren();
+    for (const name of files) {
+      variant.add(new Option((pair ? "右　" : "") + label(name), name));
+    }
+    variant.value = selected;
+    compare.replaceChildren();
+    const hasPhases = pair && files.some(name => lodSuffix.test(name));
+    compare.hidden = !hasPhases;
+    $("#left").hidden = !!hasPhases;
+    let left = scene.reference;
+    if (hasPhases) {
+      const choices = [scene.reference, ...files.filter(name => name !== selected)];
+      for (const name of choices) compare.add(new Option("左　" + label(name), name));
+      const before = selected.replace(lodSuffix, "-before");
+      left = choices.includes(priorLeft) ? priorLeft
+        : choices.includes(before) ? before : scene.reference;
+      compare.value = left;
+    }
+    dialog.classList.toggle("single", !pair);
+    $("#title").textContent = scene.title;
+    $("#position").textContent = (current + 1) + " / " + rows.length;
+    $("#tile").src = url(scene, selected);
+    if (pair) $("#ref").src = url(scene, left);
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function move(value) {
+    slider.value = value;
+    stage.style.setProperty("--where", slider.value + "%");
+  }
+
+  function drag(event) {
+    const rect = stage.getBoundingClientRect();
+    move(100 * (event.clientX - rect.left) / rect.width);
+  }
+
+  stage.onpointerdown = event => {
+    stage.setPointerCapture(event.pointerId);
+    drag(event);
+  };
+  stage.onpointermove = event => {
+    if (stage.hasPointerCapture(event.pointerId)) drag(event);
+  };
+  slider.oninput = () => move(slider.value);
+  $("#close").onclick = () => dialog.close();
+  function adjacent(step) {
+    for (let n = 1; n <= rows.length; n++) {
+      const index = (current + n * step + rows.length) % rows.length;
+      if (rows[index].reference || rows[index].outputs.length) {
+        zoom(index, variant.value);
+        break;
+      }
+    }
+  }
+  $("#prev").onclick = () => adjacent(-1);
+  $("#next").onclick = () => adjacent(1);
+  variant.onchange = () => zoom(current, variant.value);
+  compare.onchange = () => { $("#ref").src = url(rows[current], compare.value); };
+  document.querySelectorAll("[data-api]").forEach(button => {
+    button.onclick = () => {
+      backend = button.dataset.api;
+      draw();
+    };
+  });
+  category.onchange = scope.onchange = () => {
+    draw();
+    window.scrollTo(0, 0);
+  };
+  suitePicker.onchange = () => {
+    loadSuite();
+    draw();
+    window.scrollTo(0, 0);
+  };
+  if (data) {
+    if (!Object.hasOwn(data.suites, suitePicker.value)) {
+      suitePicker.value = Object.keys(data.suites)[0] ?? "3d";
+    }
+    loadSuite();
+    move(50);
+    draw();
+  }
+</script>
+</html>

@@ -13,7 +13,7 @@ parser.add_argument('--seed', type=int, help='use an independent seed when compa
 args = parser.parse_args(sys.argv[sys.argv.index('--')+1:])
 if args.linear:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from blender_scene import floats
+    from images import floats
     args.linear = args.linear.resolve()
     args.linear.mkdir(parents=True)
 

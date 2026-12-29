@@ -62,7 +62,7 @@ RTX 4090，驱动 621.47，DX12 使用 Agility 620 和 DXC 1.9，另测 Vulkan�
 
 ## 画质回归
 
-[RR 画质用例](../../../scripts/blender/rr_quality/README.md)使用各自的 Cycles 4096 SPP 参考，1920×1080，1 和 4 SPP，双后端，第 8、24、29、30 帧，关闭轮盘。与实际 Demo 不同。相同机位的点光源和矩形光源分开比较。
+[RR 画质用例](https://github.com/Jianqoq/tileink/blob/816c78a268049ca442e2a60f48de825f74f5d241/scripts/blender/rr_quality/README.md)使用各自的 Cycles 4096 SPP 参考，1920×1080，1 和 4 SPP，双后端，第 8、24、29、30 帧，关闭轮盘。与实际 Demo 不同。相同机位的点光源和矩形光源分开比较。
 
 相对 stz，mix 的 point_pair 双反射区域在 1 和 4 SPP 的帧差误差降低 24.39% 和 11.75%，梯度误差降低 6.64% 和 5.69%，但 RGB MAE 增加 3.37% 和 6.64%。point_arc 亮线的 RGB MAE 增加 1.21% 和 2.15%。glossy_pair、glossy_arc、mirror_ink 的所有记录相对 stz 不变。
 
