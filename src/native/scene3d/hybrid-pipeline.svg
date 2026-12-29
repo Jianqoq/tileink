@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1520" height="1496" viewBox="0 0 1520 1496" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">Tileink 3D · 混合光追渲染流程</title>
+  <desc id="desc">场景进入首交和 G-Buffer 后，主方向光、其他直接光和间接光各自估计。基础光照合成后追踪反射与透射，最后进行一次画面重建和显示变换。虚线标出可选步骤。图示重建分支 eb84a5a9。</desc>
+  <!-- Recording and bindings in sampling/scene/hybrid/frame.rs and program.rs.
+       Research and attribution in docs/native/research-credits.md [H1–H21]. -->
+  <defs>
+    <style>
+      text{font-family:"Microsoft YaHei","Noto Sans CJK SC","PingFang SC","WenQuanYi Micro Hei",sans-serif;fill:#19232b;font-size:25px}
+      .heading{font-weight:700;font-size:38px}
+      .stamp{font-family:Consolas,"DejaVu Sans Mono",monospace;font-size:20px;letter-spacing:1px;fill:#4a5c67}
+      .box{fill:#fff;stroke:#62707b;stroke-width:2.3;rx:8}
+      .sub{fill:#fff;stroke:#80909a;stroke-width:2;rx:7}
+      .main{font-size:26px;font-weight:600;text-anchor:middle}
+      .node{font-size:24px;font-weight:600;text-anchor:middle}
+      .label{font-size:27px;font-weight:700}
+      .note{font-size:22px;fill:#465762}
+      .cue{font-size:22px;fill:#006d65;font-weight:600}
+      .tag{font-size:21px;fill:#006d65;font-family:Consolas,"DejaVu Sans Mono",monospace;font-weight:600}
+      .connector,.feed,.route{fill:none;stroke:#677780;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}
+      .connector,.route{marker-end:url(#tip)}
+      .route{stroke-dasharray:7 7}
+      .rule{fill:none;stroke:#cbd3d7;stroke-width:1.5}
+      .pin{fill:#536771}
+    </style>
+    <marker id="tip" viewBox="0 0 12 12" markerWidth="6" markerHeight="6" refX="10" refY="6" orient="auto">
+      <path fill="#677780" d="M0 1L11 6 0 11 2 6Z"/>
+    </marker>
+  </defs>
+  <rect width="1520" height="1496" fill="white"/>
+  <text class="heading" x="52" y="67">混合光追渲染流程</text>
+  <path class="route" d="M499 56H551"/>
+  <text class="note" x="567" y="64">可选环节</text>
+  <text class="stamp" x="1464" y="65" text-anchor="end">TILEINK 3D  /  HYBRID  ·  eb84a5a9</text>
+  <path class="rule" d="M52 96H1468"/>
+
+  <rect class="box" x="52" y="126" width="304" height="54" rx="8"/>
+  <text class="main" x="204" y="162">场景与相机</text>
+  <text x="390" y="161">实例、网格、材质、灯光、环境贴图、视图与上一帧变换</text>
+  <path class="connector" d="M204 180V209"/>
+  <rect class="box" x="52" y="214" width="304" height="54" rx="8"/>
+  <text class="main" x="204" y="250">几何与光源准备</text>
+  <text x="390" y="249">硬件加速结构或 GPU 软件 BVH　·　灯光分布与可选预采样表</text>
+  <path class="connector" d="M204 268V297"/>
+  <rect class="box" x="52" y="302" width="304" height="54" rx="8"/>
+  <text class="main" x="204" y="338">首交与 G-Buffer</text>
+  <text x="390" y="324">光栅首交，必要时改用相机射线</text>
+  <text class="note" x="390" y="358">位置与深度、几何法线与着色法线、材质、粗糙度、自发光、运动矢量</text>
+
+  <path class="connector" d="M204 356V935"/>
+  <circle class="pin" cx="204" cy="413" r="4.5"/>
+  <path class="connector" d="M204 413H301"/>
+  <text class="label" x="327" y="422">1　直接光</text>
+  <text class="note" x="543" y="422">先分出指定方向光，再处理其余光源</text>
+  <path class="feed" d="M279 413V602"/>
+  <path class="connector" d="M279 484H323"/>
+  <rect class="sub" x="331" y="458" width="239" height="52" rx="7"/>
+  <text class="node" x="450" y="493">主方向光遮挡</text>
+  <path class="route" d="M570 484H645"/>
+  <rect class="sub" x="653" y="458" width="306" height="52" rx="7"/>
+  <text class="node" x="806" y="493">SIGMA　单灯软阴影</text>
+  <path class="route" d="M959 484H1034"/>
+  <rect class="sub" x="1042" y="458" width="386" height="52" rx="7"/>
+  <text class="node" x="1235" y="493">接触阴影　取较小可见性</text>
+  <text class="note" x="331" y="546">光源有角半径时可滤半影。屏幕空间接触阴影只作用于这盏灯。</text>
+
+  <path class="connector" d="M279 602H323"/>
+  <rect class="sub" x="331" y="576" width="239" height="52" rx="7"/>
+  <text class="node" x="450" y="611">ReSTIR DI</text>
+  <path class="connector" d="M570 602H645"/>
+  <rect class="sub" x="653" y="576" width="306" height="52" rx="7"/>
+  <text class="node" x="806" y="611">选中样本的遮挡查询</text>
+  <path class="route" d="M959 602H1034"/>
+  <rect class="sub" x="1042" y="576" width="386" height="52" rx="7"/>
+  <text class="node" x="1235" y="611">RELAX　直接漫反射</text>
+  <text class="note" x="331" y="664">候选生成 → 历史重投影 → 邻域复用 → 选灯。部分点光源可在预算内单独求交。</text>
+  <text class="note" x="331" y="699">直接高光绕过 RELAX。单独求交的点光源仍和其他直接光共享漫反射缓冲。</text>
+
+  <path class="rule" d="M327 730H1468"/>
+  <circle class="pin" cx="204" cy="772" r="4.5"/>
+  <path class="connector" d="M204 772H301"/>
+  <path class="connector" d="M279 772V838H323"/>
+  <text class="label" x="327" y="781">2　间接漫反射</text>
+  <text class="cue" x="570" y="780">Split Radiance Cascades</text>
+  <text class="note" x="949" y="780">当帧重建，独立于三路 NRD</text>
+  <rect class="sub" x="331" y="812" width="239" height="52" rx="7"/>
+  <text class="node" x="450" y="847">稀疏探针分配</text>
+  <path class="connector" d="M570 838H645"/>
+  <rect class="sub" x="653" y="812" width="306" height="52" rx="7"/>
+  <text class="node" x="806" y="847">表面发射与分段写入</text>
+  <path class="connector" d="M959 838H1034"/>
+  <rect class="sub" x="1042" y="812" width="386" height="52" rx="7"/>
+  <text class="node" x="1235" y="847">远近合并、卷积与插值</text>
+  <text class="note" x="331" y="900">R2 序列分配方向，整帧共用偏移。次级命中单独求光，结果写回辐照度。</text>
+
+  <rect class="box" x="52" y="940" width="304" height="54" rx="8"/>
+  <text class="main" x="204" y="976">3　基础光照合成</text>
+  <text x="390" y="975">首交自发光 ＋ 主光贡献 ＋ 其余直接光 ＋ 间接漫反射</text>
+
+  <path class="connector" d="M204 994V1230"/>
+  <circle class="pin" cx="204" cy="1048" r="4.5"/>
+  <path class="route" d="M204 1048H301"/>
+  <text class="label" x="327" y="1057">4　反射与透射</text>
+  <text class="note" x="570" y="1057">按材质追踪，关闭时直接沿左侧主线输出基础光照</text>
+  <path class="feed" d="M279 1048V1176"/>
+  <path class="connector" d="M279 1116H323"/>
+  <rect class="sub" x="331" y="1090" width="239" height="52" rx="7"/>
+  <text class="node" x="450" y="1125">反射方向采样</text>
+  <path class="connector" d="M570 1116H645"/>
+  <rect class="sub" x="653" y="1090" width="306" height="52" rx="7"/>
+  <text class="node" x="806" y="1125">SSR 未命中再查场景</text>
+  <path class="route" d="M959 1116H1034"/>
+  <rect class="sub" x="1042" y="1090" width="386" height="52" rx="7"/>
+  <text class="node" x="1235" y="1125">REBLUR　有噪镜面反射</text>
+  <path class="connector" d="M279 1176H323"/>
+  <text x="341" y="1185">透射　→　界面折射、内反射与介质吸收　→　独立透射层</text>
+
+  <rect class="box" x="52" y="1235" width="304" height="54" rx="8"/>
+  <text class="main" x="204" y="1271">5　线性 HDR 合成</text>
+  <text x="390" y="1270">基础光照 ＋ 反射层 ＋ 透射层</text>
+  <text class="note" x="890" y="1270">GTAO 仅在诊断视图中显示</text>
+  <path class="connector" d="M204 1289V1315"/>
+  <rect class="box" x="52" y="1320" width="304" height="54" rx="8"/>
+  <text class="main" x="204" y="1356">6　最终画面重建</text>
+  <text x="390" y="1355">关闭、TSR、DLAA、DLSS 超分、FSR 原生抗锯齿或超分，任选一路</text>
+  <path class="connector" d="M204 1374V1400"/>
+  <rect class="box" x="52" y="1405" width="304" height="54" rx="8"/>
+  <text class="main" x="204" y="1441">7　显示与输出</text>
+  <text x="390" y="1440">线性 HDR 可读回　·　曝光与可选测光 → 显示变换 → 目标纹理</text>
+</svg>

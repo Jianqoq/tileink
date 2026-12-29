@@ -1,5 +1,7 @@
 # Tileink 混合光追架构与实施计划
 
+> 本页记录重建前的管线。重建分支请看[当前流程图与代码入口](../../src/native/scene3d/README.md)和[首版验收](experiments/hybrid-rebuild-v1.md)。
+
 [研究来源与致谢](research-credits.md)按作者标出镜面、分层、降噪和采样依据。编号 M、D、S、L 和 H 分别指向这些资料和既有混合管线，具体采用范围见各条说明。
 
 **状态**　DX12 和 Vulkan 已有独立的 [混合渲染入口](../../src/native/scene3d/sampling/scene/hybrid/mod.rs)。全路径追踪与离线参考保留。此页先说明现有实现，末尾保留后续验收目标。小尺寸像素检查不能代替整场游戏验收。

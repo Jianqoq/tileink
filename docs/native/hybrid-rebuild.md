@@ -1,5 +1,7 @@
 # Hybrid rebuild
 
+[3D rendering overview](../../src/native/scene3d/render-pipeline.svg) · [Hybrid frame diagram](../../src/native/scene3d/hybrid-pipeline.svg) · [Signal routing and source files](../../src/native/scene3d/README.md) [H21]
+
 ## Recovery points
 
 The last integrated hybrid is [5f6dc376](https://github.com/Jianqoq/tileink/commit/5f6dc3767a33ba4513e7696dc31df8be1c0e21c6). The first child on `codex/hybrid-rebuild` is the empty checkpoint. A new branch created at that child starts with the public settings, device interfaces, tests and reference images. Its render call returns an error, leaves the target alone and exposes no report or linear image. To undo the removal itself, revert that child on a clean branch based on the checkpoint. To start over from the checkpoint later, branch there without resetting shared history.

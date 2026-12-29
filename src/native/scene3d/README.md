@@ -1,0 +1,36 @@
+# Tileink 3D 渲染管线
+
+下图对应重建分支的首个可渲染版本 [eb84a5a9](https://github.com/Jianqoq/tileink/commit/eb84a5a940187263c3547818b1cb0feb06035d43)。箭头表示信号依赖，虚线表示可选步骤。图中的同级分支不保证在 GPU 上并行执行。
+
+## 四种渲染入口
+
+[打开总览原图](render-pipeline.svg)
+
+![光栅渲染、混合光追、实时全路径追踪和离线参考的输入、主要计算与输出](render-pipeline.svg)
+
+| 入口 | 代码 |
+| --- | --- |
+| 光栅渲染 | [基础场景](scene.rs) · [PBR 场景](pbr.rs) |
+| 混合光追 | [相机与场景](sampling/scene/hybrid/mod.rs) · [每帧调度](sampling/scene/hybrid/frame.rs) |
+| 实时全路径追踪 | [GpuTransport](sampling/scene/transport.rs) |
+| 离线参考 | [GpuReferenceTracer](sampling/scene/reference.rs) |
+
+## 混合光追
+
+[打开混合光追原图](hybrid-pipeline.svg)
+
+![从首交与 G-Buffer 分出主方向光、其余直接光和间接漫反射，合成基础光照后再处理反射、透射、画面重建与输出](hybrid-pipeline.svg)
+
+### 每种信号由谁处理
+
+| 信号 | 处理方式与开关 |
+| --- | --- |
+| 指定方向光 | [从灯光列表分出](sampling/scene/hybrid/settings.rs)。有角半径且启用对应滤波时，SIGMA 处理单灯半影。[接触阴影](../../shaders/hybrid/visibility/ambient.hlsli)只补充同一盏灯的可见性。 |
+| 其余直接光 | [ReSTIR DI](../../shaders/hybrid/direct/resample.hlsli) 选灯并查询遮挡。预算内可逐盏计算的零半径光源单独求交。有随机直接光时，RELAX 可过滤合并后的直接漫反射。直接高光绕过这一步。 |
+| 间接漫反射 | [Split Radiance Cascades](../../shaders/hybrid/split/) 从表面发射射线，在当帧合并距离区间，卷积后插值得到辐照度。级联结果在[基础合成](../../shaders/hybrid/frame/lighting.hlsli)时加入，未进入 RELAX。 |
+| 反射与透射 | [光学路径](../../shaders/hybrid/optical/)先尝试可用的屏幕空间反射，未命中时查询场景。REBLUR 可重建有噪反射。透射单独合成。 |
+| 最终输出 | [一次画面重建或关闭](sampling/scene/hybrid/reconstruction.rs)。[降噪器选择](sampling/scene/hybrid/denoise.rs)另按信号是否存在、用户设置和运行库可用性决定。 |
+
+太阳也可以[烘焙在环境贴图中](sampling/scene/environment/daylight.rs)。这时太阳方向由环境光采样得到，没有独立的方向光阴影信号。排查亮斑时要同时看首交直接光与探针命中后的二次受光。
+
+[重建说明](../../../docs/native/hybrid-rebuild.md) · [首版验收和已知问题](../../../docs/native/experiments/hybrid-rebuild-v1.md) · [研究来源与图示依据 H1–H21](../../../docs/native/research-credits.md)
