@@ -8,7 +8,12 @@ static const uint ti_image_mask=ti_reflected|ti_indirect;
 // Always evaluate the same band on entry and exit. Green is the
 // reference direction used by single-valued reconstruction guides.
 float ti_band_ior(float eta,float spread,uint band) {
-    return max(1.f,eta+(float(band)-1.f)*spread);
+    // Negative codes encode -(nF-nC), with eta measured at the d line.
+    // First moment of 1/lambda^2 per linear sRGB channel under D65,
+    // normalized to the F-C span. See spectral-calibration.md (D100).
+    const float3 cauchy=float3(-0.277926f,0.247898f,1.149319f);
+    float delta=spread<0 ? -spread*cauchy[band] : (float(band)-1.f)*spread;
+    return max(1.f,eta+delta);
 }
 // Nested closed volumes are identified by the live instance, never by
 // material ID (two nested shells may share a material). No mutation at TIR.

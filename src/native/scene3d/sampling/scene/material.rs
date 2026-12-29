@@ -812,7 +812,7 @@ impl Evaluation {
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             has_dispersion: materials
                 .iter()
-                .any(|m| m.dispersion > 0. && m.thickness > 0.),
+                .any(|m| m.dispersion_code() != 0. && m.thickness > 0.),
             // Textures may lower roughness. Only rule out a surface if
             // its metalness cannot reach one after material evaluation.
             may_have_mirror: materials

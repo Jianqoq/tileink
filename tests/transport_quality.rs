@@ -166,9 +166,7 @@ impl Object {
                 if matches!(self.kind, Kind::Water) {
                     mat.ior = 1.333;
                 }
-                if let Some(abbe) = self.abbe {
-                    mat.dispersion = (mat.ior - 1.) / (2. * abbe);
-                }
+                mat.abbe_number = self.abbe;
                 if matches!(self.kind, Kind::Mist) {
                     mat.ior = 1.;
                     // Cycles Volume Scatter alone has sigma_s = sigma_t =

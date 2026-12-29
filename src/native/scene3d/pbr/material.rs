@@ -174,8 +174,12 @@ pub struct Material {
     pub attenuation_distance: f32,
     /// Half the blue-to-red refractive index difference for solid
     /// transmission. Red, green and blue use IOR - spread, IOR, IOR + spread.
-    /// For an Abbe number V this is (IOR - 1) / (2 V). Zero disables splitting.
+    /// Leave this zero when specifying a physical Abbe number.
     pub dispersion: f32,
+    /// Effective Abbe number of a dispersive solid, with IOR specified
+    /// at the Fraunhofer d line. Lower numbers separate the colors more.
+    /// The renderer uses three D65-weighted Cauchy indices (D100).
+    pub abbe_number: Option<f32>,
     pub retroreflection: f32,
     pub diffuse_transmission: f32,
     /// Linear tint multiplying the base color of the back-facing diffuse
@@ -229,6 +233,7 @@ impl Default for Material {
             attenuation_color: [1.; 3],
             attenuation_distance: f32::INFINITY,
             dispersion: 0.,
+            abbe_number: None,
             retroreflection: 0.,
             diffuse_transmission: 0.,
             diffuse_color: [1.; 3],
@@ -287,6 +292,13 @@ impl Material {
             .all(|x| x.is_finite() && *x >= 0.)
             || self.film_nm[0] > self.film_nm[1]
             || self.film_ior < 1.
+            || self.abbe_number.is_some_and(|v| {
+                self.dispersion != 0.
+                    || self.ior < 1.
+                    || !v.is_finite()
+                    || v <= 0.
+                    || !(self.ior + 2. * ((self.ior - 1.) / v)).is_finite()
+            })
             || (self.ior != 0. && self.ior < 1.)
             || !(self.attenuation_distance > 0. && self.scatter_distance > 0.)
             || ![
@@ -314,6 +326,12 @@ impl Material {
         }
         Ok(())
     }
+    // Preserve the material row layout and existing RGB values. Physical
+    // dispersion is encoded as the negative F-C span (OpenPBR, D100).
+    pub(in crate::native::scene3d) fn dispersion_code(&self) -> f32 {
+        self.abbe_number
+            .map_or(self.dispersion, |v| (1. - self.ior) / v)
+    }
     pub(super) fn encode(&self, atlas: &super::Atlas) -> Result<Row, NativeError> {
         self.validate()?;
         let mut row = [[0.; 4]; WIDTH];
@@ -338,7 +356,12 @@ impl Material {
             ),
         ];
         row[super::EMISSION_ROW] = color(self.emissive, self.emissive_strength);
-        row[3] = [self.normal_scale, self.occlusion, self.ior, self.dispersion];
+        row[3] = [
+            self.normal_scale,
+            self.occlusion,
+            self.ior,
+            self.dispersion_code(),
+        ];
         row[4] = color(self.specular_color, self.specular);
         row[5] = [
             self.clearcoat,
@@ -411,5 +434,31 @@ impl Material {
         // in palette identity so a live edit invalidates accumulated color.
         row[12][3] = f32::from(self.front_emission_only);
         Ok(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Material;
+
+    #[test]
+    fn abbe_number_keeps_the_authored_rgb_spread_unambiguous() {
+        let mut m = Material {
+            ior: 1.5,
+            abbe_number: Some(50.),
+            ..Default::default()
+        };
+        assert!(m.validate().is_ok());
+        assert_eq!(m.dispersion_code(), -0.01);
+        for invalid in [0., -1., f32::NAN, f32::INFINITY] {
+            m.abbe_number = Some(invalid);
+            assert!(m.validate().is_err());
+        }
+        m.abbe_number = Some(50.);
+        m.dispersion = 0.1;
+        assert!(m.validate().is_err());
+        m.abbe_number = None;
+        assert!(m.validate().is_ok());
+        assert_eq!(m.dispersion_code(), 0.1);
     }
 }

@@ -3855,7 +3855,8 @@ fn hybrid_camera_inside_glass_accounts_for_the_first_segment() -> Result<()> {
 
 #[test]
 fn hybrid_dispersion_reaches_a_diffuse_receiver() -> Result<()> {
-    check_diffuse_in_glass(GlassProbe::Slab)
+    check_diffuse_in_glass(GlassProbe::Slab)?;
+    check_diffuse_in_glass(GlassProbe::PhysicalSlab)
 }
 
 #[derive(Clone, Copy)]
@@ -3863,11 +3864,12 @@ enum GlassProbe {
     Outside,
     Inside,
     Slab,
+    PhysicalSlab,
 }
 
 fn check_diffuse_in_glass(probe: GlassProbe) -> Result<()> {
     let inside = matches!(probe, GlassProbe::Inside);
-    let slab = matches!(probe, GlassProbe::Slab);
+    let slab = matches!(probe, GlassProbe::Slab | GlassProbe::PhysicalSlab);
     let shift = if slab { 2. } else { 0. };
     let ctx = graphics::context()?;
     let dev = SamplingDevice::new(&ctx);
@@ -3885,7 +3887,12 @@ fn check_diffuse_in_glass(probe: GlassProbe) -> Result<()> {
             thickness: 2.,
             attenuation_color: [0.5, 1., 1.],
             attenuation_distance: if inside { 1. } else { f32::INFINITY },
-            dispersion: if slab { 0.4 } else { 0. },
+            dispersion: if matches!(probe, GlassProbe::Slab) {
+                0.4
+            } else {
+                0.
+            },
+            abbe_number: matches!(probe, GlassProbe::PhysicalSlab).then_some(4.),
             ior: 1.5,
             ..matte()
         },
@@ -3973,7 +3980,8 @@ fn check_diffuse_in_glass(probe: GlassProbe) -> Result<()> {
         if slab {
             // The eye and matte card are in air. All hemispherical
             // illumination must cross a parallel slab before reaching it.
-            // Fresnel losses in air increase from n=1.1 through 1.5 to 1.9.
+            // Fresnel losses in air increase with index in both the
+            // RGB and Abbe descriptions of normal dispersion.
             let green = values.iter().map(|p| p[1]).sum::<f32>() / values.len() as f32;
             let blue = values.iter().map(|p| p[2]).sum::<f32>() / values.len() as f32;
             assert!(

@@ -39,6 +39,7 @@ pub(super) struct Surface {
     pub(super) open_interface: bool,
     pub(super) alpha: Option<f32>,
     pub(super) ior: Option<f32>,
+    pub(super) abbe_number: Option<f32>,
     pub(super) texture: Option<usize>,
     pub(super) emission_texture: Option<usize>,
     // Surface (G roughness, B metal), transmission (R), tangent normal.
@@ -122,6 +123,7 @@ impl Surface {
                 pbr::Workflow::MetallicRoughness
             },
             ior: self.ior.unwrap_or(1.5),
+            abbe_number: self.abbe_number,
             transmission: self.transmission.unwrap_or_else(|| f32::from(self.glass)),
             thickness: self.thickness.unwrap_or_else(|| f32::from(self.glass)),
             open_interface: self.open_interface,

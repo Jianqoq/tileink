@@ -9,7 +9,7 @@ bool hy_band_stack(inout TiMedia media,uint band) {
         uint row=objects.Load(88u+80u*media.ids[i]);
         float spread=read_image(0,int2(3,row)).w;
         media.indices[i]=ti_band_ior(media.indices[i],spread,band);
-        dispersed=dispersed || spread>0;
+        dispersed=dispersed || spread!=0;
     }
     return dispersed;
 }
@@ -41,7 +41,7 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
             if(volume){
                 float spread=read_image(0,int2(3,uint(m.row))).w;
                 m.eta=ti_band_ior(m.eta,spread,band);
-                dispersed=dispersed || spread>0;
+                dispersed=dispersed || spread!=0;
             }
 #endif
             TiInterface event=hy_boundary(media,hit.obj,m);

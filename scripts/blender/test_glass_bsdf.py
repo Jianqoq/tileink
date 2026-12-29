@@ -28,6 +28,21 @@ def check(cache):
         return data
 
     assert not export(base).get("glass_bsdf")
+    assert "abbe_number" not in export(base)
+    if "Transmission Dispersion Scale" in base.inputs:
+        scale = base.inputs["Transmission Dispersion Scale"]
+        number = base.inputs["Transmission Dispersion Abbe Number"]
+        number.default_value = 32.
+        scale.default_value = .5
+        assert export(base)["abbe_number"] == 64.
+        value = tree.nodes.new("ShaderNodeValue")
+        value.outputs[0].default_value = 0.25
+        link = tree.links.new(value.outputs[0], scale)
+        assert export(base)["abbe_number"] == 128.
+        tree.links.remove(link)
+        assert "abbe_number" not in export(glass)
+        scale.default_value = 0.
+        assert "abbe_number" not in export(base)
     assert export(glass)["glass_bsdf"] and export(glass)["ior"] == 1.25
     mix = tree.nodes.new("ShaderNodeMixShader")
     tree.links.new(glass.outputs[0], mix.inputs[1])

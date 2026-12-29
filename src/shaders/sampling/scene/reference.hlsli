@@ -540,7 +540,7 @@ float3 ti_reference(
             uint row=objects.Load(88u+80u*media.ids[i]);
             float spread=read_image(0,int2(3,row)).w;
             media.indices[i]=ti_band_ior(media.indices[i],spread,band);
-            dispersed=dispersed || spread>0;
+            dispersed=dispersed || spread!=0;
         }
 #endif
 #endif
@@ -752,7 +752,7 @@ float3 ti_reference(
             }
 #endif
 #if TI_DISPERSION
-            if(m[8].w>0 && m[3].w>0) {
+            if(m[8].w>0 && m[3].w!=0) {
                 m[3].z=ti_band_ior(m[3].z,m[3].w,band);
                 dispersed=true;
             }

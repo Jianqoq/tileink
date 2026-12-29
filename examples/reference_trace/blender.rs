@@ -144,6 +144,10 @@ mod source_tests {
             item.appearance().workflow,
             super::pbr::Workflow::MetallicRoughness
         );
+        item.material.abbe_number = Some(54.);
+        assert_eq!(item.appearance().abbe_number, Some(54.));
+        assert!(old != item.material_key());
+        item.material.abbe_number = None;
         item.material.glass_bsdf = true;
         assert!(old != item.material_key());
         assert_eq!(item.appearance().workflow, super::pbr::Workflow::GlassBsdf);
@@ -360,6 +364,7 @@ impl Instance {
             normal_scale,
             data_maps,
             ior,
+            abbe_number,
             texture,
             emission_texture,
             coat,
@@ -388,6 +393,7 @@ impl Instance {
             .map(f32::to_bits),
             [
                 ior,
+                abbe_number,
                 distance,
                 self.thin_diffuse,
                 self.alpha_cutoff,

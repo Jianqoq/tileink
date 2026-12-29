@@ -174,7 +174,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
                 if(mirror)return;
 #if HY_DISPERSION
                 // A single rear guide cannot represent separated endpoints.
-                if(read_image(0,int2(3,uint(m.row))).w>0)return;
+                if(read_image(0,int2(3,uint(m.row))).w!=0)return;
 #endif
                 bent=true;
                 TiInterface edge=hy_boundary(media,id.x,m);

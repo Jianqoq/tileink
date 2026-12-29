@@ -192,7 +192,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         if(volume){
             float spread=read_image(0,int2(3,uint(m.row))).w;
             m.eta=ti_band_ior(m.eta,spread,band);
-            dispersed=dispersed || spread>0;
+            dispersed=dispersed || spread!=0;
         }
         // A shared cell and response would conflate distinct receiver
         // points. Retain those terms in the current band's estimate.

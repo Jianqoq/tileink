@@ -534,6 +534,9 @@ class SceneCache:
                     first.pop("glass_bsdf", None)
                 if second["glass"] and a.type != "BSDF_GLASS":
                     first["ior"] = second["ior"]
+                    first.pop("abbe_number", None)
+                    if "abbe_number" in second:
+                        first["abbe_number"] = second["abbe_number"]
                 return first, opts
         return self.closure(obj, mat, node, images, result)
 
@@ -586,6 +589,17 @@ class SceneCache:
         if inputs.get("Thin Wall") and val("Thin Wall") and transmission > 0:
             result["thickness"] = 0.
         supported = set()
+        # D100. Blender 5.3 and OpenPBR parameterize inverse dispersion
+        # as scale divided by Abbe number. Older nodes have neither input.
+        scale = inputs.get("Transmission Dispersion Scale")
+        number = inputs.get("Transmission Dispersion Abbe Number")
+        if scale is not None and number is not None:
+            fraction = scalar_input(scale, obj)
+            abbe = scalar_input(number, obj)
+            if fraction is not None and abbe is not None:
+                supported.update((scale.name, number.name))
+                if fraction > 0 and abbe > 0:
+                    result["abbe_number"] = abbe / min(fraction, 1.)
         for key in ("Transmission Weight", "Alpha"):
             if scalar_input(inputs[key], obj) is not None:
                 supported.add(key)
