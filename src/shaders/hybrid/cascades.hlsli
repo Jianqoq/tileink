@@ -218,8 +218,8 @@ void hy_probe(uint2 launch) {
     uint index=hy_task_index(launch);
     uint2 counts=next_queue.Load2(0u);
     if(index>=counts.x+counts.y)return;
-    bool moreBounces=index<counts.x;
-    if(!moreBounces)index=HY_SIZE.x*HY_SIZE.y-1u-(index-counts.x);
+    // Rear optical receivers occupy the tail. Ordinary probes stay together.
+    if(index>=counts.x)index=HY_SIZE.x*HY_SIZE.y-1u-(index-counts.x);
     uint item=next_queue.Load(16u+index*4u);
     uint2 p=hy_coord(item&HY_PIXEL_MASK);
     HySurface m=hy_load(gbuf,p);
@@ -259,24 +259,25 @@ void hy_probe(uint2 launch) {
 #endif
             resume=bounce.live>0 && bounce.transmit>0 && bounce.metal<1;
             // The current emission and direct lighting survive even if we
-            // skip tracing through a secondary sheet. Draw the transmission
-            // and the diffuse extension independently, with inverse probability
-            // applied only to the contribution beyond that interface.
+            // skip tracing through a secondary sheet. Only the optical
+            // walker compensates the contribution beyond that interface.
             // Closed media and oriented boundaries always reach the walker.
             sampledSheet=joint && resume && hy_joint_filtered(m) && TI_RAW(23u).z!=0u &&
                 asfloat(TI_RAW(20u).z)<1 && (bounce.boundary&6u)==0u;
             uint ticket=hy_seed(p,0x3cb4fe91u);
-            if(sampledSheet && hy_next(ticket)>=rcp(float(HY_PROBE_PERIOD)))resume=false;
+            if(sampledSheet && hy_next(ticket)>=rcp(float(HY_SHEET_PERIOD)))resume=false;
             float3 direct=0;
             bool connect=bounce.transmit==0 && hy_connect_glossy(bounce);
             if(bounce.live>0)
-                value=hy_sample_light(bounce,hit.position,-d,uint2(hit.obj,hit.prim),seed,false,direct,connect,false,moreBounces);
+                value=hy_sample_light(bounce,hit.position,-d,uint2(hit.obj,hit.prim),seed,false,direct,connect,false,true);
             firstLight=value;
-            if(moreBounces && bounce.live>0){
+            if(bounce.live>0){
                 bool diffuse;
                 float3 indirect;
                 float unusedT;
-                value+=float(HY_PROBE_PERIOD)*hy_extend(hit,bounce,-d,seed,HY_MIXED,TI_RAW(20u).w,diffuse,indirect,unusedT);
+                // A narrow mirror-to-light path is already a rare event.
+                // A second 1/8 lottery here produced 8x impulses (D87).
+                value+=hy_extend(hit,bounce,-d,seed,HY_MIXED,TI_RAW(20u).w,diffuse,indirect,unusedT);
                 if(HY_REUSE_SLOTS>0u && diffuse && bounce.back==0) {
                     uint a=hy_claim_irradiance(bounce,hit.position);
                     if(a!=0u){
@@ -455,6 +456,38 @@ void hy_merge_intervals(uint2 p) {
 }
 #endif
 #if HY_GATHER
+// Reconstruct only the demodulated diffuse probe contribution. Sample
+// the configured footprint on the receiver plane, bounded by a cascade
+// cell. The rotating Hammersley disk keeps the tap count independent of
+// the projected pitch. See D87 and RELAX's prepass (D35).
+float3 hy_local_probes(uint2 p,HySurface m,float3 pos,float3 central) {
+    float width=hy_pixel_width(m.depth);
+    float4 kernel=HY_DIRECT_KERNEL;
+    float radius=min(HY_DIFFUSE_SUPPORT,HY_PITCH/width);
+    if(radius<1 || kernel.x<=0)return central;
+    uint rng=hy_seed(p,0xb47a751du);
+    float2 shift=hy_draw(rng);
+    float3 sum=central;
+    float total=1;
+    uint side=uint(kernel.x)*2u+1u;
+    uint taps=side*side-1u;
+    [loop]for(uint i=0;i<taps;i++) {
+        float2 unit;
+        sincos(2*HY_PI*(shift.x+ti_unit(reversebits(i))),unit.y,unit.x);
+        float2 offset=round(unit*radius*sqrt((float(i)+shift.y)/float(taps)));
+        uint2 q=uint2(int2(p)+int2(offset));
+        if(any(q>=HY_SIZE))continue;
+        if(TI_LOAD(ambient,q).w!=1.f)continue;
+        float w=hy_receiver_weight(m,pos,q,width,kernel);
+        if(w<=0)continue;
+        float4 probe=TI_LOAD(bounce_ray,q);
+        if(probe.w<0)continue;
+        w*=exp2(-kernel.w*dot(offset,offset)*kernel.x*kernel.x/(radius*radius));
+        sum+=w*probe.rgb;
+        total+=w;
+    }
+    return sum/total;
+}
 float4 hy_gather(uint2 p, HySurface m, out float firstHit) {
     firstHit=0;
     float4 total=0;
@@ -486,9 +519,8 @@ float4 hy_gather(uint2 p, HySurface m, out float firstHit) {
         // A skipped lane in a shared quad has no distance of its own.
         float4 probe=TI_LOAD(bounce_ray,at);
         firstHit=probe.w;
-        // Large projected cells would spread a shared outlier over more
-        // pixels than the filter can decorrelate. Give one local estimate
-        // the weight of a fully supported neighborhood, without a new ray.
+        // Weight local estimates more when a world cell covers many pixels.
+        if(filtered)probe.rgb=hy_local_probes(p,m,pos,probe.rgb);
         float diameter=(2*HY_DIRECT_KERNEL.x+1)*hy_pixel_width(m.depth);
         float covered=total.w*min(1,diameter/HY_PITCH);
         light=lerp(probe.rgb,light,covered/(covered+float(HY_DIRS)));

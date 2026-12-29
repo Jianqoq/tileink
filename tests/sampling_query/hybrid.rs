@@ -668,6 +668,102 @@ fn hybrid_auto_omm_and_exact_cutout_fallback_agree() -> Result<()> {
     Ok(())
 }
 
+/// A perfect plane reflects an off-camera white panel behind the
+/// receiver. No direction should see more than its unit radiance.
+#[test]
+fn hybrid_diffuse_probe_resolves_a_light_in_a_mirror() -> Result<()> {
+    let Some((ctx, dev)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let quad = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&quad);
+    let secondary = pbr::RayVisibility::Secondary;
+    let materials = [
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            roughness: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            roughness: 0.,
+            metallic: 1.,
+            ray_visibility: secondary,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [1.; 3],
+            emissive_strength: 1.,
+            ray_visibility: secondary,
+            ..matte()
+        },
+    ];
+    let instances = [0, 1, 2].map(|material| pbr::Instance {
+        motion_id: material as u64 + 1,
+        material,
+        geometry: &chain,
+        model: match material {
+            1 => Mat4::from_translation(Vec3::Z),
+            2 => Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(3. / 8.)),
+            _ => Mat4::IDENTITY,
+        },
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let target = ctx.create_texture(192, 192)?;
+    let mut cfg = Settings {
+        indirect: Cascades {
+            levels: 1,
+            directions: 4,
+            capacity: 8192,
+            spacing: 0.2,
+        },
+        intersection: Intersection::Hardware,
+        reflections: Some(Reflections {
+            screen_steps: 0,
+            min_rate: 1.,
+            ..Default::default()
+        }),
+        diffuse: Denoiser::Nrd,
+        ..direct_only()
+    };
+    cfg.filters.nrd.common.split_screen = 1.;
+    let view = View {
+        vertical_fov: 0.025,
+        ..View::default()
+    };
+    renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
+    if renderer.report().unwrap().diffuse != Denoiser::Nrd {
+        assert_ne!(
+            std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
+            Ok("1")
+        );
+        return Ok(());
+    }
+    let samples = dev.read_f32(renderer.linear().unwrap())?;
+    let mean = samples.iter().map(|p| p[0]).sum::<f32>() / samples.len() as f32;
+    let peak = samples.iter().map(|p| p[0]).fold(0., f32::max);
+    // The mirrored square has half extent 1.5 at distance 3. Integrate
+    // the projected solid angle of its four symmetric spherical edges.
+    let t = 0.5_f32.hypot(1.);
+    let expected = 2. / std::f32::consts::PI * (0.5 / t).atan() / t;
+    assert!(
+        (mean - expected).abs() < 0.025 && peak < 1.001,
+        "mean {mean}, peak {peak}"
+    );
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hybrid_split_intervals_keep_indirect_energy_and_forget_disappearing_surfaces() -> Result<()> {
     let ctx = graphics::context()?;

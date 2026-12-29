@@ -262,7 +262,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         bool follow=m.live>0 && m.transmit>0 && m.metal<1 && step<maxCross;
         float probability=1;
         if(sampledSheet && step==0u){
-            probability=rcp(float(HY_PROBE_PERIOD));
+            probability=rcp(float(HY_SHEET_PERIOD));
         }else if(stochastic && follow && (m.boundary&2u)==0u){
             probability=hy_survival(m,beta);
             uint choice=hy_seed(p,0x3cb4fe91u+step*0x2c1b3c6du);

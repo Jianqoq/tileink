@@ -6,7 +6,7 @@
 // The low 29 bits are the pixel index. Tag a stochastically continued
 // sheet so the walker compensates only after shading that interface.
 #define HY_SAMPLED_SHEET 0x20000000u
-#define HY_PROBE_PERIOD 8u
+#define HY_SHEET_PERIOD 8u
 #define HY_GLASS 0x80000000u
 #define HY_DEBUG_SOURCE (TI_RAW(0u).z==15u)
 
@@ -67,8 +67,8 @@ void hy_enqueue_pair(uint counter,uint start,uint task,bool back) {
     uint tail=HY_SIZE.x*HY_SIZE.y-1u-WaveReadLaneFirst(right)-rank;
     next_queue.Store(16u+4u*(start+(back?tail:front)),task);
 }
-void hy_enqueue_probe(uint task,bool extra) {
-    hy_enqueue_pair(0u,0u,task,!extra);
+void hy_enqueue_probe(uint task,bool diffuse) {
+    hy_enqueue_pair(0u,0u,task,!diffuse);
 }
 void hy_enqueue_optics(uint task) {
     hy_enqueue_pair(8u,HY_SIZE.x*HY_SIZE.y,task,TI_RAW(21u).w==2u && (task&HY_GLASS)!=0u);

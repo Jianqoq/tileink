@@ -149,9 +149,10 @@ bool2 hy_support(uint2 p,HySurface m,uint2 q,HySurface other) {
     float pitch=asfloat(TI_RAW(21u).x);
     bool diffuse=false;
     if(TI_RAW(0u).w!=0u && any(hy_diffuse(m)>0) && any(hy_diffuse(other)>0)){
-        if(TI_RAW(23u).w==2u && m.depth<HY_NRD_RANGE)
-            diffuse=coplanar && alignment>=0.95f;
-        else diffuse=all(hy_home(p,pitch)==hy_home(q,pitch));
+        // RELAX expects different samples at adjacent receivers. Sharing
+        // a single draw across a quad also defeats its peak rejection.
+        if(TI_RAW(23u).w!=2u || m.depth>=HY_NRD_RANGE)
+            diffuse=all(hy_home(p,pitch)==hy_home(q,pitch));
     }
     float4 kernel=HY_SPEC_KERNEL;
     bool covered=surface && alignment>kernel.y && abs(other.metal-m.metal)<=kernel.w &&
@@ -200,7 +201,7 @@ uint hy_prepare(uint2 p,HySurface m) {
     bool joint=spec && hy_joint(m);
     if(hy_rear_candidate(m))hy_enqueue_probe(id,false);
     else if(diffuse && (share==0 || joint))
-        hy_enqueue_probe(joint?id|HY_JOINT:id,(hy_seed(p,0xb3294a4u)&(HY_PROBE_PERIOD-1u))==0u);
+        hy_enqueue_probe(joint?id|HY_JOINT:id,true);
     if(TI_RAW(21u).w!=0u && !joint){
         if(spec || glass)hy_enqueue_optics(id|(glass?HY_GLASS:0u)|(spec?HY_SPEC:0u));
         else feedback_out[p]=float4(0,0,0,present?-1:0);
