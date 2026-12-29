@@ -141,7 +141,8 @@ impl Object {
             Kind::Leaf => {
                 mat.specular = 0.;
                 mat.diffuse_transmission = 0.45;
-                mat.diffuse_color = self.rgb;
+                // The two Cycles lobes have the same color. The native
+                // transmission tint multiplies the base, so keep it white.
             }
             Kind::Mask => {
                 mat.specular = 0.;

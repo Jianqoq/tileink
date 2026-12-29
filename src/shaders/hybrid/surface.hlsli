@@ -26,6 +26,7 @@ HySurface hy_decode(inout TiHit hit,float3 v,bool primary,float diameter) {
     m.f0=lerp(f*f*saturate(s[4].rgb*s[4].w),m.color,m.metal);
     m.transmit=saturate(s[8].z);
     m.back=saturate(s[10].w);
+    m.backTint=saturate(s[10].rgb);
     m.live=(uint(s[1].w)&2u)==0u?1:0;
     m.emission=hy_clean(s[2].rgb*s[2].w+(1-m.live)*s[0].rgb);
     m.row=s[14].x;
@@ -61,14 +62,17 @@ HySurface hy_gbuffer(uint2 p) {
     TI_STORE(hy_tile(p,1),float4(m.rough,m.metal,m.transmit,asfloat(payload)));
     TI_STORE(hy_tile(p,2),float4(m.color,m.back));
     TI_STORE(hy_tile(p,3),float4(m.f0,m.eta));
-    TI_STORE(hy_tile(p,4),float4(m.emission,0));
+    TI_STORE(hy_tile(p,4),float4(m.emission,float(hy_rgb8(m.backTint))));
 #endif
 #else
     TI_STORE(hy_tile(p,1),float4(m.color,m.metal));
     TI_STORE(hy_tile(p,2),float4(m.f0,m.rough));
     TI_STORE(hy_tile(p,3),float4(m.emission,m.transmit));
     TI_STORE(hy_tile(p,4),float4(m.g,m.eta));
-    TI_STORE(hy_tile(p,5),float4(m.back,m.row,m.live+2*float(m.boundary),m.slot));
+    // Same finite bitcast as the tagged record, using bits 4..27 for
+    // the transmission filter. Exact black is a valid channel here.
+    uint flags=0x10000000u|(hy_rgb8(m.backTint)<<4u)|(m.boundary<<1u)|uint(m.live);
+    TI_STORE(hy_tile(p,5),float4(m.back,m.row,asfloat(flags),m.slot));
 #endif
     return m;
 }

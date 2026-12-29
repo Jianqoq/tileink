@@ -169,6 +169,8 @@ pub struct Material {
     pub dispersion: f32,
     pub retroreflection: f32,
     pub diffuse_transmission: f32,
+    /// Linear tint multiplying the base color of the back-facing diffuse
+    /// lobe. White preserves the front-side color (see D80 in research credits).
     pub diffuse_color: [f32; 3],
     pub scatter_color: [f32; 3],
     pub scatter_distance: f32,

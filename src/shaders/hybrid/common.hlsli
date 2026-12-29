@@ -107,11 +107,19 @@ struct HySurface {
     float3 g;
     float eta;
     float back;
+    float3 backTint;
     float row;
     float live;
     float slot;
     uint boundary; // front face, volume, open interface
 };
+uint hy_rgb8(float3 value) {
+    uint3 q=uint3(saturate(value)*255+.5f);
+    return q.x|(q.y<<8u)|(q.z<<16u);
+}
+float3 hy_unpack_rgb(float packed) {
+    return float3((uint(packed).xxx>>uint3(0,8,16))&255u)*(1.f/255.f);
+}
 HySurface hy_load(TI_IMAGE image, uint2 p) {
     HySurface m;
     float4 a=TI_LOAD(image,p);
@@ -140,13 +148,14 @@ HySurface hy_load(TI_IMAGE image, uint2 p) {
     m.eta=max(1,prop.y);
     float f=(m.eta-1)/(m.eta+1);
     m.f0=f*f*saturate(prop.z); m.transmit=m.depth>0?saturate(prop.w):0;
-    m.emission=c.rgb; m.back=0;
+    m.emission=c.rgb; m.back=0; m.backTint=1;
 #else
     float4 d=TI_LOAD(image,hy_tile(p,3));
     m.rough=b.x; m.metal=b.y; m.transmit=b.z;
     m.color=c.rgb; m.back=c.w;
     m.f0=d.rgb; m.eta=d.w;
-    m.emission=TI_LOAD(image,hy_tile(p,4)).rgb;
+    float4 e=TI_LOAD(image,hy_tile(p,4));
+    m.emission=e.rgb; m.backTint=hy_unpack_rgb(e.w);
 #endif
 #else
     float4 d=TI_LOAD(image,hy_tile(p,3));
@@ -156,7 +165,9 @@ HySurface hy_load(TI_IMAGE image, uint2 p) {
     m.f0=c.xyz; m.rough=c.w;
     m.emission=d.xyz; m.transmit=d.w;
     m.g=e.xyz; m.eta=e.w;
-    m.back=f.x; m.row=f.y; m.live=float(uint(f.z)&1u); m.boundary=uint(f.z)>>1u; m.slot=f.w;
+    uint flags=asuint(f.z);
+    m.back=f.x; m.row=f.y; m.live=float(flags&1u); m.boundary=(flags>>1u)&7u; m.slot=f.w;
+    m.backTint=hy_unpack_rgb(float((flags>>4u)&0xffffffu));
 #endif
     return m;
 }
@@ -233,7 +244,8 @@ float3 hy_lobes(HySurface m,float3 v,float3 l,bool specular,out float3 unitLight
     unitLight=0;
     if(m.live<=0)return 0;
     if(dot(m.g,l)<0) {
-        unitLight=m.back*saturate(-nl)/HY_PI;
+        // The same relative transmission tint as the path BSDF (D80).
+        unitLight=m.backTint*m.back*saturate(-nl)/HY_PI;
         return 0;
     }
     if(nl<=0)return 0;
@@ -293,11 +305,7 @@ float hy_mirror_key(uint object,float3 normal) {
     return -1.f-float(key);
 }
 float hy_pack_response(float3 response) {
-    uint3 q=uint3(clamp(response,0.025f,1)*255+0.5f);
-    return float(q.x|(q.y<<8u)|(q.z<<16u));
-}
-float3 hy_unpack_rgb(float packed) {
-    return float3((uint(packed).xxx>>uint3(0,8,16))&255u)*(1.f/255.f);
+    return float(hy_rgb8(max(response,0.025f)));
 }
 float3 hy_unpack_weight(float2 link) {
     return hy_unpack_rgb(link.y)*exp2(float(uint(abs(link.x))>>17u)-64.f);

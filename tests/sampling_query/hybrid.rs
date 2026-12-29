@@ -122,6 +122,71 @@ fn hybrid_delta_mirror_does_not_widen_a_point_light() -> Result<()> {
 }
 
 #[test]
+fn hybrid_thin_diffuse_tint_filters_only_the_transmitted_lobe() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    // One row uses the tagged record. Beyond ten row bits the renderer
+    // switches to the full surface layout.
+    for count in [1, 1025] {
+        let materials = vec![
+            pbr::Material {
+                color: [0.6, 0.4, 0.8, 1.],
+                diffuse_color: [0., 1., 0.25],
+                diffuse_transmission: 0.5,
+                ..matte()
+            };
+            count
+        ];
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &[pbr::Instance {
+                geometry: &chain,
+                motion_id: 1,
+                material: 0,
+                model: Mat4::IDENTITY,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let target = ctx.create_texture(33, 33)?;
+        for intersection in modes(&device) {
+            let mut renderer = Renderer::new(&ctx);
+            let cfg = Settings {
+                intersection,
+                environment: [0.; 3],
+                ..direct_only()
+            };
+            for (z, expected) in [(-1., [0.3, 0.2, 0.4]), (1., [0., 0.2, 0.1])] {
+                let key = Light::new(
+                    LightKind::Directional {
+                        direction: [0., 0., z],
+                    },
+                    [std::f32::consts::PI; 3],
+                );
+                renderer
+                    .render(&scene, &target, View::default(), cfg, &[key])?
+                    .wait()?;
+                let rgb = device.read_f32(renderer.linear().unwrap())?[16 * 33 + 16];
+                for (actual, want) in rgb[..3].iter().zip(expected) {
+                    assert!(
+                        (actual - want).abs() < 0.002,
+                        "{intersection:?} z={z}: {rgb:?}"
+                    );
+                }
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn hybrid_metal_fraction_blends_responses_once() -> Result<()> {
     let ctx = graphics::context()?;
     let device = SamplingDevice::new(&ctx);
