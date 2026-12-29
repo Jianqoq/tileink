@@ -2326,16 +2326,7 @@ fn hybrid_straight_sheet_keeps_adjacent_diffuse_colors_separate() -> Result<()> 
     Ok(())
 }
 
-/// Parallel planes filled with a unit-extinction fog. At normal incidence
-/// each scatter point has a total light + camera distance of one metre.
-/// This gives L = albedo * exp(-1) / 4 for the back light of intensity pi
-/// (PBRT, D82). Check before all denoisers and reconstruction.
-#[test]
-fn hybrid_volume_receives_direct_light_between_interfaces() -> Result<()> {
-    let ctx = graphics::context()?;
-    let dev = SamplingDevice::new(&ctx);
-    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
-    ready.wait()?;
+fn fog_slab(ctx: &NativeContext) -> Result<Mesh> {
     // Wide extent approximates an infinite slab to many free paths.
     let plane = vertices().map(|mut v| {
         v.position[0] *= 8.;
@@ -2348,12 +2339,134 @@ fn hybrid_volume_receives_direct_light_between_interfaces() -> Result<()> {
         v.normal[2] = -1.;
         v
     }));
-    let slab = Mesh::with_software_queries(
-        &ctx,
+    Ok(Mesh::with_software_queries(
+        ctx,
         &box_vertices,
         &[0, 1, 2, 2, 3, 0, 4, 6, 5, 6, 4, 7],
         None,
-    )?;
+    )?)
+}
+
+#[test]
+fn hybrid_narrow_spot_keeps_the_scattering_interval() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = fog_slab(&ctx)?;
+    let lod = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[pbr::Material {
+            roughness: 0.,
+            transmission: 1.,
+            ior: 1.,
+            thickness: 1.,
+            scatter_distance: 1.,
+            scatter_color: [1.; 3],
+            ..matte()
+        }],
+        instances: &[pbr::Instance {
+            geometry: &lod,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let (inner, outer) = (0.018_f32, 0.03_f32);
+    let light = Light::new(
+        LightKind::Spot {
+            position: [-1., 0., -0.5],
+            direction: [1., 0., 0.],
+            inner_angle: inner,
+            outer_angle: outer,
+        },
+        [std::f32::consts::PI; 3],
+    );
+    // Integrate the actual spotlight ramp along the center ray. The
+    // source is one unit off axis, centered at half the slab depth.
+    let dz = 2. * outer.tan() / 2048.;
+    let expected: f32 = (0..2048)
+        .map(|i| {
+            let z = dz * (i as f32 + 0.5) - outer.tan();
+            let r = (1. + z * z).sqrt();
+            let t = ((1. / r - outer.cos()) / (inner.cos() - outer.cos())).clamp(0., 1.);
+            0.25 * t * t * (-0.5 - z - r).exp() * dz / (r * r)
+        })
+        .sum();
+    let target = ctx.create_texture(25, 25)?;
+    for mode in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let settings = Settings {
+            intersection: mode,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            environment: [0.; 3],
+            ..direct_only()
+        };
+        let view = View {
+            vertical_fov: 0.0002,
+            ..View::default()
+        };
+        renderer
+            .render(&scene, &target, view, settings, &[light])?
+            .wait()?;
+        let image = dev.read_f32(renderer.linear().unwrap())?;
+        let mse = image
+            .iter()
+            .map(|p| (p[0] / expected - 1.).powi(2))
+            .sum::<f32>()
+            / image.len() as f32;
+        assert!(
+            mse.sqrt() < 0.12,
+            "{mode:?} error {}, expected {expected}",
+            mse.sqrt()
+        );
+
+        // Turn the cone away. A strictly positive angular floor still
+        // illuminates the full slab, even though no ray reaches the cone.
+        for floor in [0., 0.25] {
+            let mut away = light;
+            away.kind = LightKind::Spot {
+                position: [-1., 0., -0.5],
+                direction: [-1., 0., 0.],
+                inner_angle: inner,
+                outer_angle: outer,
+            };
+            away.smooth_spot = Some([0.1, floor]);
+            renderer
+                .render(&scene, &target, view, settings, &[away])?
+                .wait()?;
+            let image = dev.read_f32(renderer.linear().unwrap())?;
+            let mean = image.iter().map(|p| p[0]).sum::<f32>() / image.len() as f32;
+            if floor == 0. {
+                assert!(mean.abs() < 1e-6, "{mode:?} {mean}");
+            } else {
+                // Path lengths never exceed 1 + sqrt(1.25).
+                assert!(mean > 0.005, "{mode:?} {mean}");
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// Parallel planes filled with a unit-extinction fog. At normal incidence
+/// each scatter point has a total light + camera distance of one metre.
+/// This gives L = albedo * exp(-1) / 4 for the back light of intensity pi
+/// (PBRT, D82). Check before all denoisers and reconstruction.
+#[test]
+fn hybrid_volume_receives_direct_light_between_interfaces() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let slab = fog_slab(&ctx)?;
     let wall = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
     let a = LodChain::new(&slab);
     let b = LodChain::new(&wall);

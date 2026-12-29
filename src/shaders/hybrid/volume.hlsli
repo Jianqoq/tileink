@@ -94,6 +94,39 @@ TiEmitterRay hy_volume_ray(HyVolumeLight light,float3 pos) {
     return ti_replay(light.draw,pos);
 }
 
+// D102. For a punctual spot, project its axis into the plane through
+// the light and the ray. On this plane the illuminated angular interval
+// satisfies a*cos(theta) + b*sin(theta) > cos(outer). The allowed
+// half-angle is at most pi/2, so it cannot wrap inside the ray interval.
+float2 hy_volume_span(HyVolumeLight light,float3 d,float3 delta,float len) {
+    float2 full=float2(0,len);
+#if !TI_DISTANT && !TI_DIRECTIONAL_ANALYTICS
+    if(light.draw.x<=0)return full;
+    uint key=uint(light.draw.x)-1u;
+    if(TI_LOAD(emitters,ti_emitter_at(key,0)).w!=2)return full;
+    float3 shape=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
+    // A finite radius or nonzero angular floor can light the outside.
+    if(shape.x>0 || shape.z>0)return full;
+    float4 cone=TI_LOAD(emitters,ti_emitter_at(key,2));
+    float t=dot(delta,d);
+    float3 radial=t*d-delta;
+    float D=length(radial);
+    if(!(D>0))return full;
+    float2 axis=float2(dot(radial/D,cone.xyz),dot(d,cone.xyz));
+    float disc=dot(axis,axis)-cone.w*cone.w;
+    if(disc<=0)return 0;
+    float center=atan2(axis.y,axis.x);
+    float halfWidth=atan2(sqrt(disc),cone.w);
+    float lo=atan2(-t,D),hi=atan2(len-t,D);
+    if(!(hi>lo))return full; // Angular separation below float precision.
+    float a=max(lo,center-halfWidth),b=min(hi,center+halfWidth);
+    if(b<=a)return 0;
+    return clamp(float2(a>lo?t+D*tan(a):0,b<hi?t+D*tan(b):len),0,len);
+#else
+    return full;
+#endif
+}
+
 // NEE at the last scatter. Draw a fresh distance for the connection,
 // independently of the distance used to continue the walk. A directional
 // key has no entry in the power table. Integrate it once.
@@ -109,7 +142,13 @@ float3 hy_volume_direct(TiMedia media,TiVolume fog,float3 o,float3 d,float len,
         TiEmitterRay pilot=hy_volume_ray(light,o);
         bool local=pilot.distance_to_light>0 && pilot.distance_to_light<HY_INF;
         float3 delta=local?pilot.direction*pilot.distance_to_light:0;
-        float2 draw=hy_volume_distance(len,fog.rate,d,delta,local,u,hy_next(seed)<0.5f);
+        float2 span=local?hy_volume_span(light,d,delta,len):float2(0,len);
+        bool byAngle=hy_next(seed)<0.5f;
+        if(span.y<=span.x)continue;
+        float2 draw=hy_volume_distance(span.y-span.x,fog.rate,d,delta-d*span.x,local,u,byAngle);
+        // The PDF covers only the illuminated interval. Extinction still
+        // covers the full prefix from the start of this medium segment.
+        draw.x+=span.x;
         float3 pos=o+d*draw.x;
         TiEmitterRay r=hy_volume_ray(light,pos);
         float3 flux=hy_incident(r);
@@ -133,7 +172,10 @@ float3 hy_scatter_segment(TiMedia media,TiVolume fog,float3 o,float3 d,float len
     float shift=hy_next(seed);
     [loop]for(uint i=0u;i<samples;i++){
         float u=(float(i)+hy_next(seed))/samples;
-        float ticket=frac(shift+float(i)/samples);
+        // The light and distance dimensions need a joint distribution.
+        // A shifted radical inverse distributes a light's contiguous CDF
+        // interval across the ray instead of one consecutive run (D102).
+        float ticket=frac(shift+ti_unit(reversebits(i)));
         float3 weight=1,pos=o,dir=d;
         float limit=len;
         uint state=seed;
