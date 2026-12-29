@@ -84,3 +84,19 @@ At a camera receiver evaluate candidate importance on the smooth front hemispher
 This estimates the smooth surface only for the shadow connection. Visibility silhouettes still follow the actual triangles. The [earlier raster investigation](audits/temporal-coast.md) and [A8](research-credits.md) address related discontinuities. The Disney masking approach changes the light response and was not used. No external shader or kernel code was copied.
 
 The raw convex test now passes with a real blocker, a flat control and both directional routes on the hardware and software tracers. Each API passed 12 focused tests and the 20-scene hybrid run. After the LOD cut the worst 24×24 patch fell from 28 to 20 and whole-frame error from 2.15 to 2.06 on each. The submerged view fell from 11.45 to 11.12 with peak patch 73 → 64. Its dark lower hemisphere still needs light transport within the surrounding medium. The mirror end pose has one more pixel past 64 (11 → 12) on each backend, without a new band or a change to the worst patch. The transparent leaf reflection and diffuse leaf control remained byte-identical.
+
+## Illumination close to a triangular emitter
+
+The [previous mesh-light work](experiments/bistro-hybrid-receiver-lighting.md) improved the probability of choosing an emitter. The room's ceiling and adjacent wall instead expose the conditional distribution *on* that emitter. The old area draw carries an inverse angular density proportional to area times projected cosine over squared distance. At a wall close to a large lamp a tiny area dominates the integral. Filtering a rare sample can spread it over many pixels.
+
+The reproduction looks in a mirror at a white diffuse surface 0.05 units from an off-axis unit-radiance triangle. The triangle fills nearly half its visible hemisphere. Without postprocessing a 64 × 64 draw had mean 0.378 and peak 913.36 on the DX12 software tracer. That is a high-variance estimator, not an energy bound violation of the expected value. With uniform solid angle the estimator is bounded by solid angle over π here. Software and hardware both returned mean 0.486 and peak 0.981.
+
+[Arvo, van Oosterom and Strackee, PBRT and Peters (D86)](research-credits.md) inform this independent implementation. Keep the light index, marginal weight and random dimensions. At a fresh secondary receiver let **a**, **b**, **c** be unit directions to the vertices and **t** the unit tangent from **a** toward **c**. Choose **e** on arc AC so the solid angle of ABE is the requested fraction of ABC. For half that target angle φ, the tangent of half the arc AE is
+
+```text
+(1 + a·b) sin φ / (abs((a × b)·t) cos φ − (b·t) sin φ)
+```
+
+Evaluate the ratio homogeneously and sample uniformly in the cosine from **b** toward **e**. Intersect the real plane to recover barycentrics for alpha, emission textures and the visibility endpoint. Use the reciprocal solid angle as the conditional density. Outside the stable range 0.0003 to 6.22 sr choose the original area sampler before looking at the random pair. No reroll, clipping of bright samples or new visibility ray. Leave camera-reservoir replay untouched because its sample point must stay fixed when changing receivers.
+
+Against `f4d2f0e4` the 12 low-level tests and 23 affected hybrid scenes passed generation on each backend. DX12 / Vulkan mean RGB error in the room fell from 7.775 / 7.773 to 7.077 / 7.076. In the occluded room it fell from 4.599 / 4.601 to 4.131 / 4.130. All three mirror poses improved. The mid-pose worst patch fell from 11 / 12 to 6 / 6 and the bright cloud behind the sphere disappeared. DX12 still has 97 pixels over 64 instead of 68. The new crossings on both APIs lie in the single column of a high-contrast stripe at x = 801. The clear and water vitrines remain dark, with small mean regressions under 0.008. The sampling change cannot add a missing transport path.

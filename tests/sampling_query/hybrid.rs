@@ -2597,6 +2597,94 @@ fn hybrid_sharp_mirror_lights_both_lobes_of_the_reflected_surface() -> Result<()
     Ok(())
 }
 
+/// The nearby emitter subtends almost half the hemisphere of a white
+/// Lambertian receiver. Area draws would return rare, very bright spikes.
+/// Here a single conditional draw cannot exceed unit radiance (D86).
+#[test]
+fn hybrid_near_mesh_connection_preserves_projected_solid_angle() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let tri = [[0.001, -10., 0.95], [10., 0., 0.95], [0.001, 10., 0.95]].map(|position| Vertex {
+        position,
+        normal: [0., 0., 1.],
+        uv: [0., 0.],
+    });
+    let light = Mesh::with_software_queries(&ctx, &tri, &[0, 1, 2], None)?;
+    let lamp = LodChain::new(&light);
+    let hidden = pbr::RayVisibility::Secondary;
+    let materials = [
+        pbr::Material {
+            roughness: 0.,
+            metallic: 1.,
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: hidden,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [1.; 3],
+            emissive_strength: 1.,
+            ray_visibility: hidden,
+            ..matte()
+        },
+    ];
+    let instances = [0, 1, 2].map(|material| pbr::Instance {
+        geometry: if material == 2 { &lamp } else { &chain },
+        motion_id: material as u64 + 1,
+        material,
+        model: if material == 1 {
+            Mat4::from_translation(Vec3::Z)
+        } else {
+            Mat4::IDENTITY
+        },
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let view = View {
+        vertical_fov: 0.0001,
+        ..View::default()
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let target = ctx.create_texture(64, 64)?;
+    for intersection in modes(&dev) {
+        let cfg = Settings {
+            intersection,
+            view: ViewMode::Reflections,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                min_rate: 1.,
+                ..Default::default()
+            }),
+            ..direct_only()
+        };
+        renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
+        let data = dev.read_f32(renderer.linear().unwrap())?;
+        let mean = data.iter().map(|p| p[0]).sum::<f32>() / data.len() as f32;
+        let max = data.iter().map(|p| p[0]).fold(0., f32::max);
+        // An infinite half-plane would return 0.5. Its near edge is offset
+        // by 2% of the lamp distance, with finite stratification error.
+        assert!(
+            (0.46..0.52).contains(&mean) && max <= 1.001,
+            "{intersection:?} mean {mean} max {max}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A small mesh lamp can illuminate a surface that is visible only in a
 /// mirror. A bright distant fixture outside that surface's hemisphere
 /// stress the global proposal, without changing the correct blue response.
