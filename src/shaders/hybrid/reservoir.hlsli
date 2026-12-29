@@ -268,7 +268,12 @@ void hy_direct(uint2 p) {
             if(any(key>0))shadow=hy_shadow(pos,d,id,m.g);
         }
 #if HY_LOCAL_SAMPLES
-        bool separate=hy_local_receiver(m);
+        // A receiver outside the traced specular range gets both lobes
+        // from explicit light connections. Its small-light contribution
+        // can use the same quadrature even without a shared probe ray.
+        bool untraced=HY_FILTER_DIFFUSE && !hy_trace_specular(m) &&
+                      m.transmit==0 && any(hy_diffuse(m)>0);
+        bool separate=hy_local_receiver(m) || untraced;
 
 #endif
         float4 sample_data=hy_spatial(p,m,stats);

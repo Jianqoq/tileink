@@ -63,7 +63,45 @@ def check_arch(name, frames):
     return bool(ok)
 
 
-def check(path):
+def check_mirror_door(name, frames, reference, hit_info):
+    # Restrict the comparison to the door reflected behind the MENU sign.
+    crop = np.s_[665:687, 1300:1350]
+    shape = (1080, 1920, 4)
+    reference = np.memmap(reference, "<f4", "r", shape=shape)[crop][..., :3]
+    hits = np.memmap(hit_info, "<f4", "r", shape=shape)[crop]
+    mask = hits[..., 1] == 2932
+    valid = (mask[1:-1, 1:-1] & mask[:-2, 1:-1] & mask[2:, 1:-1]
+             & mask[1:-1, :-2] & mask[1:-1, 2:])
+    if mask.sum() != 1093 or not valid.any():
+        raise ValueError("Unexpected Bistro Outside mirror or camera")
+
+    def display(rgb):
+        def curve(x):
+            return x * (.22 * (29 / 30) * x + .02) / (x * (.22 * x + .3) + .06)
+        color = np.clip(curve(np.clip(rgb, 0, 65504) * 37.744174) / curve(5.1), 0, 1)
+        return np.where(color <= .0031308, 12.92 * color,
+                        1.055 * color**(1 / 2.4) - .055) * 255
+
+    weights = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
+    samples = np.stack([frame[crop][..., :3] for frame in frames])
+    delta = display(samples.mean(axis=0)) - display(reference)
+    error = np.abs(delta[mask]).mean()
+    residual = delta @ weights
+    high = residual[1:-1, 1:-1] - 0.25 * (
+        residual[:-2, 1:-1] + residual[2:, 1:-1]
+        + residual[1:-1, :-2] + residual[1:-1, 2:]
+    )
+    fine_error = np.sqrt(np.square(high[valid]).mean())
+    temporal = np.abs(np.diff(display(samples[:, mask]) @ weights, axis=0)).mean()
+    # Keep an absolute limit too, so flattening or darkening the receiver
+    # cannot pass by reducing variation alone.
+    ok = fine_error <= 6.8 and temporal <= 0.22 and error <= 20.1
+    print(f"{name} mirror door fine RMS {fine_error:.3f}, "
+          f"frame delta {temporal:.3f}, RGB MAE {error:.3f} {'PASS' if ok else 'FAIL'}")
+    return bool(ok)
+
+
+def check(path, mirror=None):
     frames = []
     for index in range(30, 60):
         file = path / f"linear{index:03d}.f32"
@@ -71,6 +109,8 @@ def check(path):
             raise ValueError(f"Expected 1920x1080 RGBA32F at {file}")
         frames.append(np.memmap(file, "<f4", "r", shape=(1080, 1920, 4)))
     passed = check_arch(path.name, frames)
+    if mirror:
+        passed &= check_mirror_door(path.name, frames, *mirror)
     for name, (x0, y0, x1, y1) in REGIONS.items():
         rgb = np.stack([frame[y0:y1, x0:x1, :3] for frame in frames])
         luma = rgb @ np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
@@ -87,5 +127,10 @@ def check(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("readbacks", type=Path, nargs="+")
-    results = [check(path) for path in parser.parse_args().readbacks]
+    parser.add_argument(
+        "--mirror-door", nargs=2, type=Path, metavar=("CYCLES_RGBA", "HIT_INFO_RGBA"),
+        help="also check the reflected door against the corrected local Bistro reference",
+    )
+    args = parser.parse_args()
+    results = [check(path, args.mirror_door) for path in args.readbacks]
     raise SystemExit(0 if all(results) else 1)

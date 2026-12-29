@@ -1,6 +1,6 @@
 """Run in Blender with --background --factory-startup --python-exit-code 12.
 
-The fixtures model an opaque specular/gloss asset and a metallic mirror.
+The fixtures cover opaque specular/gloss, a metallic mirror and thin glass.
 """
 import json
 import math
@@ -24,12 +24,7 @@ def tagged_material(name):
     return material, surface
 
 
-def render_color(material, conversion, directory):
-    tree = material.node_tree
-    surface = tree.nodes.new('ShaderNodeEmission')
-    output = next(n for n in tree.nodes if n.type == 'OUTPUT_MATERIAL')
-    tree.links.new(conversion.outputs['Base Color'], surface.inputs['Color'])
-    tree.links.new(surface.outputs[0], output.inputs['Surface'])
+def square_fixture(material):
     scene = bpy.context.scene
     for obj in list(scene.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -39,9 +34,13 @@ def render_color(material, conversion, directory):
     scene.camera.data.ortho_scale = 1
     bpy.ops.mesh.primitive_plane_add()
     bpy.context.object.data.materials.append(material)
+    return scene
+
+
+def render_square(scene, path, samples):
     scene.render.engine = 'CYCLES'
     scene.cycles.device = 'CPU'
-    scene.cycles.samples = 1
+    scene.cycles.samples = samples
     scene.cycles.use_denoising = False
     scene.render.threads_mode = 'FIXED'
     scene.render.threads = 1
@@ -49,10 +48,35 @@ def render_color(material, conversion, directory):
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = 'OPEN_EXR'
     scene.render.image_settings.color_depth = '32'
-    scene.render.filepath = str(directory / 'conversion.exr')
+    scene.render.filepath = str(path)
     bpy.ops.render.render(write_still=True)
     image = bpy.data.images.load(scene.render.filepath, check_existing=False)
     return tuple(image.pixels[:3])
+
+
+def transmission_fixture(material):
+    scene = square_fixture(material)
+    scene.world.node_tree.nodes.get('Background').inputs['Strength'].default_value = 0.
+    emitter = bpy.data.materials.new('Backlight')
+    if emitter.node_tree is None:
+        emitter.use_nodes = True
+    nodes = emitter.node_tree.nodes
+    output = next(n for n in nodes if n.type == 'OUTPUT_MATERIAL')
+    glow = nodes.new('ShaderNodeEmission')
+    glow.inputs['Color'].default_value = (.8, .3, .1, 1.)
+    emitter.node_tree.links.new(glow.outputs[0], output.inputs['Surface'])
+    bpy.ops.mesh.primitive_plane_add(location=(0, 0, -.25))
+    bpy.context.object.data.materials.append(emitter)
+    return scene
+
+
+def render_color(material, conversion, directory):
+    tree = material.node_tree
+    surface = tree.nodes.new('ShaderNodeEmission')
+    output = next(n for n in tree.nodes if n.type == 'OUTPUT_MATERIAL')
+    tree.links.new(conversion.outputs['Base Color'], surface.inputs['Color'])
+    tree.links.new(surface.outputs[0], output.inputs['Surface'])
+    return render_square(square_fixture(material), directory / 'conversion.exr', 1)
 
 
 def main():
@@ -73,6 +97,9 @@ def main():
             BaseOrDiffuseColor=[.6, .6, .9], Metalness=1., Roughness=0., IoR=1.5)))
         (library / 'mesh.glass.material.json').write_text(json.dumps(dict(
             ref, EnableTransmission=True, TransmissionFactor=1.)))
+        (library / 'mesh.sheet.material.json').write_text(json.dumps(dict(
+            BaseOrDiffuseColor=[1., 1., 1.], Metalness=0., Roughness=0., IoR=1.5,
+            ThinSurface=True, EnableTransmission=True, TransmissionFactor=1.)))
         # A scene override wins over the shared material.
         override = library / scene_file.stem
         override.mkdir()
@@ -80,11 +107,32 @@ def main():
         post, surface = tagged_material('Post')
         mirror, mirror_surface = tagged_material('Mirror')
         glass, glass_surface = tagged_material('Glass')
-        materials = [post, mirror, glass]
+        sheet, sheet_surface = tagged_material('Sheet')
+        materials = [post, mirror, glass, sheet]
         surface.inputs['Roughness'].default_value = .25
         glass_surface.inputs['Transmission Weight'].default_value = 1.
-        assert apply_reference_materials(materials, scene_file) == (1, 1)
-        assert apply_reference_materials(materials, scene_file) == (0, 1)
+        # Reproduce a material with the transmission restored in isolation.
+        sheet_surface.inputs['Metallic'].default_value = 1.
+        sheet_surface.inputs['Transmission Weight'].default_value = 1.
+        thin = sheet_surface.inputs.get('Thin Wall')
+        if thin is not None:
+            thin.default_value = True
+            scene = transmission_fixture(sheet)
+            blocked = render_square(scene, directory / 'metallic-sheet.exr', 64)
+            assert max(blocked) < .01, blocked
+        constants = 2 if thin is not None else 1
+        assert apply_reference_materials(materials, scene_file) == (1, constants)
+        assert apply_reference_materials(materials, scene_file) == (0, constants)
+        if thin is not None:
+            assert sheet_surface.inputs['Metallic'].default_value == 0.
+            assert sheet_surface.inputs['Transmission Weight'].default_value == 1.
+            assert thin.default_value
+            passed = render_square(scene, directory / 'dielectric-sheet.exr', 64)
+            assert passed[0] > .65 and passed[1] > .24 and passed[2] > .08, passed
+            print("Thin glass transmission passed", blocked, passed)
+        else:
+            assert sheet_surface.inputs['Metallic'].default_value == 1.
+            print("Thin glass render skipped because this Blender has no Thin Wall input")
         conversion = surface.inputs['Base Color'].links[0].from_node
         assert surface.inputs['Metallic'].links[0].from_node == conversion
         assert math.isclose(surface.inputs['Roughness'].default_value, .12, abs_tol=1e-6)

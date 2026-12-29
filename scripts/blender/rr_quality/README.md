@@ -136,6 +136,19 @@ The car geometry comes from [CarConcept](https://github.com/KhronosGroup/glTF-Sa
 
 An unchanged pose shares one Cycles file. Every distinct scored view and the preceding poses needed for motion checks have a reference. The fixtures isolate visual symptoms with portable geometry. The [original Riverbend valley comparison](../../../docs/native/experiments/riverbend.md) is a separate full-scene measurement. The target of reducing the canopy detail error by 50% is tracked there independently of these regression limits.
 
+## Bistro exterior menus and shadows
+
+The [static Bistro comparison](../../../docs/native/experiments/bistro-path-reference.md) fixes the Outside pose and lighting state with digests for the scene and its input buffers. Keep `target/rr-quality-references/bistro-static-4096.rgb` locally. It contains the 1012×570 scene-linear RGB32F crop of the Cycles 4096 SPP Noisy Image pass, in top-left row order. The OIDN preview in the same EXR is for inspection.
+
+The gate reads the last frame of each 60-frame session at native 1080p with full path tracing, six bounces and RR F. It checks the two wall menus, paving, restaurant entry, back door, and the bollard and menu leg shadow regions on DX12 and Vulkan at 1 and 4 SPP. Set `TILEINK_BLENDER_DX12` and `TILEINK_BLENDER_VULKAN` to the current workers, and use the local scene and buffers recorded for this pose.
+
+```powershell
+$b = "target/mc-dev/lf-p0/cold/compare-filter/bistro-lanes"
+python scripts/blender/rr_quality/bistro_static.py target/rr-quality-references/bistro-static-4096.rgb target/rr-quality/bistro-static --replay "$b/bistro.json" "$b/input"
+```
+
+Omit `--replay` to check existing `dx12-1-59.rgba`, `dx12-4-59.rgba`, `vulkan-1-59.rgba` and `vulkan-4-59.rgba` captures. `bistro_static.csv` stores the error upper bounds for each measurement. Use the original capture configuration when tightening them.
+
 ## Limits and units
 
 The first reproducible run used Blender 5.3.1, RTX 4090 and driver 621.47. The original five cases contain 444 keys and 1,656 scalar limits. With automotive glass, small mesh lights and clear windows the table has 896 keys and 3,300 scalar limits. The table records the verified 128-position RR F run while the 50% valley target remains open. The [paired results for the original eight positions](../../../docs/native/experiments/rr-gates.csv) include the losses as well as the gains. Do not treat the first passing run against this table as a comparison to the old renderer. Report changes in the driver, RR runtime or hardware when investigating a failure. Keep the scored frame, backend, SPP and region in every comparison. All limits are absolute linear HDR errors rounded to six decimals. No cross-region averaging or percentage tolerance is applied. Luminance uses Rec. 709 coefficients.

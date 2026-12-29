@@ -121,8 +121,10 @@ float hy_survival(HySurface next,float3 beta) {
     return clamp(max(bound.r,max(bound.g,bound.b))*16,0.125f,1);
 }
 float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,
-                 inout uint seed,out float distance,out float source,out float2 link) {
+                 inout uint seed,out float distance,out float source,out float2 link,out float2 reflectedResponse) {
     link=0;
+    reflectedResponse=0;
+    bool mirrorResponse=!transmit && !joint && hy_mirror_demodulation(m);
     bool reuse=hy_reuse_receiver(m);
     // A straight thin sheet has a deterministic second hit, even when
     // its front reflection is stochastic. Curved/refraction paths and
@@ -152,6 +154,8 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     source=0;
     uint maxCross=TI_RAW(20u).w;
     uint crossed=0;
+    bool mayReflectAfterSolid=transmit && (m.boundary&6u)==2u && m.rough<0.001f;
+    bool reflectNext=false;
 #if HY_REFLECT_FIRST
     // Keep the one-hit case free of nested-medium state. A reflected ray
     // that needs more interfaces restarts from its original pixel and seed.
@@ -170,7 +174,8 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // interface already has its own refraction event.
         if(edge.op==0u)f=2*f/(1+f);
         float3 d;
-        bool through=transmit||step>0;
+        bool through=(transmit||step>0) && !reflectNext;
+        reflectNext=false;
         bool embedded=media.depth>0u;
         if(through) {
             if(crossed>=maxCross)break;
@@ -242,6 +247,12 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         h=next;
         v=-d;
         m=hy_decode(h,v,false,cone.x);
+        // Demodulate the receiver visible through a delta reflection (NRD
+        // material factoring, D1). Keep emission and sharp peaks in radiance.
+        if(mirrorResponse && step==0u && m.live>0 && m.transmit==0 &&
+           m.rough>=0.08f && m.back==0 && !any(m.emission>0)) {
+            reflectedResponse=float2(hy_mirror_key(h.obj,m.n),hy_pack_response(hy_diffuse(m)+m.f0));
+        }
         bool follow=m.live>0 && m.transmit>0 && m.metal<1 && step<maxCross;
         float probability=1;
         if(sampledSheet && step==0u){
@@ -274,11 +285,16 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         }
         result+=emission;
         if(m.live<=0)break;
+        // Follow the delta lobe after exiting the dielectric (S5, D57).
+        // The next ray can reenter the solid. Keep it on this walker so
+        // the same medium stack and interface budget still apply.
+        bool solidReflection=mayReflectAfterSolid && step<maxCross && media.depth==0u &&
+            m.metal==1.f && m.transmit==0 && m.rough<0.001f &&
+            dot(m.n,v)>0 && dot(m.g,reflect(-v,m.n))>0;
         if(local && link.x==0 && any(hy_diffuse(m)+m.f0>0)) {
             // Factor out both lobes of the displayed pixel. Including the
             // pane Fresnel keeps black receivers from erasing reflections.
             float3 response=frontResponse+beta*(hy_diffuse(m)+hy_interface(m,abs(dot(m.n,v))));
-            uint3 q=uint3(clamp(response,0.025f,1)*255+0.5f);
             // Two 9-bit coordinates, hemisphere and four bits of roughness
             // fit in the 23 bits remaining after the response tag. REBLUR
             // expects the specular width, not the width of diffuse light.
@@ -287,7 +303,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
             float weight=ti_luma(frontResponse);
             float rough=lerp(sourceRoughness,m.rough,weightBehind/max(1.e-6f,weightBehind+weight));
             uint normal=uv.x|(uv.y<<9u)|(uint(m.n.z<0)<<18u)|(uint(saturate(rough)*15+0.5f)<<19u);
-            link=float2(HY_RESPONSE_TAG-float(normal),q.x|(q.y<<8u)|(q.z<<16u));
+            link=float2(HY_RESPONSE_TAG-float(normal),hy_pack_response(response));
         }
         bool knownDiffuse=false;
 #if HY_FILTERED
@@ -324,7 +340,11 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // with the BSDF continuation instead of a second competing estimate.
         traceEmitters=matte && settings.region.z>settings.features.w;
 #endif
-        float3 direct=hy_sample_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse,irradiance,glossy,traceEmitters);
+        // A sharp reflection can reveal receivers absent from the primary
+        // reservoir. Choose a proposal at this hit and keep the shadow budget.
+        bool reflectedReceiver=!through && step==0u && sourceRoughness<0.08f;
+        float3 direct=hy_sample_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse,
+                                     irradiance,glossy || solidReflection,traceEmitters,reflectedReceiver);
         uint address=0;
         if(reuse && !local && !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {
             uint a=hy_claim_irradiance(m,h.position);
@@ -361,6 +381,13 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
             if(address==0u || !sampled)direct+=extraLight;
         }
         result+=beta*direct;
+        if(solidReflection) {
+            mayReflectAfterSolid=false;
+            reflectNext=true;
+            reflected=true;
+            micro=m.n;
+            continue;
+        }
         if(!follow)break;
         beta/=probability;
         micro=hy_micro(m,v,hy_draw(seed));
@@ -418,9 +445,13 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     }
     [loop]for(uint branch=first;branch<=last;++branch){
         float len,kind;
-        float2 link;
-        float3 value=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,seed,len,kind,link);
-        if(branch==0u){ r=value;hit=len;source=kind;links.xy=link; }
+        float2 link,response;
+        float3 value=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,seed,len,kind,link,response);
+        if(branch==0u) {
+            r=value;hit=len;source=kind;links.xy=link;
+            // Opaque mirrors have no transmission record.
+            if(response.x<0)links.zw=response;
+        }
         else { t=value;transHit=len;links.zw=link; }
     }
     if(combined){

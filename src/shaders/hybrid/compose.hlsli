@@ -14,6 +14,15 @@ void hy_compose(uint2 p) {
     float3 layer=0,reflection=0;
     if(TI_RAW(21u).w!=0) {
         reflection=hy_reflection(p,m);
+        if(hy_mirror_demodulation(m)) {
+            float2 factor=TI_LOAD(optical,p).zw;
+            if(factor.x<0) {
+#if HY_FILTERED
+                reflection=hy_filter_mirror_receiver(p,m,factor.x,reflection);
+#endif
+                reflection*=hy_unpack_rgb(factor.y);
+            }
+        }
         // The sparse optical pass writes the transmission plane only for
         // transmitting pixels. ReflectionSource uses the raw labels instead.
         [branch]if(m.live>0 && m.transmit>0 && TI_RAW(20u).w>0 &&

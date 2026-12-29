@@ -554,6 +554,12 @@ fn build(
         header.push_str(light_distribution::ADDRESS);
         header.push_str(LIGHTS);
         header.push_str(shader!("samples"));
+        if matches!(pass, Pass::Optics(..))
+            && types.proposals == Proposals::Pool
+            && types.local_lighting == LocalLighting::CompactEmitters
+        {
+            header.push_str(shader!("optical_lights"));
+        }
         header.push_str(shader!("lighting"));
         header.push_str(shader!("reservoir"));
     }

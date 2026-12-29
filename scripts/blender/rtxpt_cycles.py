@@ -1,8 +1,8 @@
-"""Match the opaque specular/gloss workflow for in-memory Cycles references.
+"""Restore RTXPT surface properties for in-memory Cycles references.
 
 Run in Blender after importing a tagged scene, before capturing new references.
 Never bake the conversion into an 8-bit texture or mutate the original .blend.
-See docs/native/research-credits.md D28 and D42.
+See docs/native/research-credits.md D28, D42 and D45.
 """
 import json
 import math
@@ -143,7 +143,7 @@ def _apply(tree, surface, group, desc, base, specular):
 
 
 def apply_reference_materials(materials, scene_file):
-    """Restore tagged opaque Principled materials only, leaving all other lobes intact."""
+    """Restore tagged opaque materials and constant, thin dielectric sheets."""
     scene_file = Path(scene_file).resolve()
     files = material_library(scene_file)
     images, changes, constants = {}, [], []
@@ -156,8 +156,7 @@ def apply_reference_materials(materials, scene_file):
         if not path:
             continue
         desc = json.loads(path.read_text(encoding='utf-8-sig'))
-        if (desc.get('SkipRender')
-                or desc.get('EnableTransmission', True) and desc.get('TransmissionFactor', 0.)):
+        if desc.get('SkipRender'):
             continue
         tree = material.node_tree
         if any(n.get('tileink_spec_gloss') for n in tree.nodes):
@@ -165,14 +164,24 @@ def apply_reference_materials(materials, scene_file):
         shaders = [n for n in tree.nodes if n.type == 'BSDF_PRINCIPLED']
         if len(shaders) != 1:
             continue
-        shader = shaders[0]
-        if any(shader.inputs[k].is_linked for k in ('Transmission Weight', 'IOR', 'Specular IOR Level')):
+        inputs = shaders[0].inputs
+        if any(inputs[k].is_linked for k in ('Transmission Weight', 'IOR', 'Specular IOR Level')):
             continue
-        if shader.inputs['Transmission Weight'].default_value:
-            continue
+
         sg = desc.get('UseSpecularGlossModel', False)
-        if not sg and any(desc.get(k) and desc.get('Enable' + k, True)
-                          for k in ('BaseTexture', 'OcclusionRoughnessMetallicTexture')):
+        transmission = desc.get('TransmissionFactor', 0.) if desc.get('EnableTransmission', True) else 0.
+        if not 0. <= transmission <= 1.:
+            raise ValueError(f"Invalid transmission in {path}")
+        texture_keys = ('BaseTexture', 'OcclusionRoughnessMetallicTexture')
+        if transmission:
+            thin = inputs.get('Thin Wall')
+            if (sg or not desc.get('ThinSurface') or desc.get('Metalness', 0.) != 0.
+                    or thin is None or thin.is_linked):
+                continue
+            texture_keys += ('TransmissionTexture',)
+        elif inputs['Transmission Weight'].default_value:
+            continue
+        if not sg and any(desc.get(k) and desc.get('Enable' + k, True) for k in texture_keys):
             continue
         for key in (('BaseOrDiffuseColor', 'SpecularColor') if sg else ('BaseOrDiffuseColor',)):
             if len(desc[key]) != 3 or not all(0 <= x <= 1 for x in desc[key]):
@@ -183,22 +192,28 @@ def apply_reference_materials(materials, scene_file):
         if not sg:
             if not 0 <= desc.get('Metalness', 0.) <= 1.:
                 raise ValueError(f"Invalid metalness in {path}")
-            if not any(shader.inputs[k].is_linked for k in ('Base Color', 'Roughness', 'Metallic')):
-                constants.append((shader.inputs, desc))
+            if not any(inputs[k].is_linked for k in ('Base Color', 'Roughness', 'Metallic')):
+                constants.append((inputs, desc, transmission))
             continue
         textures = [_texture(scene_file.parent, desc, key, images)
                     for key in ('BaseTexture', 'OcclusionRoughnessMetallicTexture')]
-        changes.append((tree, shader, desc, textures))
+        changes.append((tree, shaders[0], desc, textures))
     if changes:
         group = _conversion_group()
         for tree, shader, desc, textures in changes:
             _apply(tree, shader, group, desc, *textures)
-    for inputs, desc in constants:
+    for inputs, desc, transmission in constants:
         inputs['Base Color'].default_value = (*desc['BaseOrDiffuseColor'], 1.)
         inputs['Roughness'].default_value = desc['Roughness']
         inputs['Metallic'].default_value = desc.get('Metalness', 0.)
         inputs['IOR'].default_value = desc.get('IoR', 1.5)
         inputs['Specular IOR Level'].default_value = .5
+        if transmission:
+            # Principled and KHR_materials_transmission suppress transmission
+            # at full metallic (research-credits.md, D45). Restore both
+            # channels from the same source, including the sheet flag.
+            inputs['Transmission Weight'].default_value = transmission
+            inputs['Thin Wall'].default_value = True
     return len(changes), len(constants)
 
 

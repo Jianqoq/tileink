@@ -20,6 +20,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | Bistro、玻璃长路径、线程负载、RayGen、SER 和候选光源重放 | [混合光追的工作分配与开销](bistro-hybrid-lanes.md) |
 | Bistro、薄玻璃、镜面去噪、次级命中和间接光 | [混合光追的反射和透射](bistro-hybrid-transport.md) |
 | Bistro 混合光追、栏杆与路桩、菜单牌投影、网格灯采样 | [光源遮挡与降噪](bistro-hybrid-shadows.md) |
+| Bistro 混合光追、镜中小网格灯、两处菜单、门廊照明和实体玻璃中的倒影 | [次级接收点的选灯和折射后的镜面续段](bistro-hybrid-receiver-lighting.md) |
 | Minecraft Java 同设备 Vulkan、点采样裁切、命中队列和 SER | [区段增量、首帧和游戏内计时](minecraft-vulkan.md)。区分客户端帧间隔、3D 提交、异构版本对照。 |
 | Lumenfold、LabPBR、体积光、昼夜、天气与水面 | [点采样扩展的正确性与成本](lumenfold-optics.md)。分开记录同帧 GPU 回放和真实客户端。 |
 | Lumenfold、测光、光束强度和 RR 缩放 | [画面设置与直方图开销](lumenfold-settings.md)。区分显示阶段计时、同帧回放和客户端帧间隔。 |
@@ -60,6 +61,9 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | SHaRC 单开、更新路径预算和 RR 前后误差 | [Bistro 双后端与 RTXPT 对照](bistro-rtxpt.md#sharc-bistro-results)。包含稀疏更新、选灯、异常亮度与回传的分项记录。对照时区分缓存写入、续段节省和整帧耗时，单独检查路面。 |
 | Bistro 外景全分辨率路径成本、薄玻璃反射 | [原始材质的路径分解与实测](bistro-transport.md)、[共享 UV 表之后的 RTXPT 对照](bistro-rtxpt.md)。区分官方子采样、等采样对照、无回读帧时间和离线校验。另附[线程与像素任务分位数](bistro-workload.csv)及[各执行点的 warp 活跃线程数](bistro-warp.csv)。 |
 | 小面光源下的亮斑被 RR 滤掉 | [Bistro 同帧输入和稳定颜色对照](rr-small-lights.md)。区分灯具、受光面、低采样方差和重建响应。|
+| Bistro 全路径的菜单亮度与 RR F 投影 | [薄片透射参考和静态投影](bistro-path-reference.md)。修复 Cycles 薄片材质，用两端 1、4 SPP 和高样本 RAW 定位柱脚及菜单脚的投影衰减。 |
+| 固定阴影预算下的 NEE-AT 遮挡反馈 | [既有查询、局部可见性和独立场景](nee-shadow-guidance.md)。Bistro 柱脚几乎持平，菜单脚退步。候选已否决，包含两端计时、Vulkan 运动轨迹、Jade Studio、官方 RTXPT 原版对照及[细软阴影研究](nee-shadow-guidance.md#细软阴影研究)。 |
+| 细软阴影的四项顺序试验 | [完整 Bistro RR F 配对与三个独立对照](shadow-reconstruction-trials.md)。独立阴影合成增加斑点和帧差，遮挡点复用未超同组平均，纹理面灯预积分只在受控夹具验证，自适应采样回到均匀。 |
 | 自动曝光、Hable、Bistro 外景偏暗 | [同一帧 HDR 与两后端显示对照](bistro-display.md)。缩图测光与 Hable 一起使用后，中位亮度与 RTXPT 相差不到 0.3 级，灯下招牌仍偏暗。|
 | NEE-AT 全路径、共享灯罩材质、选灯成本 | [Bistro 直接光与遮挡](bistro-nee-at.md)。含关灯、灯罩、RTXPT 局部表读回、灯簇朝向、五候选选灯对照、灯具法线贴图选级、RR 引导隔离，以及原始 BC7、灯具半径、阳台高光和拱廊墙面对照。额外保存发光三角形 UV 没有提速。|
 | NEE-AT、带贴图的自发光三角形、候选灯重采样 | [Bistro 双后端](nee-at.md)。双层表只抽一个候选时收益有限。四候选共享一次阴影查询改善了全图和霓虹灯附近的误差。|

@@ -68,12 +68,13 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Subject | Source pointers in the 3D bibliography |
 | --- | --- |
 | Mirrors, glass and motion decomposition | M1–M5 |
-| Denoising and reconstruction | D1–D44 |
+| Denoising, thin shadows and reconstruction | D1–D58 |
 | BRDFs, sampling and path weights | S1–S5 |
-| Direct lighting and resampling | L1–L4 |
+| Direct lighting and resampling | L1–L5 |
 | Indirect illumination, screen tracing, occlusion and backend selection | H1–H5 |
 | Shared lighting at secondary hits and sampling multiple lobes | G1–G3 |
 | Earlier experiments, including antialiasing, atmospheric and surface transport, path reuse, and GPU execution | [A1–A26](docs/native/research-credits.md#旧实验和技术报告的文献索引) |
+| Receiver-local light sampling for hybrid reflections | [Bistro receiver experiment](docs/native/experiments/bistro-hybrid-receiver-lighting.md#研究与署名) |
 
 ## Maintaining this record
 

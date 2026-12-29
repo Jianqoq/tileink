@@ -262,6 +262,10 @@ bool hy_reuse_receiver(HySurface m) {
            m.rough<0.08f && hy_trace_specular(m);
 }
 
+bool hy_mirror_demodulation(HySurface m) {
+    return m.metal==1.f && m.transmit==0 && m.rough<0.001f && hy_reuse_receiver(m);
+}
+
 bool hy_rear_candidate(HySurface m) {
     return TI_RAW(40u).w!=0u && hy_reuse_receiver(m) && m.transmit==1 && m.metal==0 &&
            (m.boundary&6u)==0u;
@@ -272,9 +276,22 @@ bool hy_rear_candidate(HySurface m) {
 // response of the surface behind it, or its directly visible emission.
 // Store exact integers, never float bit patterns that could encode NaNs.
 #define HY_RESPONSE_TAG (-8388608.f)
+// Both types of optical record use exact integers in FP32. The geometry
+// of the primary surface distinguishes opaque mirrors from glass sheets.
+#define HY_MIRROR_UNKEYED (-16777216.f)
 float2 hy_planar(float3 n) {
     float2 p=n.xy/dot(abs(n),1.0f.xxx);
     return 0.5f+0.5f*float2(p.x+p.y,p.y-p.x);
+}
+float hy_mirror_key(uint object,float3 normal) {
+    if(object>=32767u)return HY_MIRROR_UNKEYED;
+    uint2 uv=uint2(saturate(hy_planar(normal))*15+.5f);
+    uint key=(object<<9u)|uv.x|(uv.y<<4u)|(uint(normal.z<0)<<8u);
+    return -1.f-float(key);
+}
+float hy_pack_response(float3 response) {
+    uint3 q=uint3(clamp(response,0.025f,1)*255+0.5f);
+    return float(q.x|(q.y<<8u)|(q.z<<16u));
 }
 float3 hy_unpack_rgb(float packed) {
     return float3((uint(packed).xxx>>uint3(0,8,16))&255u)*(1.f/255.f);

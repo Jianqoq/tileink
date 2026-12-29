@@ -74,10 +74,13 @@ from the Blender reference-capture script before rendering. The helper reads
 the local asset's material library with the same scene override precedence
 as the native export. It restores the tagged opaque specular/glossiness
 workflow using Blender nodes and restores constant metallic/roughness
-properties on matching tagged materials. The original `.blend` and existing
-reference renders are preserved. See the [Bistro material and lighting
-validation](../../docs/native/experiments/bistro-hybrid-shadows.md) and
-[Khronos and renderer credits D28 and D42](../../docs/native/research-credits.md).
+properties on matching tagged materials. For constant thin dielectric sheets,
+it also restores the transmission weight and enables the Principled Thin Wall
+input when available. This keeps the metalness, index of refraction and
+transmission weight consistent with the same source material. Run the capture
+from an unmodified `.blend` and save it as a separate reference. See the
+[Bistro reference validation](../../docs/native/experiments/bistro-path-reference.md)
+and [credits D28, D42 and D45](../../docs/native/research-credits.md).
 
 ### DLSS Ray Reconstruction
 

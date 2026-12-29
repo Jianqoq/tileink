@@ -13,6 +13,43 @@ float3 hy_support_signal(uint2 p) {
 #endif
 }
 
+#if HY_COMPOSE
+// The virtual geometry of a mirror (Panteleev, M1) determines which
+// samples can share irradiance. Filter the demodulated light, and
+// restore the center pixel's material in composition.
+float3 hy_filter_mirror_receiver(uint2 p,HySurface m,float tag,float3 center) {
+    if(HY_SPECULAR_SUPPORT<=0 || tag==HY_MIRROR_UNKEYED)return center;
+    float distance=TI_LOAD(resolved,p).w;
+    if(!(distance>0 && distance<HY_INF))return center;
+    float3 origin=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
+    float3 eye=origin-HY_CAMERA;
+    float3 reflectedPosition=origin+reflect(normalize(eye),m.n)*distance;
+    float width=hy_pixel_width(m.depth)*(1+distance/max(length(eye),1.e-6f));
+    float inverseRadiusSquared=rcp(max(4*width*width,1.e-10f));
+    const int2 offsets[4]={int2(1,0),int2(-1,0),int2(0,1),int2(0,-1)};
+    float3 sum=center;
+    float total=1;
+    float3 mirrorResponse=max(0.025f,m.f0);
+    [unroll]for(uint i=0u;i<4u;++i) {
+        uint2 q=uint2(int2(p)+offsets[i]);
+        if(any(q>=HY_SIZE) || TI_LOAD(optical,q).z!=tag)continue;
+        HySurface neighbor=hy_load(gbuf,q);
+        if(neighbor.slot!=m.slot || neighbor.row!=m.row)continue;
+        float t=TI_LOAD(resolved,q).w;
+        if(!(t>0 && t<HY_INF))continue;
+        float3 o=TI_LOAD(receivers,hy_plane(q,3u)).xyz;
+        float3 delta=o+reflect(normalize(o-HY_CAMERA),neighbor.n)*t-reflectedPosition;
+        float weight=saturate(1-dot(delta,delta)*inverseRadiusSquared);
+        float3 light=hy_support_signal(q);
+        if(weight>0 && all(isfinite(light))) {
+            sum+=max(0,light)*(mirrorResponse*weight);
+            total+=weight;
+        }
+    }
+    return sum/total;
+}
+#endif
+
 float3 hy_joint_support(uint2 p,HySurface m,float3 center,float radius) {
     [branch]if(radius<=0 || !hy_joint_filtered(m) || !hy_joint(m))return center;
     float4 kernel=HY_SPEC_KERNEL;

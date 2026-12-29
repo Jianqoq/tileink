@@ -1055,7 +1055,25 @@ fn hybrid_compact_emitter_keeps_thin_cast_shadow_on_plain_receiver() -> Result<(
         placed(2, 1., 1., 0.12, 0.12),
     ];
     let target = ctx.create_texture(144, 96)?;
-    for intersection in modes(&device) {
+    let unrelated = Light::new(
+        LightKind::Point {
+            position: [0., 0., -5.],
+        },
+        [8192.; 3],
+    );
+    for (intersection, max_roughness) in modes(&device)
+        .into_iter()
+        .flat_map(|mode| [(mode, 0.85), (mode, 0.5)])
+    {
+        // Below the receiver's roughness there are no specular paths. A
+        // bright light under the plane dominates the global distribution,
+        // but only the area source above it can illuminate the receiver.
+        let outside_range = max_roughness < materials[0].roughness;
+        let lamps = if outside_range {
+            std::slice::from_ref(&unrelated)
+        } else {
+            &[]
+        };
         let options = Settings {
             intersection,
             environment: [0.001; 3],
@@ -1063,6 +1081,7 @@ fn hybrid_compact_emitter_keeps_thin_cast_shadow_on_plain_receiver() -> Result<(
             diffuse: Denoiser::Nrd,
             reflections: Some(Reflections {
                 screen_steps: 0,
+                max_roughness,
                 ..Default::default()
             }),
             indirect: Cascades {
@@ -1107,10 +1126,10 @@ fn hybrid_compact_emitter_keeps_thin_cast_shadow_on_plain_receiver() -> Result<(
                     result.specular == Denoiser::Nrd && result.diffuse == Denoiser::Nrd,
                 ))
             };
-        let (dark, lit, filtered) = sample(&instances, &[])?;
+        let (dark, lit, filtered) = sample(&instances, lamps)?;
         let (open, _, clear) = sample(
             &[placed(0, 0., 0., 8., 8.), placed(2, 1., 1., 0.12, 0.12)],
-            &[],
+            lamps,
         )?;
         if !(filtered && clear) {
             assert_ne!(std::env::var("TILEINK_REQUIRE_NRD").as_deref(), Ok("1"));
@@ -1118,7 +1137,7 @@ fn hybrid_compact_emitter_keeps_thin_cast_shadow_on_plain_receiver() -> Result<(
         }
         assert!(
             lit > 0.01 && open > 0.025 && dark < 0.25 * open && dark < lit * 0.4,
-            "{intersection:?} blocked {dark}, adjacent {lit}, unobstructed {open}"
+            "{intersection:?}, roughness limit {max_roughness}: blocked {dark}, adjacent {lit}, unobstructed {open}"
         );
         // A separate directional key illuminates both bands uniformly. It
         // must not overwrite the area light or project its shadow twice.
@@ -1910,6 +1929,145 @@ fn hybrid_sharp_mirror_lights_both_lobes_of_the_reflected_surface() -> Result<()
     Ok(())
 }
 
+/// A small mesh lamp can illuminate a surface that is visible only in a
+/// mirror. A bright distant fixture outside that surface's hemisphere
+/// stress the global proposal, without changing the correct blue response.
+#[test]
+fn hybrid_mirror_resolves_a_nearby_mesh_light() -> Result<()> {
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let hidden = pbr::RayVisibility::Secondary;
+    let materials = [
+        pbr::Material {
+            roughness: 0.,
+            metallic: 1.,
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: hidden,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [0., 0., 1.],
+            emissive_strength: 96.,
+            ray_visibility: hidden,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            ray_visibility: hidden,
+            ..matte()
+        },
+    ];
+    let place = |material, x, z, width| pbr::Instance {
+        geometry: &chain,
+        motion_id: material as u64 + 1,
+        material,
+        model: Mat4::from_translation(Vec3::new(x, 0., z))
+            * Mat4::from_scale(Vec3::new(width, width, 1.) / 8.),
+    };
+    let mut instances = vec![
+        place(0, 0., 0., 8.),
+        place(1, 0., 1., 8.),
+        place(2, 0.48, 0.7, 0.028),
+    ];
+    let lamps = [Light::new(
+        LightKind::Point {
+            position: [0., 0., 12.],
+        },
+        [64., 0., 0.],
+    )];
+    let mut renderer = Renderer::new(&ctx);
+    renderer.set_environment(Some(GpuEnvironment::from_latlong(
+        &device,
+        [8, 4],
+        &[[0.001; 3]; 32],
+    )?))?;
+    let target = ctx.create_texture(256, 256)?;
+    let mut settings = Settings {
+        intersection: Intersection::Hardware,
+        indirect: Cascades {
+            levels: 1,
+            spacing: 0.02,
+            capacity: 16384,
+            ..Default::default()
+        },
+        reflections: Some(Reflections {
+            screen_steps: 0,
+            min_rate: 1.,
+            ..Default::default()
+        }),
+        specular: Denoiser::Nrd,
+        diffuse: Denoiser::Nrd,
+        ..direct_only()
+    };
+    settings.direct.key = KeyLight::None;
+    // Read the lighting estimates without the SDK's spatial/temporal blur.
+    settings.filters.nrd.common.split_screen = 1.;
+    let mut sample = |items: &[pbr::Instance<'_>]| -> Result<Option<(f64, f64)>> {
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: items,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        renderer.reset();
+        let mut mean = 0.;
+        let mut sum_sq = 0.;
+        let y0 = 124;
+        let x0 = 124;
+        for _ in 0..16 {
+            renderer
+                .render(&scene, &target, View::default(), settings, &lamps)?
+                .wait()?;
+            let report = renderer.report().unwrap();
+            if report.specular != Denoiser::Nrd || report.diffuse != Denoiser::Nrd {
+                assert_ne!(
+                    std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
+                    Ok("1")
+                );
+                return Ok(None);
+            }
+            let pixels = device.read_f32(renderer.linear().unwrap())?;
+            for row in &pixels.as_chunks::<256>().0[y0..y0 + 8] {
+                for p in &row[x0..x0 + 8] {
+                    let blue = f64::from(p[2] - p[1]);
+                    mean += blue;
+                    sum_sq += blue * blue;
+                }
+            }
+        }
+        let count = 16. * 8. * 8.;
+        Ok(Some((mean / count, (sum_sq / count).sqrt())))
+    };
+    let Some((unblocked, rms)) = sample(&instances)? else {
+        return Ok(());
+    };
+    instances.push(place(3, 0.24, 0.85, 0.22));
+    let (occluded, _) = sample(&instances)?.unwrap();
+    // E times the cosine-weighted solid angle of the small emitter.
+    let dz = 0.3_f64;
+    let r2 = dz.powi(2) + 0.48_f64.powi(2);
+    let diffuse = 96. * 0.028_f64.powi(2) * dz.powi(2) / (std::f64::consts::PI * r2.powi(2));
+    assert!(
+        (0.75 * diffuse..1.25 * diffuse).contains(&unblocked)
+            && rms < 2. * diffuse
+            && occluded.abs() < 0.15 * diffuse,
+        "mesh-light mean {unblocked}, RMS {rms}, blocked {occluded}, expected {diffuse}"
+    );
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hybrid_sharp_mirror_sees_a_source_via_a_second_glossy_surface() -> Result<()> {
     let ctx = graphics::context()?;
@@ -1979,6 +2137,110 @@ fn hybrid_sharp_mirror_sees_a_source_via_a_second_glossy_surface() -> Result<()>
             "{view:?} double reflection {rgb:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn hybrid_transmission_continues_into_delta_reflection() -> Result<()> {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mut slab = vertices().to_vec();
+    for v in &mut slab {
+        v.position[2] = 0.75;
+    }
+    slab.extend(vertices().map(|mut v| {
+        v.position[2] = 0.5;
+        v.normal = [0., 0., -1.];
+        v
+    }));
+    let slab_indices = [0, 1, 2, 2, 3, 0, 4, 6, 5, 6, 4, 7];
+    let slab_mesh = Mesh::with_software_queries(&ctx, &slab, &slab_indices, None)?;
+    let quad_mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let slab = LodChain::new(&slab_mesh);
+    let quad = LodChain::new(&quad_mesh);
+    let emission = [0.1, 0.8, 0.3];
+    let materials = [
+        pbr::Material {
+            roughness: 0.,
+            ior: 1.5,
+            thickness: 0.25,
+            transmission: 1.,
+            specular: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            roughness: 0.,
+            metallic: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..colored(emission)
+        },
+    ];
+    // The center ray crosses both slab faces, then turns sideways at
+    // the tilted mirror. Neither the camera nor the front Fresnel
+    // reflection can see the luminous card.
+    let instances = [
+        pbr::Instance {
+            geometry: &slab,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        },
+        pbr::Instance {
+            geometry: &quad,
+            motion_id: 2,
+            material: 1,
+            model: Mat4::from_rotation_y(FRAC_PI_4) * Mat4::from_scale(Vec3::splat(0.1)),
+        },
+        pbr::Instance {
+            geometry: &quad,
+            motion_id: 3,
+            material: 2,
+            model: Mat4::from_translation(Vec3::X)
+                * Mat4::from_rotation_y(-FRAC_PI_2)
+                * Mat4::from_scale(Vec3::splat(0.08)),
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let target = ctx.create_texture(25, 25)?;
+    for intersection in modes(&device) {
+        let cfg = Settings {
+            intersection,
+            view: ViewMode::Transmission,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                transmission_layers: 2,
+                ..Default::default()
+            }),
+            ..direct_only()
+        };
+        let mut renderer = Renderer::new(&ctx);
+        renderer
+            .render(&scene, &target, View::default(), cfg, &[])?
+            .wait()?;
+        let pixel = device.read_f32(renderer.linear().unwrap())?[12 * 25 + 12];
+        for (actual, value) in pixel[..3].iter().zip(emission) {
+            let expected = value * 0.96_f32.powi(2);
+            assert!(
+                (*actual - expected).abs() < 0.002,
+                "{intersection:?}: transmitted reflection {pixel:?}, expected two Fresnel crossings"
+            );
+        }
+    }
+    ctx.check_validation()?;
     Ok(())
 }
 

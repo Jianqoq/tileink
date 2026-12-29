@@ -325,7 +325,8 @@ float3 hy_guide_normal(uint packed) {
 }
 float hy_slope_delta(uint2 p,HySurface pane,float3 n) {
     HySurface adjacent=hy_load(gbuf,p);
-    if(!hy_reuse_receiver(adjacent) || pane.slot!=adjacent.slot || pane.row!=adjacent.row)return 0;
+    if(adjacent.transmit==0 || !hy_reuse_receiver(adjacent) ||
+       pane.slot!=adjacent.slot || pane.row!=adjacent.row)return 0;
     float tag=TI_LOAD(records,p).z;
     if(tag>HY_RESPONSE_TAG)return 0;
     float3 d=hy_guide_normal(uint(HY_RESPONSE_TAG-tag))-n;
@@ -342,7 +343,9 @@ void hy_resolve(uint2 p) {
     if(hy_reuse_receiver(m)) {
         float4 links=TI_LOAD(records,p);
         r.rgb+=hy_read_irradiance(links.xy)+hy_read_irradiance(links.zw);
-        if(links.z<=HY_RESPONSE_TAG) {
+        if(links.z<0 && m.transmit==0) {
+            r.rgb/=hy_unpack_rgb(links.w);
+        } else if(links.z<=HY_RESPONSE_TAG) {
             uint normal=uint(HY_RESPONSE_TAG-links.z);
             float2 uv=hy_guide_uv(normal);
             float3 n=hy_guide_normal(normal);

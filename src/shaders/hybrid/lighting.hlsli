@@ -162,7 +162,8 @@ void hy_resample_cap(HySurface m,float3 pos,float3 v,float3 albedo,float3 draw,u
 // Split only the diffuse term of the same light sample and visibility
 // test. Emission and the angle-dependent specular response stay local.
 float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,bool knownDiffuse,
-                       out float3 irradiance,bool reflectedConnection=false,bool traceEmitters=false) {
+                       out float3 irradiance,bool reflectedConnection=false,bool traceEmitters=false,
+                       bool reflectedReceiver=false) {
     irradiance=0;
     float3 albedo=knownDiffuse?0:hy_diffuse(m);
     float3 c=0;
@@ -187,6 +188,9 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
         seed+=4u*0x9e3779b9u;
         q.x=(q.x&~7u)+dot(uint3(m.n>0),uint3(1u,2u,4u));
         float4 draw=TI_LOAD(hy_proposals,q+uint2(0,3u*HY_POOL_SIDE));
+#if HY_OPTICS && HY_LOCAL_SAMPLES
+        if(reflectedReceiver)draw=hy_optical_light(pos,draw,seed);
+#endif
         float weight=draw.w;
         TiEmitterRay r;
         if(draw.x<0) {
