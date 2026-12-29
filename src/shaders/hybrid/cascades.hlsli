@@ -136,17 +136,29 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     uint2 id=uint2(face.xy);
     bool mirror=hy_mirror_demodulation(pane);
     float3 anchor=start;
-    // Carry the complete straight delta chain to the first diffuse
-    // receiver (D1, D59, D78). Visibility from there samples the sheets
-    // on its own segment, which may differ from the camera segment.
+    // Carry the delta chain to the first diffuse receiver (D1, D59,
+    // D78, D89). A refracted path preserves its stack for illumination.
+    // Unsupported hits leave the optical walker in charge of the pixel.
     uint remaining=TI_RAW(20u).w;
     float2 cone=ti_camera_cone(start);
     float3 beta=1;
     HySurface m=pane;
     TiHit hit;
     bool bounce=mirror;
+    float3 ray=-v;
+    float apparent=0;
+    bool bent=false;
+#if HY_ENCLOSED
+    TiMedia media=ti_media(1);
+    TiHit from=(TiHit)0;
+    from.obj=id.x;from.prim=id.y;from.uv=face.zw;
+    from.normal=m.g;from.position=start;
+    from.t=length(start-HY_CAMERA);
+    uint glossSeed=hy_seed(p,0xa1c569afu);
+#endif
     [loop]for(;;) {
         if(dot(v,m.g)<=0)return;
+        float eta=1;
         if(bounce) {
             beta*=hy_interface(m,dot(m.n,v));
             v=reflect(v,m.n);
@@ -155,17 +167,49 @@ void hy_rear_probe(uint2 p,HySurface pane) {
         }else{
             if(remaining==0u)return;
             remaining--;
-            beta*=hy_sheet_weight(m,v);
+            if((m.boundary&2u)!=0u) {
+#if HY_ENCLOSED
+                if(mirror)return;
+                bent=true;
+                TiInterface edge=ti_boundary(media,id.x,(m.boundary&1u)!=0u,m.eta,true);
+                eta=edge.from_ior/edge.to_ior;
+                float3 micro=hy_micro(m,v,hy_draw(glossSeed));
+                float cosT;
+                float f=ti_glass_fresnel(saturate(dot(v,micro)),eta,cosT);
+                float3 outDir=refract(-v,micro,eta);
+                if(f>=1 || dot(outDir,m.g)>=0)return;
+                start=ti_scatter_origin(from,true,true,v,media.depth>0u);
+                if(!ti_cross(media,edge,id.x))return;
+                beta*=m.color*(1-f);
+                v=-normalize(outDir);
+#else
+                return;
+#endif
+            }else beta*=hy_sheet_weight(m,v);
         }
         if(!hy_closest(start,-v,id,m.g,hit))return;
-        cone=ti_advance_cone(cone,hit.t,m.rough*m.rough,1);
+#if HY_ENCLOSED
+        if(media.depth>0u){
+            TiVolume volume=ti_volume(media);
+            if(volume.rate>0)return;
+            beta*=ti_beer(volume,hit.t,true);
+        }
+        // Paraxial apparent depth for denoising only. Keep the physical
+        // path length for geometry, Beer attenuation and texture LOD.
+        apparent+=hit.t/ti_current_ior(media);
+#endif
+        cone=ti_advance_cone(cone,hit.t,m.rough*m.rough,eta);
         m=hy_decode(hit,v,false,cone.x);
         if(m.transmit==0 || !hy_rear_candidate(m) || any(m.emission>0))break;
         start=hit.position;
+#if HY_ENCLOSED
+        from=hit;
+#endif
         id=uint2(hit.obj,hit.prim);
     }
     // Shade in world space, guide in camera space. A real point behind
     // the eye can have a valid, positive-depth virtual image (M1).
+    if(bent)m.depth=hy_project(12u,anchor+ray*apparent).w;
     if(mirror)m.depth=hy_project(12u,anchor+reflect(hit.position-anchor,pane.n)).w;
     float3 albedo=hy_diffuse(m);
     if(m.live<=0 || m.transmit>0 || m.back>0 || any(m.emission>0) || !any(albedo>0) ||
@@ -178,7 +222,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     // A diffuse receiver in a mirror needs explicit emitter sampling,
     // especially for small solid angles (PBRT 13.4, D27). Its diffuse
     // continuation must then skip directly visible emission.
-    visible=!mirror && settings.region.z>settings.features.w;
+    visible=!bent && !mirror && settings.region.z>settings.features.w;
 #endif
     float3 irr;
     uint2 receiver=uint2(hit.obj,hit.prim);
@@ -193,13 +237,21 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float3 indirect;
     bool diffuse;
     float distance;
-    float3 next=hy_extend(hit,m,v,hy_seed(p,0x936a870cu),
-                          visible?HY_VISIBLE_EMITTERS:HY_TRANSMITTED_MATTE,
-                          remaining,diffuse,indirect,distance,p);
-    if(diffuse)irr+=next/max(albedo,1.e-6f);
-    else highlight+=next;
+#if HY_ENCLOSED
+    if(bent){
+        irr+=hy_embedded(hit,m,v,media,hy_seed(p,0x936a870cu),remaining,distance);
+    }else
+#endif
+    {
+        float3 next=hy_extend(hit,m,v,hy_seed(p,0x936a870cu),
+                              visible?HY_VISIBLE_EMITTERS:HY_TRANSMITTED_MATTE,
+                              remaining,diffuse,indirect,distance,p);
+        if(diffuse)irr+=next/max(albedo,1.e-6f);
+        else highlight+=next;
+    }
     bool valid;
     float3 previous=hy_previous_point(hit,valid);
+    if(bent)previous+=anchor+ray*apparent-hit.position;
     if(mirror){
         previous=hy_old_mirror_image(anchor,pane.n,previous,face,valid);
         m.n=reflect(m.n,pane.n);

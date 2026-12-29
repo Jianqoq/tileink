@@ -87,6 +87,7 @@ pub(super) struct LightingTypes {
     pub cutouts: Cutouts,
     pub directional: bool,
     pub scattering: bool,
+    pub enclosed: bool,
     pub basic_vertices: bool,
     pub ray_generation: bool,
     pub local_lighting: LocalLighting,
@@ -99,6 +100,10 @@ impl LightingTypes {
             Self::default()
         };
         let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe(_) | Pass::Optics(..));
+        types.enclosed &= matches!(
+            pass,
+            Pass::Probe(true) | Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
+        );
         types.scattering &= matches!(
             pass,
             Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
@@ -140,6 +145,9 @@ impl LightingTypes {
     }
 
     fn define(self, header: &mut String) {
+        if self.enclosed {
+            header.push_str("#define HY_ENCLOSED 1\n");
+        }
         if self.scattering {
             header.push_str("#define HY_VOLUME 1\n");
         }
@@ -615,8 +623,17 @@ fn build(
     ) {
         header.push_str(shader!("irradiance"));
     }
+    if matches!(pass, Pass::Optics(..)) || types.enclosed {
+        header.push_str(concat!(
+            include_str!("../../../../../shaders/sampling/scene/media.hlsli"),
+            include_str!("../../../../../shaders/sampling/scene/medium_transport.hlsli"),
+        ));
+    }
     if matches!(pass, Pass::Probe(_) | Pass::Optics(..)) {
         header.push_str(shader!("proposal"));
+        if types.enclosed {
+            header.push_str(shader!("embedded"));
+        }
     }
     if matches!(
         pass,
@@ -631,10 +648,6 @@ fn build(
         header.push_str(shader!("resolve"));
     }
     if matches!(pass, Pass::Optics(..)) {
-        header.push_str(concat!(
-            include_str!("../../../../../shaders/sampling/scene/media.hlsli"),
-            include_str!("../../../../../shaders/sampling/scene/medium_transport.hlsli"),
-        ));
         if types.scattering {
             header.push_str(shader!("volume"));
         }
@@ -740,6 +753,7 @@ mod tests {
             };
             let mut types = LightingTypes {
                 scattering: true,
+                enclosed: true,
                 ray_generation: !software,
                 ..Default::default()
             };
@@ -747,6 +761,13 @@ mod tests {
                 types.proposals = Proposals::Pool;
             }
             assert!(!types.for_pass(Pass::Probe(true)).scattering);
+            assert!(types.for_pass(Pass::Probe(true)).enclosed);
+            assert!(!types.for_pass(Pass::Probe(false)).enclosed);
+            assert!(
+                !types
+                    .for_pass(Pass::Optics(true, OpticalPass::Reflect))
+                    .enclosed
+            );
             assert!(
                 !types
                     .for_pass(Pass::Optics(true, OpticalPass::Reflect))
@@ -762,6 +783,7 @@ mod tests {
             );
             let variant = types.for_pass(stage);
             assert!(variant.scattering);
+            assert!(variant.enclosed);
             let kernel = build(stage, [24, 16], layout, None, variant).unwrap();
             check(&kernel, stage.function().1);
         }

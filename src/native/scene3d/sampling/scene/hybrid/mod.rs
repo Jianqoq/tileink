@@ -269,7 +269,7 @@ impl Renderer {
             material.standard && material.point_dielectric && material.program.is_none(),
         );
         let replace_primary = material.program.is_none()
-            && (material.may_have_mirror || material.has_thin_glass)
+            && (material.may_have_mirror || material.has_thin_glass || material.has_closed_volumes)
             && settings.view == ViewMode::Beauty
             && settings.reflections.is_some()
             && settings.indirect.levels > 0

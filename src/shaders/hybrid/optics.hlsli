@@ -154,7 +154,8 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     source=0;
     uint maxCross=TI_RAW(20u).w;
     uint crossed=0;
-    bool mayReflectAfterSolid=transmit && (m.boundary&6u)==2u && m.rough<0.001f;
+    bool refracted=transmit && (m.boundary&6u)==2u;
+    bool mayReflectAfterSolid=refracted && m.rough<0.001f;
     bool reflectNext=false;
 #if HY_REFLECT_FIRST
     // Keep the one-hit case free of nested-medium state. A reflected ray
@@ -357,8 +358,18 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 #endif
             direct=hy_sample_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse,
                                      irradiance,glossy || solidReflection,traceEmitters,reflectedReceiver);
+        bool enclosed=false;
+#if HY_ENCLOSED
+        enclosed=media.depth>0u || (refracted && crossed>0u);
+        // One irradiance value per world cell cannot encode a changing
+        // normal or the media enclosing a particular point (D89).
+        if(enclosed && !knownDiffuse && !follow && m.transmit==0 && any(hy_diffuse(m)>0) && m.back==0) {
+            float unusedT;
+            direct+=hy_diffuse(m)*hy_embedded(h,m,v,media,hy_seed(p,0x936a870cu),maxCross-crossed,unusedT);
+        }
+#endif
         uint address=0;
-        if(reuse && !local && !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {
+        if(reuse && !enclosed && !local && !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {
             uint a=hy_claim_irradiance(m,h.position);
             if(a!=0u) {
                 link=hy_link(a,beta*hy_diffuse(m));

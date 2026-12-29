@@ -502,6 +502,11 @@ impl Lighting {
             },
             directional: lights.directional_analytics(),
             scattering: !palette.no_scattering,
+            enclosed: palette.has_closed_volumes
+                && settings.indirect.levels > 0
+                && settings
+                    .reflections
+                    .is_some_and(|r| r.transmission_layers > 0),
         };
         let mut cfg = lights.lighting_params(size);
         cfg[0][2] = set.active;
@@ -602,7 +607,7 @@ impl Lighting {
         let sheet_guides = reuse
             && self.active[2] == Denoiser::Nrd
             && (palette.may_have_mirror
-                || (palette.has_thin_glass
+                || ((palette.has_thin_glass || palette.has_closed_volumes)
                     && settings
                         .reflections
                         .is_some_and(|r| r.transmission_layers > 0)))

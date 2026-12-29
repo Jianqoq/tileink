@@ -3558,6 +3558,125 @@ fn hybrid_panorama_draws_replay_across_tiles_and_environment_changes() -> Result
     Ok(())
 }
 
+/// A receiver directly under the top face of a glass block can only
+/// see the external luminous ceiling by refraction. The cone of directions
+/// escaping to air subtends 1 / eta^2 of its cosine-weighted hemisphere.
+#[test]
+fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mut slab = vertices().to_vec();
+    for v in &mut slab {
+        v.position[2] = 1.;
+    }
+    slab.extend(vertices().map(|mut v| {
+        v.position[2] = -1.;
+        v.normal = [0., 0., -1.];
+        v
+    }));
+    let indices = [
+        0, 1, 2, 2, 3, 0, 4, 6, 5, 6, 4, 7, 0, 4, 5, 0, 5, 1, 1, 5, 6, 1, 6, 2, 2, 6, 7, 2, 7, 3,
+        3, 7, 4, 3, 4, 0,
+    ];
+    let glass = Mesh::with_software_queries(&ctx, &slab, &indices, None)?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let block = LodChain::new(&glass);
+    let quad = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            specular: 1.,
+            roughness: 0.,
+            transmission: 1.,
+            thickness: 2.,
+            ior: 1.5,
+            ..matte()
+        },
+        pbr::Material {
+            roughness: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [1.; 3],
+            emissive_strength: 1.,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+    ];
+    let large = Mat4::from_scale(Vec3::new(100., 100., 1.));
+    let instances = [
+        pbr::Instance {
+            material: 0,
+            motion_id: 1,
+            geometry: &block,
+            model: large,
+        },
+        pbr::Instance {
+            material: 1,
+            motion_id: 2,
+            geometry: &quad,
+            model: large,
+        },
+        pbr::Instance {
+            material: 2,
+            motion_id: 3,
+            geometry: &quad,
+            model: Mat4::from_translation(Vec3::Z * 2.) * large,
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let target = ctx.create_texture(128, 128)?;
+    for intersection in modes(&dev) {
+        let cfg = Settings {
+            intersection,
+            view: ViewMode::Transmission,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                transmission_layers: 2,
+                ..Default::default()
+            }),
+            indirect: Cascades {
+                levels: 1,
+                ..Default::default()
+            },
+            ..direct_only()
+        };
+        let mut renderer = Renderer::new(&ctx);
+        renderer
+            .render(
+                &scene,
+                &target,
+                View {
+                    vertical_fov: 0.03,
+                    ..View::default()
+                },
+                cfg,
+                &[],
+            )?
+            .wait()?;
+        let values = dev.read_f32(renderer.linear().unwrap())?;
+        let mean = values.iter().map(|p| p[0]).sum::<f32>() / values.len() as f32;
+        // The first escape contributes about 0.388, after Fresnel losses.
+        // Additional internal reflections may increase it but cannot
+        // exceed the incident unit radiance.
+        assert!(
+            (0.35..=1.001).contains(&mean),
+            "{intersection:?}: interior {mean}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hybrid_secondary_glass_stays_in_the_reflected_layer() -> Result<()> {
     let ctx = graphics::context()?;
