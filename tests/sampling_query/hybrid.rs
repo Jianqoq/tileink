@@ -3376,6 +3376,107 @@ fn hybrid_mirror_resolves_a_nearby_mesh_light() -> Result<()> {
     Ok(())
 }
 
+/// A camera-only mirror sees white rough metal. An emitter covering the
+/// outgoing hemisphere is sampled by both light and BSDF draws. Count it
+/// once on both query paths, before any filtering or display transform [H24, H25].
+#[test]
+fn hybrid_secondary_reflection_counts_one_white_furnace() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let target = ctx.create_texture(129, 129)?;
+    let view = View {
+        vertical_fov: 0.005,
+        ..View::default()
+    };
+    let mirror = pbr::Material {
+        metallic: 1.,
+        roughness: 0.,
+        ray_visibility: pbr::RayVisibility::CameraOnly,
+        ..matte()
+    };
+    let rough = pbr::Material {
+        roughness: 0.35,
+        ray_visibility: pbr::RayVisibility::Secondary,
+        ..mirror.clone()
+    };
+    // Normal incidence. Integrate the masking of reflected GGX directions
+    // in slope CDF space. Slopes above one reflect below the surface.
+    let a2 = rough.roughness.powi(4);
+    let expected = |sky: bool| {
+        (0..1024)
+            .map(|i| {
+                let u = (i as f32 + 0.5) / 1024.;
+                let slope2 = a2 * u / (1. - u);
+                let z = ((1. - slope2) / (1. + slope2)).max(0.);
+                // The panel extends four units from center, two units down the
+                // reflected ray's axis. Integrate the fraction of the azimuth
+                // circle that still fits in the square at this zenith angle.
+                let radius = 2. * (1. - z * z).sqrt() / z.max(f32::MIN_POSITIVE);
+                let coverage = if sky || radius <= 4. {
+                    1.
+                } else {
+                    (1. - 4. * (4. / radius).acos() / std::f32::consts::PI).max(0.)
+                };
+                coverage * 2. * z / (z + (z * z * (1. - a2) + a2).sqrt())
+            })
+            .sum::<f32>()
+            / 1024.
+    };
+    let items = [(0, 0.), (1, 1.), (2, -1.)].map(|(material, z)| pbr::Instance {
+        geometry: &chain,
+        material,
+        motion_id: material as u64 + 1,
+        model: Mat4::from_translation(Vec3::Z * z),
+    });
+    let mut renderer = Renderer::new(&ctx);
+    for intersection in modes(&dev) {
+        for sky in [true, false] {
+            let expected = expected(sky);
+            let source = pbr::Material {
+                color: [0., 0., 0., 1.],
+                ray_visibility: pbr::RayVisibility::Secondary,
+                exclude_from_nee: false,
+                ..colored([1.; 3])
+            };
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &[mirror.clone(), rough.clone(), source],
+                instances: if sky { &items[..2] } else { &items },
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let settings = Settings {
+                intersection,
+                environment: if sky { [1.; 3] } else { [0.; 3] },
+                view: ViewMode::Reflections,
+                reflections: Some(Reflections {
+                    screen_steps: 0,
+                    min_rate: 1.,
+                    ..Default::default()
+                }),
+                ..direct_only()
+            };
+            renderer.reset();
+            renderer
+                .render(&scene, &target, view, settings, &[])?
+                .wait()?;
+            let pixels = dev.read_f32(renderer.linear().unwrap())?;
+            let mean = pixels.iter().map(|p| p[0]).sum::<f32>() / pixels.len() as f32;
+            assert!(
+                (mean - expected).abs() < 0.02,
+                "{intersection:?}, sky={sky}, mean {mean} vs {expected}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hybrid_sharp_mirror_sees_a_source_via_a_second_glossy_surface() -> Result<()> {
     let ctx = graphics::context()?;

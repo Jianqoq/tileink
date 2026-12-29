@@ -133,6 +133,12 @@ impl Input<'_> {
             raw[43..51].copy_from_slice(&shader.parameters().map(floats));
             raw.extend_from_slice(&shader.table.borrow());
         }
+        // H25. Reverse lookup for BSDF hits follows the variable material
+        // table. The mask page count excludes the range records at its tail.
+        if set.mesh_pages != 0 && (cfg.reflections.is_some() || gi.levels != 0) {
+            raw[41][3] = set.mesh_pages;
+            raw.extend_from_slice(&set.mesh_ranges);
+        }
         Ok(Uniforms {
             raw,
             settings,

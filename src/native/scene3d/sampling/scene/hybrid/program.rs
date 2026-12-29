@@ -389,6 +389,7 @@ fn build(
         source.push_str(material::PATH_SURFACE);
         source.push_str(light_distribution::ADDRESS);
         source.push_str(shared!("env_draw"));
+        source.push_str(shared!("light_pdf"));
         source.push_str(shared!("emitter_map"));
         source.push_str(shared!("light_segment"));
         source.push_str(shared!("nee_global"));

@@ -35,7 +35,8 @@ Incident evaluate_connection(Patch s,float3 dir,float3 flux,float t,uint2 end,bo
     return result;
 }
 
-Incident connection(Patch s,SampleH draw,bool secondary){
+Incident connection(Patch s,SampleH draw,bool secondary,out float emitter_pdf){
+    emitter_pdf=0;
     uint id=draw.light;
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(id,0u)).w);
     if(kind==6u && TI_RAW(42u).w!=0u){
@@ -46,8 +47,8 @@ Incident connection(Patch s,SampleH draw,bool secondary){
         float p=rear?weight:1-weight;
         float2 uv=float2((draw.uv.x-(rear?0:weight))/max(1.e-20,p),draw.uv.y);
         float3 dir=cosine_h(saturate(uv),rear?-s.m.n:s.m.n);
-        float pdf=p*abs(dot(s.m.n,dir))/PI_H;
-        return evaluate_connection(s,dir,sky_color(dir)/max(1.e-20,pdf),INF_H,~0u,secondary||!optical_lobe(s.m));
+        emitter_pdf=p*abs(dot(s.m.n,dir))/PI_H;
+        return evaluate_connection(s,dir,sky_color(dir)/max(1.e-20,emitter_pdf),INF_H,~0u,secondary||!optical_lobe(s.m));
     }
     TiEmitterRay r=ti_light_ray(id,kind,s.x,draw.uv-.5);
     if(r.distance_to_light<=0||r.cone<=0)return (Incident)0;
@@ -58,8 +59,14 @@ Incident connection(Patch s,SampleH draw,bool secondary){
 #endif
     // An intersectable emitter is evaluated by the reflection estimator
     // when that estimator owns the lobe. Analytic emitters always need NEE.
+    if(kind>=4u)emitter_pdf=r.density;
     bool nee=kind<4u||secondary||!optical_lobe(s.m);
     return evaluate_connection(s,r.direction,color*(intensity*r.cone),r.distance_to_light,r.endpoint,nee);
+}
+
+Incident connection(Patch s,SampleH draw,bool secondary){
+    float unused;
+    return connection(s,draw,secondary,unused);
 }
 
 #if HY_SHEET_GUIDES
@@ -182,25 +189,4 @@ SampleH choose_light(uint2 pixel,uint stream,uint i,out float inv){
 }
 float3 sum_incident(Patch s,Incident light){
     return diffuse_h(s.m,s.v)*light.irradiance+light.glossy;
-}
-// A probe or optical ray has no screen-space reservoir at its new receiver.
-// Draw independently there. The sampling measure is the same as at the lens.
-float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool include_emission){
-    float3 L=include_emission?s.m.emit:0;
-    if((s.m.flags&SURFACE_FLAT)!=0)return L;
-    if(KEY_COLOR.w!=0){
-        Incident k=key_connection(s,sample_square(pixel,stage+3u,sample_id));
-        L+=sum_incident(s,k)*visibility_rgb(s,k);
-    }
-    [loop]for(uint i=0;i<LAMPS.y;++i){
-        Incident delta=connection(s,make_sample(i,.5),true);
-        L+=sum_incident(s,delta)*visibility_rgb(s,delta);
-    }
-    if(LAMPS.x>LAMPS.y){
-        float inv;
-        SampleH pick=choose_light(pixel,stage,sample_id,inv);
-        Incident c=connection(s,pick,true);
-        L+=sum_incident(s,c)*(inv*visibility_rgb(s,c));
-    }
-    return sane(L);
 }

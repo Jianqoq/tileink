@@ -16,6 +16,7 @@ struct PathH {
     uint2 surface;
     uint layers;
     uint event;
+    float2 pdf; // previous reflection and constant-sky conditional densities
     TiMedia medium;
 };
 struct ReturnH {
@@ -35,10 +36,9 @@ TiInterface interface_h(Patch hit,Boundary info,TiMedia medium,uint band){
     float ior=ti_band_ior(s.ior,info.dispersion,band);
     return ti_surface_boundary(medium,hit.primitive.x,front,ior,solid,float(type));
 }
-LobesH split_interface(Patch s,TiInterface face,float2 uv){
+LobesH interface_lobes_h(Patch s,TiInterface face,float3 h){
     LobesH lobes=(LobesH)0;
     lobes.interface_state=face;
-    float3 h=micro_normal(s.m,s.v,uv);
     float nv=saturate(dot(s.v,h));
     float ratio=face.from_ior/face.to_ior;
     float F=glass_f(transmitted_h(nv,ratio),s.m);
@@ -60,7 +60,96 @@ LobesH split_interface(Patch s,TiInterface face,float2 uv){
     }
     return lobes;
 }
-bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit){
+LobesH split_interface(Patch s,TiInterface face,float2 uv){
+    return interface_lobes_h(s,face,micro_normal(s.m,s.v,uv));
+}
+// H11. The visible-normal PDF transformed to the reflected direction.
+// G1 on the incident direction belongs to the throughput, not the PDF.
+float reflection_pdf_h(Patch s,float3 d){
+    float nv=dot(s.m.n,s.v);
+    if(nv<=0||dot(s.m.n,d)<=0||s.m.rough<=0)return 0;
+    float3 h=unit_h(s.v+d,s.m.n);
+    float nh=saturate(dot(h,s.m.n));
+    float alpha=max(.001,s.m.rough*s.m.rough);
+    float a2=alpha*alpha;
+    return ggx_ndf_h(nh,a2)*smith_exit_h(nv,a2)/(4*nv);
+}
+
+// H11, H25. A secondary light draw chooses one emitter from the entire
+// non-delta suffix. The continuation can hit any of them, independently
+// of the emitter chosen for this pixel. Use the joint solid-angle PDFs.
+float emitter_mass_h(uint key){
+    if(key<LAMPS.y||key>=LAMPS.x)return 0;
+    uint start=0;
+    if(LAMPS.y>0)start=uint(TI_LOAD(light_distribution,ti_power_at(LAMPS.y-1u)).w);
+    uint count=ti_at_total(light_distribution,LAMPS.x)-start;
+    return TI_LOAD(light_distribution,ti_power_at(key)).z/float(count);
+}
+float sky_weight_h(PathH a){
+    if(a.pdf.x<=0||LAMPS.w==0||LAMPS.x<=LAMPS.y)return 1;
+    // Constant skies draw a cosine hemisphere at the previous vertex.
+    // Panoramas use the rotated CDF and its uniform tail, as in ti_sky_sample.
+    float conditional=TI_RAW(42u).w!=0?a.pdf.y:ti_sky_density(a.dir);
+    return ti_power(a.pdf.x,emitter_mass_h(LAMPS.x-1u)*conditional);
+}
+float mesh_weight_h(PathH a,TiHit hit){
+    if(a.pdf.x<=0)return 1;
+    // Shared mesh_hit_index layout. The bit mask identifies a TLAS slot,
+    // then the primitive gives the triangle in that instance's light range.
+    uint block=hit.obj>>6u;
+    if(block>=TI_RAW(41u).w)return 1;
+    uint4 page=TI_POINT_ROW(TI_POINT_COUNT+block);
+    uint2 half_page=(hit.obj&32u)!=0u?page.yw:page.xz;
+    uint bit=1u<<(hit.obj&31u);
+    if((half_page.x&bit)==0)return 1;
+    uint rank=countbits(half_page.x&(bit-1u));
+    uint2 range=TI_POINT_ROW(TI_POINT_COUNT+half_page.y+rank).xy;
+    if(hit.prim>=range.y)return 1;
+    uint key=range.x+hit.prim;
+    float3 u=TI_LOAD(emitters,ti_emitter_at(key,2u)).xyz;
+    float3 v=TI_LOAD(emitters,ti_emitter_at(key,3u)).xyz;
+    float projected=-.5*dot(a.dir,cross(u,v));
+    if(TI_LOAD(emitters,ti_emitter_at(key,0u)).w==5)projected=abs(projected);
+    if(projected<=0)return 1;
+    float density=hit.t*hit.t/projected;
+    return isfinite(density)?ti_power(a.pdf.x,emitter_mass_h(key)*density):1;
+}
+// A probe or optical ray has no screen-space reservoir at its new receiver.
+// Draw independently there. The sampling measure is the same as at the lens.
+float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool compete,bool keep_both,TiInterface face){
+    if((s.m.flags&SURFACE_FLAT)!=0)return 0;
+    float3 L=0;
+    if(KEY_COLOR.w!=0){
+        Incident k=key_connection(s,sample_square(pixel,stage+3u,sample_id));
+        L+=sum_incident(s,k)*visibility_rgb(s,k);
+    }
+    [loop]for(uint i=0;i<LAMPS.y;++i){
+        Incident delta=connection(s,make_sample(i,.5),true);
+        L+=sum_incident(s,delta)*visibility_rgb(s,delta);
+    }
+    if(LAMPS.x>LAMPS.y){
+        float inv;
+        SampleH pick=choose_light(pixel,stage,sample_id,inv);
+        float pdf;
+        Incident c=connection(s,pick,true,pdf);
+        // Only reflected radiance competes. Diffuse, analytical lights and
+        // terminal vertices have no alternative estimator in this loop.
+        if(compete&&pdf>0&&any(c.glossy>0)){
+            bool reflects=true;
+            if(s.m.glass>0&&!keep_both){
+                // Replay the branch for this direction. A transmission-only
+                // half vector has no reflected proposal, even at a glass hit.
+                LobesH l=interface_lobes_h(s,face,unit_h(s.v+c.dir,s.m.n));
+                reflects=!any(l.transmission>0);
+            }
+            if(reflects)c.glossy*=ti_power(pdf/inv,reflection_pdf_h(s,c.dir));
+        }
+        L+=sum_incident(s,c)*(inv*visibility_rgb(s,c));
+    }
+    return sane(L);
+}
+
+bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit,bool secondary=false){
     if(a.event>=event_limit())return false;
     float3 v=transmit?lobes.through:lobes.bounce;
     float3 weight=transmit?lobes.transmission:lobes.reflection;
@@ -70,6 +159,14 @@ bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit){
         if(enter&&a.layers>=LIMITS.y)return false;
         a.layers+=uint(enter);
         if(!ti_cross(a.medium,lobes.interface_state,at.primitive.x))return false;
+    }
+    // The lens does not explicitly sample intersectable glossy emitters.
+    // Transmission and delta reflection have no competing light direction.
+    a.pdf=0;
+    if(secondary&&!transmit&&at.m.rough>0&&
+       (dot(at.ng,v)>0||(at.m.flags&SURFACE_CURVED)!=0)){
+        a.pdf.x=reflection_pdf_h(at,v);
+        a.pdf.y=(1-at.m.back)*saturate(dot(at.m.n,v))/PI_H;
     }
     a.org=at.x;
     a.dir=v;
@@ -112,7 +209,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
         }
         bool first=probe&&a.event==0;
         if(!found){
-            if(!first)result.radiance+=a.weight*sky_color(a.dir);
+            if(!first)result.radiance+=a.weight*sky_color(a.dir)*sky_weight_h(a);
         }else{
             Boundary info;
             Patch hit=decode_hit(h,-a.dir,footprint,false,info);
@@ -121,14 +218,15 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
             // A missing entry means that this segment started inside.
             if(face.op==3u&&(hit.m.flags&SURFACE_OPEN)==0 && hit.m.glass>0)volume=info.volume;
             a.weight*=ti_beer(volume,h.t,true);
-            float3 emission=first?0:hit.m.emit;
-            result.radiance+=a.weight*emission;
+            if(!first&&any(hit.m.emit>0))
+                result.radiance+=a.weight*hit.m.emit*mesh_weight_h(a,h);
             if((hit.m.flags&SURFACE_FLAT)==0 && any(a.weight>0)){
                 bool bounce=has_continuation(hit.m)&&a.event<event_limit();
+                bool keep_both=a.medium.depth>0&&face.op==2u&&!next_extra&&a.event+1u<event_limit();
                 float3 rho=diffuse_h(hit.m,hit.v);
                 if(any(rho>0)||hit.m.rough>0){
                     uint dim=stream+8u*a.event;
-                    result.radiance+=a.weight*shade_hit(hit,p,dim,FRAME_NO,false);
+                    result.radiance+=a.weight*shade_hit(hit,p,dim,FRAME_NO,bounce&&hit.m.rough>0,keep_both,face);
                     if(any(rho>0)&&LAMPS.x>LAMPS.y)result.exact=false;
                 }
                 if(bounce){
@@ -138,12 +236,11 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     if(hit.m.rough>0)result.exact=false;
                     // Preserve the first nonzero internal return. A matching
                     // exit is free in the layer budget but consumes depth.
-                    if(a.medium.depth>0&&face.op==2u&&transmission&&!next_extra&&
-                        a.event+1u<event_limit()&&any(lobes.reflection>0)){
+                    if(keep_both&&transmission&&any(lobes.reflection>0)){
                         extra=a;
-                        next_extra=continue_path(extra,hit,lobes,false);
+                        next_extra=continue_path(extra,hit,lobes,false,true);
                     }
-                    if(continue_path(a,hit,lobes,transmission))continue;
+                    if(continue_path(a,hit,lobes,transmission,true))continue;
                 }
             }
         }

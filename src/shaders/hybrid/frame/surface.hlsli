@@ -99,6 +99,10 @@ float smith_exit_h(float nl,float a2){
     if(nl<=0)return 0;
     return 2*nl/(nl+sqrt(nl*nl*(1-a2)+a2));
 }
+float ggx_ndf_h(float nh,float a2){
+    float len=nh*nh*a2+max(0,1-nh*nh);
+    return a2/(PI_H*len*len);
+}
 float3 spec_response(Patch s,float3 d){
     float nv=dot(s.m.n,s.v);
     float nl=dot(s.m.n,d);
@@ -107,7 +111,6 @@ float3 spec_response(Patch s,float3 d){
     float nh=saturate(dot(h,s.m.n));
     float a=max(.001,s.m.rough*s.m.rough);
     float a2=a*a;
-    float len=nh*nh*a2+max(0,1-nh*nh);
-    float kernel=(a2/(PI_H*len*len))*smith_exit_h(nl,a2)*smith_exit_h(nv,a2)/(4*nv);
+    float kernel=ggx_ndf_h(nh,a2)*smith_exit_h(nl,a2)*smith_exit_h(nv,a2)/(4*nv);
     return mirror_tint(s.m,dot(h,s.v))*kernel;
 }

@@ -28,7 +28,7 @@ void trace_sample(uint2 p){
     if(closest_h(a,d,hit)){
         distance=hit.t;
         Patch b=decode_hit(hit,-d,pixel_width(a.m.depth));
-        light=shade_hit(b,p,37u,FRAME_NO,false);
+        light=shade_hit(b,p,37u,FRAME_NO,false,false,(TiInterface)0);
     }
 #endif
     dst[p]=float4(light,distance);
