@@ -82,17 +82,60 @@ void hy_add(uint addr,float x) {
     if(high!=0u)frame_grid.InterlockedAdd(addr+4u,high);
 }
 
-// Separate paths with different motion (Zimmer et al., M5). A clear
-// thin sheet with unit transmission has no primary diffuse lobe.
-// Its otherwise unused probe can feed the rear diffuse surface to RELAX,
-// before optics consumes the result. A zero tag leaves the normal glass
-// walker in charge of misses, layered media, masks and smooth reflectors.
+// A clear thin sheet or a perfect mirror has no primary diffuse lobe.
+// Feed its actual receiver to RELAX. A zero tag leaves the ordinary
+// walker in charge of misses and unsupported optical chains (M1, M5, D81).
 #if HY_SHEET_GUIDES
+float3 hy_previous_point(TiHit h,out bool valid) {
+#if HY_SOFTWARE
+    return hy_prior(h,valid);
+#else
+    valid=true;
+    uint table=TI_RAW(40u).w;
+    if(table<=1u)return h.position;
+    uint obj;
+    float3 local=ti_object_local(h,table,obj);
+    valid=obj!=~0u;
+    if(!valid)return h.position;
+    return mul(ti_old_model(obj),float4(local,1));
+#endif
+}
+
+// Reflect the old receiver in the old plane. For changing instances
+// map two independent tangents back to the previous frame as well.
+float3 hy_old_mirror_image(float3 pointNow,float3 n,float3 oldPoint,float4 face,inout bool valid) {
+#if !HY_SOFTWARE
+    if(TI_RAW(40u).w<=1u)return pointNow+reflect(oldPoint-pointNow,n);
+#endif
+    TiHit mirror=(TiHit)0;
+    mirror.obj=uint(face.x);mirror.prim=uint(face.y);
+    mirror.position=pointNow;mirror.uv=face.zw;
+    bool a,b,c;
+    float3 anchor=hy_previous_point(mirror,a);
+#if HY_SOFTWARE
+    float3 axis=hy_axis(n);
+    mirror.position=pointNow+axis;
+    float3 du=hy_previous_point(mirror,b)-anchor;
+    mirror.position=pointNow+cross(n,axis);
+    float3 dv=hy_previous_point(mirror,c)-anchor;
+#else
+    mirror.uv=face.zw+float2(1,0);
+    float3 du=hy_previous_point(mirror,b)-anchor;
+    mirror.uv=face.zw+float2(0,1);
+    float3 dv=hy_previous_point(mirror,c)-anchor;
+#endif
+    float3 normal=cross(du,dv);
+    valid=valid && a && b && c && dot(normal,normal)>1e-20f;
+    return anchor+reflect(oldPoint-anchor,hy_unit(normal,n));
+}
 void hy_rear_probe(uint2 p,HySurface pane) {
     TI_STORE(p,float4(0,0,0,0));
     float3 start=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
     float3 v=normalize(HY_CAMERA-start);
-    uint2 id=uint2(TI_LOAD(receivers,hy_plane(p,1u)).xy);
+    float4 face=TI_LOAD(receivers,hy_plane(p,1u));
+    uint2 id=uint2(face.xy);
+    bool mirror=hy_mirror_demodulation(pane);
+    float3 anchor=start;
     // Carry the complete straight delta chain to the first diffuse
     // receiver (D1, D59, D78). Visibility from there samples the sheets
     // on its own segment, which may differ from the camera segment.
@@ -101,17 +144,29 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float3 beta=1;
     HySurface m=pane;
     TiHit hit;
+    bool bounce=mirror;
     [loop]for(;;) {
-        if(remaining==0u)return;
-        if(dot(v,m.g)<=0 || !hy_closest(start,-v,id,m.g,hit))return;
-        remaining--;
-        beta*=hy_sheet_weight(m,v);
+        if(dot(v,m.g)<=0)return;
+        if(bounce) {
+            beta*=hy_interface(m,dot(m.n,v));
+            v=reflect(v,m.n);
+            if(dot(v,m.g)>=0)return;
+            bounce=false;
+        }else{
+            if(remaining==0u)return;
+            remaining--;
+            beta*=hy_sheet_weight(m,v);
+        }
+        if(!hy_closest(start,-v,id,m.g,hit))return;
         cone=ti_advance_cone(cone,hit.t,m.rough*m.rough,1);
         m=hy_decode(hit,v,false,cone.x);
-        if(!hy_rear_candidate(m) || any(m.emission>0))break;
+        if(m.transmit==0 || !hy_rear_candidate(m) || any(m.emission>0))break;
         start=hit.position;
         id=uint2(hit.obj,hit.prim);
     }
+    // Shade in world space, guide in camera space. A real point behind
+    // the eye can have a valid, positive-depth virtual image (M1).
+    if(mirror)m.depth=hy_project(12u,anchor+reflect(hit.position-anchor,pane.n)).w;
     float3 albedo=hy_diffuse(m);
     if(m.live<=0 || m.transmit>0 || m.back>0 || any(m.emission>0) || !any(albedo>0) ||
        m.depth<=0 || m.depth>=HY_NRD_RANGE || ti_luma(m.f0)>=ti_luma(albedo))return;
@@ -120,7 +175,10 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     uint seed=hy_seed(p,0xada46a1bu);
     bool visible=false;
 #if !HY_SAMPLES
-    visible=settings.region.z>settings.features.w;
+    // A diffuse receiver in a mirror needs explicit emitter sampling,
+    // especially for small solid angles (PBRT 13.4, D27). Its diffuse
+    // continuation must then skip directly visible emission.
+    visible=!mirror && settings.region.z>settings.features.w;
 #endif
     float3 irr;
     float3 direct=hy_sample_light(m,hit.position,v,uint2(hit.obj,hit.prim),seed,false,irr,false,visible,true,true);
@@ -133,11 +191,12 @@ void hy_rear_probe(uint2 p,HySurface pane) {
                           remaining,diffuse,indirect,distance,p);
     if(diffuse)irr+=next/max(albedo,1.e-6f);
     else highlight+=next;
-    float3 previous=hit.position;
-    bool valid=true;
-#if HY_SOFTWARE
-    previous=hy_prior(hit,valid);
-#endif
+    bool valid;
+    float3 previous=hy_previous_point(hit,valid);
+    if(mirror){
+        previous=hy_old_mirror_image(anchor,pane.n,previous,face,valid);
+        m.n=reflect(m.n,pane.n);
+    }
     float4 clip=hy_project(16u,previous);
     valid=valid && clip.w>0 && clip.z>=0 && clip.z<=clip.w;
     float2 mv=valid?hy_pixel(clip)-float2(p):float2(HY_INF,HY_INF);

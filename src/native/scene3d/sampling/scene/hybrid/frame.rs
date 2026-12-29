@@ -1,7 +1,7 @@
 //! All frame attachments are resident. The temporal pair rotates only after
 //! the entire frame has been recorded. Never alias a pass input with its output.
 use super::super::{
-    GpuLights, GpuVisibility, Layout, Light, LightKind, Result, SamplingDevice, TraceScene, invalid,
+    GpuLights, GpuVisibility, Layout, Light, LightKind, Result, SamplingDevice, invalid,
 };
 use super::Denoiser;
 use super::program::{
@@ -18,7 +18,7 @@ use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeSubmission, Na
 use std::time::Instant;
 
 pub(super) struct Input<'a> {
-    pub scene: &'a dyn TraceScene,
+    pub world: super::World<'a>,
     pub basic_vertices: bool,
     pub properties: Option<&'a [super::pbr::Material]>,
     pub view: View,
@@ -293,9 +293,16 @@ impl Input<'_> {
         // rays see the same set of instances.
         raw[24][1..3].copy_from_slice(&self.output_size);
         raw[24][3] = reuse_slots;
-        raw[24][0] = u32::from(self.scene.opacity().transport_masks.iter().all(|m| {
-            (m & super::super::CAMERA_MASK != 0) == (m & super::super::SECONDARY_MASK != 0)
-        }));
+        raw[24][0] = u32::from(
+            self.world
+                .bound()
+                .opacity()
+                .transport_masks
+                .iter()
+                .all(|m| {
+                    (m & super::super::CAMERA_MASK != 0) == (m & super::super::SECONDARY_MASK != 0)
+                }),
+        );
         // Row 33 keeps the point table count / flag in x / w.
         raw[33][1..3].copy_from_slice(&s.filters.support_radii().map(f32::to_bits));
         if let Some(program) = &hits.palette()?.program {
@@ -331,6 +338,16 @@ impl Input<'_> {
                 0,
             ]);
             raw.extend_from_slice(local_emitters);
+        }
+        // Row 40.w is zero when disabled, one for static or software
+        // geometry, or the absolute pose-range table offset (M1, D81).
+        if sheet_guides
+            && self.previous.is_some()
+            && let super::World::Device(scene) = self.world
+            && let Some((_, Some(snapshot))) = hits.prior_view()
+        {
+            raw[super::filters::TABLE_START - 1][3] = raw.len() as u32;
+            scene.pose_ranges(Some(snapshot), &[], |row| raw.push(row))?;
         }
         Ok(bytemuck::cast_slice(&raw).to_vec())
     }
@@ -421,11 +438,12 @@ impl Lighting {
         let mut b = NativeShaderBatch::new(&device.context);
         let palette = hits.palette()?;
         let lights = input.lights;
-        let set = lights.resolve_material(input.scene, Some(palette), false)?;
-        let mut layout = input.scene.descriptors();
+        let scene = input.world.bound();
+        let set = lights.resolve_material(scene, Some(palette), false)?;
+        let mut layout = scene.descriptors();
         layout.pages = palette.pages_count();
         let settings = input.settings;
-        let opacity = input.scene.opacity();
+        let opacity = scene.opacity();
         // Pair selection is receiver dependent. Share global draws only
         // when they amortize a screen of nontrivial panorama inversions.
         let samples = !layout.software
@@ -525,7 +543,7 @@ impl Lighting {
             && (input.key.is_none()
                 || size[1] <= device.context.capabilities().max_texture_dimension / 4)
         {
-            self.local_emitters.prepare(input.scene, lights, &set)
+            self.local_emitters.prepare(scene, lights, &set)
         } else {
             (&[][..], 0)
         };
@@ -560,22 +578,17 @@ impl Lighting {
             && settings
                 .reflections
                 .is_some_and(|r| r.transmission_layers > 0);
-        // The software traversal can reproject a hidden instance. With
-        // hardware queries we have only the camera transform in the probe
-        // pass. Preserve the ordinary optics path across geometry changes.
+        // Primary surface replacement shares the existing diffuse signal.
+        // Never use a pose from a different stream or a missing predecessor.
         let sheet_guides = reuse
-            && (layout.software
-                || (!input.scene.has_gpu_transforms()
-                    && input.previous.is_none_or(|p| {
-                        p.scene
-                            .ptr_eq(&std::rc::Rc::downgrade(input.scene.identity()))
-                    })))
             && self.active[2] == Denoiser::Nrd
-            && palette.has_glass
+            && (palette.may_have_mirror
+                || (palette.has_thin_glass
+                    && settings
+                        .reflections
+                        .is_some_and(|r| r.transmission_layers > 0)))
             && palette.program.is_none()
-            && settings
-                .reflections
-                .is_some_and(|r| r.transmission_layers > 0);
+            && (layout.software || input.previous.is_none() || hits.prior_view().is_some());
         let raw = b.buffer(input.uniforms(
             hits,
             self.active,
@@ -584,7 +597,7 @@ impl Lighting {
             sheet_guides,
             (local_emitters, primary_emitters),
         )?)?;
-        let mut geometry = input.scene.bind(&mut b)?;
+        let mut geometry = scene.bind(&mut b)?;
         palette.append(&mut b, &mut geometry)?;
         let emitters = b.import_texture(&set.data)?;
         let distribution = if set.active > 0 {
@@ -695,6 +708,15 @@ impl Lighting {
             let grid = probes.reset(&mut b)?;
             let mut probe_args = vec![receivers, g, grid, queue, reflect];
             if sheet_guides {
+                let pose = if !layout.software
+                    && input.previous.is_some()
+                    && let Some((_, Some(snapshot))) = hits.prior_view()
+                {
+                    b.import_texture(&snapshot.texture)?
+                } else {
+                    receivers
+                };
+                probe_args.push(pose);
                 probe_args.extend(
                     guides
                         .as_ref()
@@ -806,6 +828,10 @@ impl Lighting {
             &mut frame,
             input,
             [receivers, g, hdr, old_g],
+            guides
+                .as_ref()
+                .filter(|_| sheet_guides)
+                .map(|t| [t.guides[0], t.guides[2]]),
         )?;
         jobs.push(b.submit()?.measured("Hybrid lighting", start, 0));
         std::mem::swap(&mut self.previous, &mut self.current);

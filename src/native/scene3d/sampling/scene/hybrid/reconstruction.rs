@@ -102,6 +102,7 @@ impl Reconstruction {
         frame: &mut Frame<'_>,
         input: &Input<'_>,
         [receivers, g, hdr, old_g]: [Res; 4],
+        virtual_guides: Option<[Res; 2]>,
     ) -> Result<()> {
         let request = if input.settings.temporal() {
             input.settings.anti_aliasing
@@ -135,7 +136,19 @@ impl Reconstruction {
                 let motion = b.overwrite_texture(&ext.motion)?;
                 let depth = b.overwrite_texture(&ext.depth)?;
                 let color = b.overwrite_texture(&ext.color)?;
-                frame.multi(b, Pass::Guides, &[receivers, g, hdr, motion, depth, color])?;
+                if let Some([velocity, z]) = virtual_guides {
+                    frame.multi(
+                        b,
+                        Pass::Guides(true),
+                        &[receivers, g, hdr, velocity, z, motion, depth, color],
+                    )?;
+                } else {
+                    frame.multi(
+                        b,
+                        Pass::Guides(false),
+                        &[receivers, g, hdr, motion, depth, color],
+                    )?;
+                }
                 let now = Instant::now();
                 let ms = ext
                     .last

@@ -70,7 +70,7 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Mirrors, glass and motion decomposition | M1–M5 |
 | Denoising, thin shadows and reconstruction | D1–D60 |
 | [Snapshot scenes, Cycles references, local PNG gallery and Git filters](tests/transport_quality/README.md) | D1, D59–D75 |
-| [3D visual review](docs/native/snapshot-review.md) | D1, D57, D59, D76–D80 |
+| [3D visual review](docs/native/snapshot-review.md) | M1, D1, D57, D59, D76–D81 |
 | BRDFs, sampling and path weights | S1–S5 |
 | Direct lighting and resampling | L1–L6 |
 | Indirect illumination, screen tracing, occlusion and backend selection | H1–H5 |

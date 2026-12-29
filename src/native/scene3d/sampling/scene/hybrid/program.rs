@@ -31,7 +31,7 @@ pub(super) enum Pass {
     Resolve(bool),
     Compose(bool),
     Temporal,
-    Guides,
+    Guides(bool),
     Reconstructed,
 }
 
@@ -284,6 +284,7 @@ impl Pass {
                 "frame_grid",
                 "next_queue",
                 "feedback_out",
+                "prior_pose",
                 "hy_motion_out",
                 "hy_normal_out",
                 "hy_depth_out",
@@ -360,10 +361,20 @@ impl Pass {
                 "previous_g",
                 "previous_hdr",
             ],
-            Self::Guides => &[
+            Self::Guides(false) => &[
                 "receivers",
                 "gbuf",
                 "linear_now",
+                "hy_motion_out",
+                "hy_depth_out",
+                "hy_hdr_out",
+            ],
+            Self::Guides(true) => &[
+                "receivers",
+                "gbuf",
+                "linear_now",
+                "virtual_motion",
+                "virtual_depth",
                 "hy_motion_out",
                 "hy_depth_out",
                 "hy_hdr_out",
@@ -386,7 +397,7 @@ impl Pass {
             self,
             Self::Samples
                 | Self::Temporal
-                | Self::Guides
+                | Self::Guides(_)
                 | Self::Reconstructed
                 | Self::Ambient(_, _)
                 | Self::Merge
@@ -410,7 +421,7 @@ impl Pass {
             Self::Resolve(_) => ("HY_RESOLVE", "hy_resolve"),
             Self::Compose(_) => ("HY_COMPOSE", "hy_compose"),
             Self::Temporal => ("HY_TEMPORAL", "hy_temporal"),
-            Self::Guides => ("HY_GUIDES", "hy_guides"),
+            Self::Guides(_) => ("HY_GUIDES", "hy_guides"),
             Self::Reconstructed => ("HY_RECONSTRUCTED", "hy_reconstructed"),
         }
     }
@@ -462,6 +473,7 @@ fn build(
     );
     types.define(&mut header);
     match pass {
+        Pass::Guides(true) => header.push_str("#define HY_VIRTUAL_GUIDES 1\n"),
         Pass::Optics(_, OpticalPass::Reflect) => header.push_str("#define HY_REFLECT_FIRST 1\n"),
         Pass::Optics(_, OpticalPass::Continue) => header.push_str("#define HY_CONTINUE 1\n"),
         _ => {}
@@ -547,6 +559,11 @@ fn build(
         header.push_str("#define HY_NRD_GUIDES 1\n");
         header.push_str(shader!("denoise"));
     }
+    if pass == Pass::Probe(true) && !layout.software {
+        header.push_str(include_str!(
+            "../../../../../shaders/sampling/scene/motion.hlsli"
+        ));
+    }
     if pass.geometry() {
         header.push_str(shader!("surface"));
     }
@@ -620,7 +637,7 @@ fn build(
     if pass == Pass::Temporal {
         header.push_str(shader!("temporal"));
     }
-    if matches!(pass, Pass::Guides | Pass::Reconstructed) {
+    if matches!(pass, Pass::Guides(_) | Pass::Reconstructed) {
         header.push_str(shader!("guides"));
     }
     let bounds = if pass == Pass::LocalSamples {
@@ -635,7 +652,7 @@ fn build(
     };
     let launch = if types.ray_generation {
         Launch::RayGeneration
-    } else if matches!(pass, Pass::Merge | Pass::DiffuseSignal | Pass::Guides) {
+    } else if matches!(pass, Pass::Merge | Pass::DiffuseSignal | Pass::Guides(_)) {
         Launch::BufferUpdate
     } else {
         "".into()
@@ -803,7 +820,8 @@ mod tests {
                 Pass::Compose(false),
                 Pass::Compose(true),
                 Pass::Temporal,
-                Pass::Guides,
+                Pass::Guides(false),
+                Pass::Guides(true),
                 Pass::Reconstructed,
             ] {
                 let kernel = build(stage, [17, 13], scene, None, LightingTypes::default()).unwrap();

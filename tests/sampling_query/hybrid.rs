@@ -2715,6 +2715,117 @@ fn hybrid_glossy_cap_preserves_flux_and_suppresses_outliers() -> Result<()> {
     Ok(())
 }
 
+/// A camera-only mirror sees a moving matte card behind the camera.
+/// The mirror and its depth are constant during the entire sequence.
+#[test]
+fn hybrid_mirror_follows_a_moving_hidden_receiver() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            roughness: 0.,
+            metallic: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0.1, 0.25, 0.8, 1.],
+            roughness: 0.,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0.8, 0.25, 0.1, 1.],
+            roughness: 0.,
+            ..matte()
+        },
+    ];
+    let key = Light::new(
+        LightKind::Directional {
+            direction: [0., 0., 1.],
+        },
+        [std::f32::consts::PI; 3],
+    );
+    let target = ctx.create_texture(144, 96)?;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let cfg = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                capacity: 1024,
+                ..Default::default()
+            },
+            specular: Denoiser::Nrd,
+            diffuse: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            environment: [0.02; 3],
+            ..direct_only()
+        };
+        let mut check = |x: f32| -> Result<f32> {
+            let instances = [(0., 0., 1.), (0., 9., 4.), (x, 5., 0.2)]
+                .into_iter()
+                .enumerate()
+                .map(|(material, (x, z, scale))| pbr::Instance {
+                    geometry: &chain,
+                    material,
+                    motion_id: 1 + material as u64,
+                    model: Mat4::from_translation(Vec3::new(x, 0., z))
+                        * Mat4::from_scale(Vec3::splat(scale)),
+                })
+                .collect::<Vec<_>>();
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &materials,
+                instances: &instances,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            renderer
+                .render(&scene, &target, View::default(), cfg, &[key])?
+                .wait()?;
+            if std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref() == Ok("1") {
+                assert_eq!(renderer.report().unwrap().diffuse, Denoiser::Nrd);
+            }
+            let image = dev.read_f32(renderer.linear().unwrap())?;
+            // At 8 units virtual distance, x = ±1.6 projects to ±16.6 px.
+            let contrast = |cx: usize| -> f32 {
+                (45..51)
+                    .map(|y| {
+                        image[y * 144 + cx - 3..y * 144 + cx + 3]
+                            .iter()
+                            .map(|p| p[0] - p[2])
+                            .sum::<f32>()
+                    })
+                    .sum::<f32>()
+                    / 36.
+            };
+            Ok(contrast(89) - contrast(55))
+        };
+        for _ in 0..29 {
+            check(-1.6)?;
+        }
+        let start = check(-1.6)?;
+        check(-0.8)?;
+        check(0.)?;
+        check(0.8)?;
+        let end = check(1.6)?;
+        assert!(
+            start < -0.55 && end > 0.55,
+            "{intersection:?}: {start} -> {end}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A mirror sees a Lambertian target under a uniform environment. The
 /// reflected irradiance is known. Bypass the SDK's own blur to check that
 /// the input signal gets less noisy without carrying energy across frames.

@@ -426,6 +426,12 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
         float4 sampleBehind=TI_LOAD(bounce_ray,p);
         if(sampleBehind.w<0) {
             last=0u;
+            if(m.transmit==0) {
+                // The mirror's sole lobe was already replaced. No second
+                // traversal or irradiance lookup. Keep its virtual guides.
+                first=1u;
+                links.w=-1;
+            }
             rear=sampleBehind.rgb;
         }
     }

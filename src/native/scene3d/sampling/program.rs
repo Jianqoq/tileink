@@ -163,7 +163,9 @@ pub(super) fn configured_kernel<'a>(
             "hy_motion_out" | "hy_depth_out" | "hy_hdr_out" | "hy_signal_out" => {
                 (R::Texture(F::Rgba16Float), B::WriteTexture(F::Rgba16Float))
             }
-            "hy_upscaled" | "hy_filtered" => (R::Texture(F::Rgba16Float), B::Texture),
+            "hy_upscaled" | "hy_filtered" | "virtual_motion" | "virtual_depth" => {
+                (R::Texture(F::Rgba16Float), B::Texture)
+            }
             "ti_mask" | "raster_ids" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };

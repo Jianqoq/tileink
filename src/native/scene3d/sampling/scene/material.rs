@@ -33,6 +33,7 @@ pub(super) struct Evaluation {
     pub has_transmission: bool,
     pub has_glass: bool,
     pub has_thin_glass: bool,
+    pub may_have_mirror: bool,
     pub standard: bool,
     pub simple_lobes: bool,
     pub no_scattering: bool,
@@ -808,6 +809,11 @@ impl Evaluation {
                 .iter()
                 .any(|m| m.thickness > 0. && !m.open_interface),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
+            // Textures may lower roughness. Only rule out a surface if
+            // its metalness cannot reach one after material evaluation.
+            may_have_mirror: materials
+                .iter()
+                .any(|m| m.metallic >= 1. || m.shader.is_some()),
             has_thin_glass: materials
                 .iter()
                 .any(|m| m.transmission > 0. && m.thickness == 0.),

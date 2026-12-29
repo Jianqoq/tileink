@@ -268,6 +268,16 @@ impl Renderer {
             scene.materials.len(),
             material.standard && material.point_dielectric && material.program.is_none(),
         );
+        let replace_primary = material.program.is_none()
+            && (material.may_have_mirror || material.has_thin_glass)
+            && settings.view == ViewMode::Beauty
+            && settings.reflections.is_some()
+            && settings.indirect.levels > 0
+            && settings.diffuse == Denoiser::Nrd
+            && settings.specular == Denoiser::Nrd;
+        state
+            .hits
+            .set_pose_retention(replace_primary && matches!(world, World::Device(_)));
         let layout_changed =
             state
                 .render
@@ -318,7 +328,7 @@ impl Renderer {
                     .is_some_and(|parent| prev.scene.ptr_eq(parent))
         });
         let input = frame::Input {
-            scene: query,
+            world,
             basic_vertices: matches!(world, World::Device(q) if q.stream_slots == 0 && q.vertex_fetch != super::VertexFetch::General),
             properties: (storage == program::SurfaceLayout::Constant).then_some(scene.materials),
             view,

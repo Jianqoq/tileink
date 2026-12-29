@@ -339,9 +339,11 @@ void hy_resolve(uint2 p) {
     HySurface m=hy_load(gbuf,p);
     float4 r=TI_LOAD(optical,p);
 #if HY_PACK_SIGNAL
-    if(hy_rear_candidate(m))hy_denoise_guides(p,m);
     if(hy_reuse_receiver(m)) {
         float4 links=TI_LOAD(records,p);
+        // Glass still needs foreground guides for its own reflection.
+        // Replaced mirrors keep the virtual receiver for both filters.
+        if(hy_rear_candidate(m) && links.w>=0)hy_denoise_guides(p,m);
         r.rgb+=hy_read_irradiance(links.xy)+hy_read_irradiance(links.zw);
         if(links.z<0 && m.transmit==0) {
             r.rgb/=hy_unpack_rgb(links.w);
