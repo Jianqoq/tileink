@@ -6259,3 +6259,113 @@ fn hybrid_cutout_light_segments_reject_only_the_departure() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn hybrid_terminal_delta_has_finite_energy_and_keeps_the_lamp() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let secondary = pbr::RayVisibility::Secondary;
+    let materials = [
+        pbr::Material {
+            roughness: 1.,
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            metallic: 1.,
+            roughness: 0.,
+            ray_visibility: secondary,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [1., 0., 0.],
+            emissive_strength: 1.,
+            ray_visibility: secondary,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            ray_visibility: secondary,
+            ..matte()
+        },
+    ];
+    let card = |motion_id, material, x, z, w, h| pbr::Instance {
+        motion_id,
+        material,
+        geometry: &chain,
+        model: Mat4::from_translation(Vec3::new(x, 0., z))
+            * Mat4::from_scale(Vec3::new(w, h, 8.) / 8.),
+    };
+    // Only the third turn (+1, -1, +1) sees the lamp. On the way to
+    // the first mirror the bar blocks slopes in [0.7, 1.15], including
+    // both shorter connections (unfolded lengths 2.8 and 3.2).
+    let instances = [
+        card(1, 0, 0., 0., 8., 8.),
+        card(2, 1, 0., 1., 8., 8.),
+        card(3, 1, 0., -1., 8., 8.),
+        card(4, 2, 2.8, -0.8, 0.6, 3.),
+        card(5, 3, 0.37, 0.4, 0.18, 8.),
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(256, 256)?;
+    // Integrate the unit emitter's projected solid angle at distance 6.8.
+    let edge = |x: f32, y: f32| {
+        let a = x.hypot(6.8);
+        (x / a) * (y / a).atan()
+    };
+    let corner = |x| edge(x, 1.5) + edge(1.5, x);
+    let expected = (corner(3.1) - corner(2.5)) / std::f32::consts::PI;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut cfg = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                directions: 4,
+                capacity: 4096,
+                spacing: 0.2,
+            },
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                min_rate: 1.,
+                ..Default::default()
+            }),
+            diffuse: Denoiser::Nrd,
+            ..direct_only()
+        };
+        cfg.filters.nrd.common.split_screen = 1.;
+        let view = View {
+            vertical_fov: 0.002,
+            ..View::default()
+        };
+        renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
+        if renderer.report().unwrap().diffuse != Denoiser::Nrd {
+            assert_ne!(
+                std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
+                Ok("1")
+            );
+            continue;
+        }
+        let samples = dev.read_f32(renderer.linear().unwrap())?;
+        let mean = samples.iter().map(|p| p[0]).sum::<f32>() / samples.len() as f32;
+        let peak = samples.iter().map(|p| p[0]).fold(0., f32::max);
+        assert!(
+            (mean - expected).abs() < 0.002 && peak <= 1.001,
+            "{intersection:?}: expected {expected}, mean {mean}, peak {peak}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

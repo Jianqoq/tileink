@@ -137,7 +137,9 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
     bool connect=glossy || reflectedBase || (mode==HY_MIXED && m.transmit==0 && hy_connect_glossy(m));
     bool traceEmitters=mode==HY_VISIBLE_EMITTERS;
     uint limit=glossy?1u:(mode==HY_MATTE || traceEmitters || reflectedBase?3u:(mode==HY_TRANSMITTED_MATTE || TI_RAW(23u).w==2u?2u:1u));
-    [loop]for(uint j=0u;j<limit;++j){
+    // The optional final turn only connects a delta lobe to emission.
+    // No scattered radiance is evaluated beyond the ordinary limit.
+    [loop]for(uint j=0u;j<=limit;++j){
         float nv=saturate(dot(m.n,v));
         float3 d=hy_diffuse(m);
         float3 t=0;
@@ -208,10 +210,18 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
         if(visibleEmitter || traceEmitters)sum+=throughput*m.emission;
         // At the last vertex only read emission. The other samples share
         // this ray between the BSDF lighting estimate and continuation.
-        if(mode==HY_SPECULAR_LIGHT || m.live<=0 || (traceEmitters && j+1u==limit))break;
+        if(j==limit || mode==HY_SPECULAR_LIGHT || m.live<=0 || (traceEmitters && j+1u==limit))break;
         float3 unused;
-        connect=j+1u<limit && hy_connect_glossy(m);
+        // A finite GGX floor is not a PDF for a perfect reflector. At a
+        // terminal delta, let the reflected ray find the mesh or sky
+        // exactly once, still sampling diffuse and analytic light (D110).
+        bool last=j+1u==limit;
+        connect=hy_connect_glossy(m) && (!last || hy_delta(m));
         sum+=throughput*hy_sample_light(m,next.position,v,uint2(next.obj,next.prim),seed,false,unused,connect,traceEmitters);
+        if(last){
+            if(!connect)break;
+            glossy=true;
+        }
         h=next;
     }
     if(sampledDiffuse){

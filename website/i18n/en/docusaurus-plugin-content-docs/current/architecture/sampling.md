@@ -18,6 +18,8 @@ Hybrid, Path and progressive Reference support RGB dispersion through closed die
 
 Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
 
+Indirect light can end on a perfect mirror. A final visibility ray checks mesh emission and sky along its reflected direction. Diffuse and analytic lighting remain separate.
+
 Hybrid rays retain their departure primitive even in cutout scenes. Unknown micromap regions still evaluate coverage. Software visibility reconstructs the hit on its triangle so nearby blockers can cast shadows without shadowing the source.
 
 Diffuse receivers in a mirror sample mesh lights reflected by the last perfect plane. Visibility is checked on both legs. Finite mirror extent and tint are preserved, and unregistered emitters retain ordinary path sampling.
