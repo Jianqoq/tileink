@@ -6,6 +6,7 @@
 #define HY_PITCH asfloat(TI_RAW(21u).x)
 #define HY_DIRS TI_RAW(21u).y
 #define HY_CAPACITY TI_RAW(21u).z
+#if !HY_REAR_ONLY
 struct HyCascade {
     uint level,base,slots,bins;
     float pitch;
@@ -82,6 +83,9 @@ void hy_add(uint addr,float x) {
     if(high!=0u)frame_grid.InterlockedAdd(addr+4u,high);
 }
 
+#endif
+#endif
+#if HY_PROBE
 // A clear thin sheet or a perfect mirror has no primary diffuse lobe.
 // Feed its actual receiver to RELAX. A zero tag leaves the ordinary
 // walker in charge of misses and unsupported optical chains (M1, M5, D81).
@@ -275,12 +279,23 @@ void hy_rear_probe(uint2 p,HySurface pane) {
 void hy_probe(uint2 launch) {
     uint index=hy_task_index(launch);
     uint2 counts=next_queue.Load2(0u);
+    // Separate the two disjoint lists for high-complexity traversal.
+    // D94. No copy, reclassification, or additional queue is needed.
+#if HY_REAR_ONLY
+    if(index>=counts.y)return;
+    index=HY_SIZE.x*HY_SIZE.y-1u-index;
+#elif HY_SHEET_GUIDES
     if(index>=counts.x+counts.y)return;
-    // Rear optical receivers occupy the tail. Ordinary probes stay together.
     if(index>=counts.x)index=HY_SIZE.x*HY_SIZE.y-1u-(index-counts.x);
+#else
+    if(index>=counts.x)return;
+#endif
     uint item=next_queue.Load(16u+index*4u);
     uint2 p=hy_coord(item&HY_PIXEL_MASK);
     HySurface m=hy_load(gbuf,p);
+#if HY_REAR_ONLY
+    hy_rear_probe(p,m);
+#else
 #if HY_SHEET_GUIDES
     if(hy_rear_candidate(m)) {
         hy_rear_probe(p,m);
@@ -387,6 +402,7 @@ void hy_probe(uint2 launch) {
     }
     // Preserve the exact path for table exhaustion and unfilled cones.
     TI_STORE(p,float4(value,t));
+#endif
 }
 #endif
 #if HY_MERGE || HY_GATHER

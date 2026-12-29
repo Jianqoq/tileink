@@ -171,6 +171,20 @@ impl Frame<'_> {
         } else {
             self.size
         };
+        // The generic software walker inlines a full BVH traversal at
+        // each query. Compiling both sides together overflows DXC on
+        // masked geometry (D94). Process the existing front first, sharing
+        // the output and all scene bindings with the rear receiver pass.
+        if pass.split_probes(self.scene) {
+            let front = Pass::Probe(false);
+            let mut ordinary = args.clone();
+            ordinary.drain(2 + front.inputs().len()..2 + inputs.len());
+            b.record(
+                self.programs.get(front, extent, self.scene, self.point)?,
+                &ordinary,
+            )?;
+            args.splice(2..2 + inputs.len(), pass.rear_inputs(inputs));
+        }
         b.record(
             self.programs.get(pass, extent, self.scene, self.point)?,
             &args,

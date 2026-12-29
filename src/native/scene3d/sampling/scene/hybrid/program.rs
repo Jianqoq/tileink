@@ -260,6 +260,21 @@ impl Programs {
 }
 
 impl Pass {
+    pub(super) fn split_probes(self, layout: Layout) -> bool {
+        self == Self::Probe(true) && layout.software
+    }
+
+    // The rear half never deposits into the grid. Its previous pose is
+    // already available from the software acceleration structure.
+    pub(super) fn rear_inputs<T: Copy>(self, values: &[T]) -> impl Iterator<Item = T> {
+        self.inputs()
+            .iter()
+            .zip(values.iter().copied())
+            .filter_map(|(&name, value)| {
+                (!matches!(name, "frame_grid" | "prior_pose")).then_some(value)
+            })
+    }
+
     pub const fn inputs(self) -> &'static [&'static str] {
         match self {
             Self::Samples => &["emitters", "light_distribution", "sky"],
@@ -455,7 +470,11 @@ fn build(
         Layout::default()
     };
     let point = point.filter(|_| pass.geometry());
-    inputs.extend_from_slice(pass.inputs());
+    if pass.split_probes(layout) {
+        inputs.extend(pass.rear_inputs(pass.inputs()));
+    } else {
+        inputs.extend_from_slice(pass.inputs());
+    }
     if types.enclosed && matches!(pass, Pass::GBuffer(_)) {
         inputs.push("next_queue");
     }
@@ -503,6 +522,9 @@ fn build(
     }
     if pass == Pass::Probe(true) {
         header.push_str("#define HY_SHEET_GUIDES 1\n");
+        if layout.software {
+            header.push_str("#define HY_REAR_ONLY 1\n");
+        }
     }
     if pass.geometry() {
         // Probe rays need only distance before decoding the hit material.
