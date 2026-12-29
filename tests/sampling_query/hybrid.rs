@@ -2711,8 +2711,8 @@ fn hybrid_rear_direct_light_crosses_each_thin_sheet() -> Result<()> {
         },
         [0.5; 3],
     );
-    // Two identical half-power sources make the result deterministic while
-    // keeping the denoisers active. A lone delta turns them off.
+    // The two half-power points give the same irradiance whether we connect
+    // both explicitly or sample one with its probability correction [H20].
     let lights = [light, light];
     let mut renderer = Renderer::new(&ctx);
     let target = ctx.create_texture(96, 64)?;
@@ -2734,12 +2734,12 @@ fn hybrid_rear_direct_light_crosses_each_thin_sheet() -> Result<()> {
     };
     settings.direct.key = KeyLight::None;
     settings.filters.nrd.common.split_screen = 1.;
-    for intersection in [Intersection::Software, Intersection::Hardware] {
-        if intersection == Intersection::Hardware && !dev.supports_ray_queries() {
-            continue;
-        }
+    let require_nrd = std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref() == Ok("1");
+    let active = |filter| filter == Denoiser::Nrd || (!require_nrd && filter == Denoiser::Spatial);
+    for intersection in modes(&dev) {
         settings.intersection = intersection;
-        let mut sample = |items: &[pbr::Instance<'_>]| -> Result<Option<f32>> {
+        let mut sample = |items: &[pbr::Instance<'_>], candidates: u32| -> Result<f32> {
+            settings.direct.candidates = candidates;
             let scene = pbr::Scene {
                 atlas: &atlas,
                 materials: &materials,
@@ -2753,34 +2753,37 @@ fn hybrid_rear_direct_light_crosses_each_thin_sheet() -> Result<()> {
                 .render(&scene, &target, View::default(), settings, &lights)?
                 .wait()?;
             let report = renderer.report().unwrap();
-            if report.diffuse != Denoiser::Nrd || report.specular != Denoiser::Nrd {
-                assert_ne!(
-                    std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
-                    Ok("1")
-                );
-                return Ok(None);
+            assert!(active(report.specular), "{report:?}");
+            if candidates == 1 {
+                assert!(active(report.diffuse), "{report:?}");
+            } else {
+                assert_eq!(report.diffuse, Denoiser::Off, "{report:?}");
             }
             let image = dev.read_f32(renderer.linear().unwrap())?;
             let green = image[32 * 96 + 48];
-            Ok(Some(green[1] - green[0]))
+            Ok(green[1] - green[0])
         };
-        let Some(uncovered) = sample(&instances[..1])? else {
-            continue;
-        };
-        let transmitted = sample(&instances[..2])?.unwrap();
-        let twice = sample(&instances[..3])?.unwrap();
-        let occluded = sample(&instances)?.unwrap();
-        // At normal incidence (0.5 * (1 - 0.04) / (1 + 0.04))^2 ≈ 0.213.
-        let ratio = transmitted / uncovered;
-        // Both camera and shadow segments traverse the second sheet.
-        assert!(
-            (twice / uncovered - ratio.powi(2)).abs() < 0.006,
-            "{intersection:?}: uncovered {uncovered}, one {transmitted}, two {twice}"
-        );
-        assert!(
-            uncovered > 0.05 && (0.17..0.25).contains(&ratio) && occluded.abs() < 0.03 * uncovered,
-            "{intersection:?}: uncovered {uncovered}, through {transmitted}, blocked {occluded}, ratio {ratio}"
-        );
+        // Only the sampled route needs a diffuse filter. Always check the
+        // transport, including when the optional NRD runtime is absent.
+        for candidates in [2, 1] {
+            let uncovered = sample(&instances[..1], candidates)?;
+            let transmitted = sample(&instances[..2], candidates)?;
+            let twice = sample(&instances[..3], candidates)?;
+            let occluded = sample(&instances, candidates)?;
+            // At normal incidence (0.5 * (1 - 0.04) / (1 + 0.04))^2 ≈ 0.213.
+            let ratio = transmitted / uncovered;
+            // Both camera and shadow segments traverse the second sheet.
+            assert!(
+                (twice / uncovered - ratio.powi(2)).abs() < 0.006,
+                "{intersection:?}, candidates={candidates}: uncovered {uncovered}, one {transmitted}, two {twice}"
+            );
+            assert!(
+                uncovered > 0.05
+                    && (0.17..0.25).contains(&ratio)
+                    && occluded.abs() < 0.03 * uncovered,
+                "{intersection:?}, candidates={candidates}: uncovered {uncovered}, through {transmitted}, blocked {occluded}, ratio {ratio}"
+            );
+        }
     }
     ctx.check_validation()?;
     Ok(())
@@ -4659,7 +4662,7 @@ fn hybrid_surface_layout_follows_the_evaluated_palette() -> Result<()> {
     material.roughness = 0.75;
     for intersection in modes(&d) {
         let mut renderer = Renderer::new(&ctx);
-        let mut small = None;
+        let mut constant_bytes = None;
         for (varying, history) in [
             (false, false),
             (false, true),
@@ -4698,11 +4701,11 @@ fn hybrid_surface_layout_follows_the_evaluated_palette() -> Result<()> {
                 (got - expected).abs() < 1e-5,
                 "{intersection:?} {varying}: {got}"
             );
-            let compact = *small.get_or_insert(bytes);
-            // The tagged layout adds two planes to both temporal buffers.
-            // 106 rows fill 35 complete rows of three tiles plus one tail.
-            let extra = if varying { 2 * 3 * 16 * 67 * 36 } else { 0 };
-            assert_eq!(bytes, compact + extra, "{intersection:?} varying={varying}");
+            // Constant and Tagged share a compact extent. Changing the palette
+            // must invalidate history without growing the surface allocation.
+            assert!(bytes > 0, "{intersection:?} missing surface accounting");
+            let baseline = *constant_bytes.get_or_insert(bytes);
+            assert_eq!(bytes, baseline, "{intersection:?} varying={varying}");
         }
     }
     ctx.check_validation()?;
