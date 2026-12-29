@@ -5,7 +5,7 @@
 // This cannot skip an occluder between the origin and the screen sample.
 bool hy_screen_hit(uint2 p,float3 d,TiHit h,out float3 rgb) {
     rgb=0;
-    uint steps=TI_RAW(20u).x;
+    uint steps=HY_SCREEN_STEPS;
     if(steps==0u || TI_RAW(24u).x==0u)return false;
     float4 clip=hy_project(12u,h.position);
     if(clip.w<=0)return false;
@@ -163,7 +163,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     // A closed layer has up to two crossings. A reflected step does
     // not enter a layer. Bound internal turns independently so a trapped
     // ray cannot cycle forever (D90).
-    uint maxStep=3u*maxCross;
+    uint maxStep=HY_OPTICAL_BOUNCES-1u;
     uint crossed=0;
     bool refracted=transmit && (m.boundary&6u)==2u;
     bool mayReflectAfterSolid=refracted && m.rough<0.001f;
@@ -234,7 +234,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         }
 #else
         if(screenEligible)
-            screen=hy_screen(p,origin,m,d,TI_RAW(20u).x,hy_next(seed),screenColor,len);
+            screen=hy_screen(p,origin,m,d,HY_SCREEN_STEPS,hy_next(seed),screenColor,len);
         bool found=false;
         if(!screen) {
             found=hy_closest(origin,d,uint2(h.obj,h.prim),m.g,next);
@@ -330,7 +330,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         bool knownDiffuse=false;
 #if HY_FILTERED
         float3 lit;
-        if(!through && step==0u && sourceRoughness<0.35f && TI_RAW(20u).x>0u && TI_RAW(24u).x!=0u){
+        if(!through && step==0u && sourceRoughness<0.35f && HY_SCREEN_STEPS>0u && TI_RAW(24u).x!=0u){
             knownDiffuse=hy_visible_irradiance(h,m,lit);
             if(knownDiffuse)result+=beta*lit;
         }
@@ -339,14 +339,15 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // An image seen in a sharp mirror can itself be a glossy reflection.
         // Continue the dominant glossy lobe. Keep virtual lights in NEE.
         // Count visible emitters along this lobe only once, on the new ray.
-        bool glossy=sourceRoughness<0.08f && (!transmit || local) && step==0u && m.transmit==0 && hy_trace_specular(m)
+        bool allowGlossy=HY_CAMERA_LIMIT==0u || step+1u<HY_CAMERA_LIMIT;
+        bool glossy=allowGlossy && sourceRoughness<0.08f && (!transmit || local) && step==0u && m.transmit==0 && hy_trace_specular(m)
             && m.rough*m.rough<0.08f && ti_luma(m.f0)>=ti_luma(hy_diffuse(m));
         bool terminal=false;
 #if !HY_SAMPLES
         // When the first reflection sees a glossy opaque surface, a power
         // draw for an emissive triangle can miss a narrow lobe. Connect it
         // through its visible normals. Keep the original diffuse light draw.
-        terminal=!through && reuse && !glossy && m.transmit==0 && hy_trace_specular(m) &&
+        terminal=allowGlossy && !through && reuse && !glossy && m.transmit==0 && hy_trace_specular(m) &&
                  settings.region.z>settings.features.w && media.depth==0u;
 #endif
         // A dominant glossy lobe does not make the base black. A mirror

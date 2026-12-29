@@ -160,8 +160,8 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     from.t=length(start-HY_CAMERA);
     uint glossSeed=hy_seed(p,0xa1c569afu);
 #endif
-    [loop]for(;;) {
-        if(dot(v,m.g)<=0)return;
+    [loop]for(uint event=0u;;event++) {
+        if(event>=HY_OPTICAL_BOUNCES || dot(v,m.g)<=0)return;
         float eta=1;
         if(bounce) {
             beta*=hy_interface(m,dot(m.n,v));

@@ -155,6 +155,11 @@ pub struct Reflections {
     /// A matched exit is part of its layer. Internal reflection changes
     /// direction without consuming a layer. Zero disables transmission.
     pub transmission_layers: u32,
+    /// Optional maximum number of consecutive camera-side optical
+    /// events, including the first reflection, matched exits and total
+    /// internal reflection. Independent of the diffuse probe budget.
+    /// `None` retains the finite walk bound derived from `transmission_layers`.
+    pub max_optical_bounces: Option<std::num::NonZeroU32>,
 }
 impl Default for Reflections {
     fn default() -> Self {
@@ -164,6 +169,7 @@ impl Default for Reflections {
             max_roughness: 0.85,
             min_rate: 0.25,
             transmission_layers: 4,
+            max_optical_bounces: None,
         }
     }
 }

@@ -3741,13 +3741,15 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
         ..View::default()
     };
     for intersection in modes(&dev) {
-        for layers in [0, 1, 4] {
+        // Four interactions are needed despite entering just one layer.
+        for (layers, limit) in [(0, None), (1, None), (4, None), (4, Some(3)), (1, Some(4))] {
             let cfg = Settings {
                 intersection,
                 view: ViewMode::Transmission,
                 reflections: Some(Reflections {
                     screen_steps: 0,
                     transmission_layers: layers,
+                    max_optical_bounces: limit.and_then(std::num::NonZeroU32::new),
                     ..Default::default()
                 }),
                 ..direct_only()
@@ -3757,7 +3759,11 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
             let values = dev.read_f32(renderer.linear().unwrap())?;
             let mean = values.iter().map(|p| p[0]).sum::<f32>() / values.len() as f32;
             // Two air/glass transmissions and two lossless internal turns.
-            let expected = if layers == 0 { 0. } else { 0.92 };
+            let expected = if layers == 0 || limit == Some(3) {
+                0.
+            } else {
+                0.92
+            };
             assert!(
                 (mean - expected).abs() < 0.01,
                 "{intersection:?} layers={layers}, transmission={mean}"

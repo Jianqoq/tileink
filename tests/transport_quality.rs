@@ -23,6 +23,9 @@ use tileink::{
     },
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+// Keep the optical walk comparable to the path and Cycles renders
+// even when a single layer contains many internal reflections.
+const BOUNCES: u32 = 6;
 const API: &str = if cfg!(feature = "dx12") {
     "dx12"
 } else {
@@ -530,6 +533,9 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
             anti_aliasing: hybrid::AntiAliasing::SuperResolution(SuperResolution::Dlaa),
             ..Default::default()
         };
+        if let Some(r) = &mut cfg.reflections {
+            r.max_optical_bounces = std::num::NonZeroU32::new(BOUNCES);
+        }
         cfg.filters.nrd.common.frame_time_ms = 16.;
         for (index, (cut, view, t)) in case.views().enumerate() {
             cfg.generation = u64::from(cut);
@@ -594,7 +600,7 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
                 filter: Some(RayFilter::Rtxpt(RayModel::F)),
                 environment: case.sky,
                 samples,
-                bounces: 6,
+                bounces: BOUNCES,
                 path_roulette: true,
                 caustics: case.caustics,
                 ..Default::default()

@@ -273,8 +273,13 @@ impl Input<'_> {
                 raw[base + i] = row.map(f32::to_bits);
             }
         }
+        // One primary event plus up to three steps per layer (D90).
+        // A reference depth limit can shorten this, never extend it.
+        let events = r
+            .max_optical_bounces
+            .map_or(0, |n| n.get().min(u16::MAX.into()));
         raw[20] = [
-            r.screen_steps,
+            r.screen_steps | (events << 16),
             r.max_roughness.to_bits(),
             r.min_rate.to_bits(),
             r.transmission_layers,

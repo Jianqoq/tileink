@@ -14,6 +14,8 @@ On DX12 and Vulkan, keep one `scene3d::hybrid::Renderer` per camera. Pass the PB
 
 Primary visibility uses rasterization when available and camera rays otherwise. ReSTIR DI reuses direct light samples. The key light has its own shadow ray. Split Radiance Cascades and GTAO supply indirect light. Reflections can reuse matching screen hits from the current frame. Occluded and off-screen hits use the scene geometry. Set `Reflections::screen_steps` to zero to disable screen reuse. Hardware queries take priority. Static and rigid meshes can also use the software BVH if their source data is retained. GPU-only deformation is unsupported on that path.
 
+Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
+
 Inspect reflections and transmission separately with `ViewMode::Reflections` and `ViewMode::Transmission`. In Beauty, specular NRD can reconstruct both signals together. With indirect lighting enabled, sharp reflections can also reuse diffuse irradiance on the same receiving surface. The renderer clears this table every frame and allocates up to 10 MiB for it. A thin sheet accounts for both interfaces. Closed media retain individual boundary crossings.
 
 A sharp mirror can show a material with both a glossy finish and a diffuse base. With current-frame irradiance reuse enabled, the renderer samples both responses over successive draws. Each draw follows one direction. Diffuse lighting can be shared with matching surfaces, while each pixel keeps its own highlights.

@@ -271,6 +271,11 @@ float3 hy_response(HySurface m,float3 v,float3 l,bool specular=true) {
 }
 // A sharp primary always has its own ray and an initialized optical
 // record. Diagnostics, unfiltered outputs and sparse rays never read it.
+// D95. Layers count the material entered. This separate bound
+// counts actual changes of direction in the camera's optical walk.
+#define HY_SCREEN_STEPS (TI_RAW(20u).x&65535u)
+#define HY_CAMERA_LIMIT (TI_RAW(20u).x>>16u)
+#define HY_OPTICAL_BOUNCES (HY_CAMERA_LIMIT==0u ? 1u+3u*TI_RAW(20u).w : min(HY_CAMERA_LIMIT,1u+3u*TI_RAW(20u).w))
 #define HY_REUSE_SLOTS TI_RAW(24u).w
 #define HY_IR_BASE (16u+8u*HY_SIZE.x*HY_SIZE.y)
 #define HY_IR_STRIDE 80u
