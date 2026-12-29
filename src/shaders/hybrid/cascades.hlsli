@@ -165,13 +165,15 @@ void hy_rear_probe(uint2 p,HySurface pane) {
             if(dot(v,m.g)>=0)return;
             bounce=false;
         }else{
-            if(remaining==0u)return;
-            remaining--;
             if((m.boundary&2u)!=0u) {
 #if HY_ENCLOSED
                 if(mirror)return;
                 bent=true;
                 TiInterface edge=ti_boundary(media,id.x,(m.boundary&1u)!=0u,m.eta,true);
+                // The exit belongs to a layer already paid for (D90).
+                uint charge=edge.op==2u?0u:1u;
+                if(charge>remaining)return;
+                remaining-=charge;
                 eta=edge.from_ior/edge.to_ior;
                 float3 micro=hy_micro(m,v,hy_draw(glossSeed));
                 float cosT;
@@ -185,7 +187,11 @@ void hy_rear_probe(uint2 p,HySurface pane) {
 #else
                 return;
 #endif
-            }else beta*=hy_sheet_weight(m,v);
+            }else{
+                if(remaining==0u)return;
+                remaining--;
+                beta*=hy_sheet_weight(m,v);
+            }
         }
         if(!hy_closest(start,-v,id,m.g,hit))return;
 #if HY_ENCLOSED

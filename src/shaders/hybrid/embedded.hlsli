@@ -7,6 +7,7 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
     float3 value=0;
     float3 beta=1;
     uint matte=0u;
+    uint events=2u*layers+media.depth+TI_RAW(20u).w;
     float2 cone=ti_camera_cone(hit.position);
     [loop]for(;;) {
         float nv=saturate(dot(m.n,v));
@@ -18,8 +19,8 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
         float eta=1;
         float2 u=hy_draw(seed);
         if(interfaceHit) {
-            if(layers==0u)break;
-            layers--;
+            if(events==0u)break;
+            events--;
             float3 h=hy_micro(m,v,u);
             TiInterface event=ti_surface_boundary(media,hit.obj,(m.boundary&1u)!=0u,m.eta,volume,float((m.boundary&4u)<<2u));
             eta=event.from_ior/event.to_ior;
@@ -30,6 +31,9 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
             // stack unchanged. Both lobes sample the same visible normal.
             through=hy_next(seed)>=f && f<1;
             if(through) {
+                uint charge=event.op==2u?0u:1u;
+                if(charge>layers)break;
+                layers-=charge;
                 d=volume?refract(-v,h,eta):-v;
                 if(dot(d,d)<0.5f)break;
                 if(!ti_cross(media,event,hit.obj))break;

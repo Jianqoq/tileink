@@ -3558,6 +3558,116 @@ fn hybrid_panorama_draws_replay_across_tiles_and_environment_changes() -> Result
     Ok(())
 }
 
+fn interface_box(ctx: &NativeContext) -> Result<Mesh> {
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+    for (n, u) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
+        for sign in [-1., 1.] {
+            let normal = n * sign;
+            let v = normal.cross(u);
+            let i = verts.len() as u32;
+            for q in [-u - v, u - v, u + v, -u + v] {
+                verts.push(Vertex {
+                    position: (normal + q).to_array(),
+                    normal: normal.to_array(),
+                    uv: [0.; 2],
+                });
+            }
+            indices.extend(QUAD.iter().map(|k| i + k));
+        }
+    }
+    Ok(Mesh::with_software_queries(ctx, &verts, &indices, None)?)
+}
+
+/// Enter on +Z, turn at +X and +Y under total internal reflection,
+/// leave on -Z. Only this path reaches the small emitter at (-.3,-.08).
+#[test]
+fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let glass = interface_box(&ctx)?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let block = LodChain::new(&glass);
+    let quad = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            specular: 1.,
+            roughness: 0.,
+            transmission: 1.,
+            thickness: 2.,
+            ior: 1.5,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [1.; 3],
+            emissive_strength: 1.,
+            ..matte()
+        },
+    ];
+    let instances = [
+        pbr::Instance {
+            material: 0,
+            motion_id: 1,
+            geometry: &block,
+            model: Mat4::from_scale(Vec3::new(0.30, 0.365, 1.)),
+        },
+        pbr::Instance {
+            material: 1,
+            motion_id: 2,
+            geometry: &quad,
+            model: Mat4::from_translation(Vec3::new(-0.30, -0.08, -2.))
+                * Mat4::from_scale(Vec3::new(0.03, 0.03, 1.)),
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let target = ctx.create_texture(16, 16)?;
+    let view = View {
+        camera: glam::camera::rh::view::look_to_mat4(
+            Vec3::new(-0.8, -0.72, 3.),
+            Vec3::new(0.4, 0.36, -1.).normalize(),
+            Vec3::Y,
+        ),
+        vertical_fov: 0.008,
+        ..View::default()
+    };
+    for intersection in modes(&dev) {
+        for layers in [0, 1, 4] {
+            let cfg = Settings {
+                intersection,
+                view: ViewMode::Transmission,
+                reflections: Some(Reflections {
+                    screen_steps: 0,
+                    transmission_layers: layers,
+                    ..Default::default()
+                }),
+                ..direct_only()
+            };
+            let mut renderer = Renderer::new(&ctx);
+            renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
+            let values = dev.read_f32(renderer.linear().unwrap())?;
+            let mean = values.iter().map(|p| p[0]).sum::<f32>() / values.len() as f32;
+            // Two air/glass transmissions and two lossless internal turns.
+            let expected = if layers == 0 { 0. } else { 0.92 };
+            assert!(
+                (mean - expected).abs() < 0.01,
+                "{intersection:?} layers={layers}, transmission={mean}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A receiver directly under the top face of a glass block can only
 /// see the external luminous ceiling by refraction. The cone of directions
 /// escaping to air subtends 1 / eta^2 of its cosine-weighted hemisphere.
@@ -3567,20 +3677,7 @@ fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
     let dev = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
     ready.wait()?;
-    let mut slab = vertices().to_vec();
-    for v in &mut slab {
-        v.position[2] = 1.;
-    }
-    slab.extend(vertices().map(|mut v| {
-        v.position[2] = -1.;
-        v.normal = [0., 0., -1.];
-        v
-    }));
-    let indices = [
-        0, 1, 2, 2, 3, 0, 4, 6, 5, 6, 4, 7, 0, 4, 5, 0, 5, 1, 1, 5, 6, 1, 6, 2, 2, 6, 7, 2, 7, 3,
-        3, 7, 4, 3, 4, 0,
-    ];
-    let glass = Mesh::with_software_queries(&ctx, &slab, &indices, None)?;
+    let glass = interface_box(&ctx)?;
     let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
     let block = LodChain::new(&glass);
     let quad = LodChain::new(&mesh);

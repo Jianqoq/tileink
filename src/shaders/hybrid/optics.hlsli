@@ -153,6 +153,10 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     distance=0;
     source=0;
     uint maxCross=TI_RAW(20u).w;
+    // A closed layer has up to two crossings. A reflected step does
+    // not enter a layer. Bound internal turns independently so a trapped
+    // ray cannot cycle forever (D90).
+    uint maxStep=3u*maxCross;
     uint crossed=0;
     bool refracted=transmit && (m.boundary&6u)==2u;
     bool mayReflectAfterSolid=refracted && m.rough<0.001f;
@@ -162,7 +166,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     // that needs more interfaces restarts from its original pixel and seed.
     [unroll]for(uint step=0;step<1u;step++) {
 #else
-    [loop]for(uint step=0;step<=maxCross;step++) {
+    [loop]for(uint step=0;step<=maxStep;step++) {
 #endif
         float nv=saturate(dot(m.n,v)),vh=saturate(dot(v,micro));
         bool front=(m.boundary&1u)!=0u,volume=(m.boundary&2u)!=0u;
@@ -179,7 +183,6 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         reflectNext=false;
         bool embedded=media.depth>0u;
         if(through) {
-            if(crossed>=maxCross)break;
             bool tir=volume && cosT==0 && eta>1;
             if(tir) {
                 // The primary reflection branch already carries this energy.
@@ -188,13 +191,15 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
                 reflected=true;
                 d=reflect(-v,micro);
             }else{
+                uint charge=edge.op==2u?0u:1u;
+                if(crossed+charge>maxCross)break;
                 d=volume?refract(-v,micro,eta):-v;
                 if(dot(d,m.g)>=0 || !ti_cross(media,edge,h.obj))break;
                 beta*=(1-m.metal)*m.transmit*(1-f)*m.color;
 #if TI_POINT_PROGRAM
                 media.region=ti_program_cross(media.region,uint(m.row),front);
 #endif
-                crossed++;
+                crossed+=charge;
             }
         }else{
             // Joint probes pass their original direction. A half-vector
@@ -260,7 +265,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
            m.rough>=0.08f && m.back==0 && !any(m.emission>0)) {
             reflectedResponse=float2(hy_mirror_key(h.obj,m.n),hy_pack_response(hy_diffuse(m)+m.f0));
         }
-        bool follow=m.live>0 && m.transmit>0 && m.metal<1 && step<maxCross;
+        bool follow=m.live>0 && m.transmit>0 && m.metal<1 && step<maxStep;
         float probability=1;
         if(sampledSheet && step==0u){
             probability=rcp(float(HY_SHEET_PERIOD));
@@ -295,7 +300,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // Follow the delta lobe after exiting the dielectric (S5, D57).
         // The next ray can reenter the solid. Keep it on this walker so
         // the same medium stack and interface budget still apply.
-        bool solidReflection=mayReflectAfterSolid && step<maxCross && media.depth==0u &&
+        bool solidReflection=mayReflectAfterSolid && step<maxStep && media.depth==0u &&
             m.metal==1.f && m.transmit==0 && m.rough<0.001f &&
             dot(m.n,v)>0 && dot(m.g,reflect(-v,m.n))>0;
         if(local && link.x==0 && any(hy_diffuse(m)+m.f0>0)) {

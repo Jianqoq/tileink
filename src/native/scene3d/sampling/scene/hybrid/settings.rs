@@ -151,6 +151,9 @@ pub struct Reflections {
     pub max_roughness: f32,
     /// Rays per pixel on rough surfaces. Mirrors retain full coverage.
     pub min_rate: f32,
+    /// Maximum sheets or entered closed layers along an optical path.
+    /// A matched exit is part of its layer. Internal reflection changes
+    /// direction without consuming a layer. Zero disables transmission.
     pub transmission_layers: u32,
 }
 impl Default for Reflections {
