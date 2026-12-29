@@ -109,7 +109,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 
 玻璃与水体的基准使用 Blender Glass BSDF，测试从同一材质定义选择相对界面折射率。带阿贝数的棱镜使用 Principled BSDF。保留原始折射率和相机位置，分别检查箱外、箱壁内部和水下的方向与通光量。见[折射率约定](../../docs/native/reference-transport.md#材质与介质)。
 
-混合光追、全路径和渐进参考对启用了色散的透射材质分别追踪 RGB。检查 `glass_dispersion` 的彩色边缘和 `glass_prism` 的白线，并检查 `glass_dispersion_caustic` 地面的投影。后者包含漫反射接收面，单独修复观察方向的折射不能恢复彩色焦散。全路径经过漫反射仍能分色，混合光追这一路仍需处理。测试运行成功只表示完成出图。
+混合光追、全路径和渐进参考对启用了色散的透射材质分别追踪 RGB。检查 `glass_dispersion` 的彩色边缘和 `glass_prism` 的白线，并检查 `glass_dispersion_caustic` 地面的投影。后者包含漫反射接收面，单独修复观察方向的折射不能恢复彩色焦散。全路径和混合光追的间接光现在都会经过漫反射分色，离散的色带宽度和亮度与 Cycles 的连续光谱仍可能不同。测试运行成功只表示完成出图。
 
 ## 来源与实现
 

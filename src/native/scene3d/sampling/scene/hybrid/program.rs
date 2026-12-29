@@ -102,7 +102,9 @@ impl LightingTypes {
         };
         let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe(_) | Pass::Optics(..));
         types.enclosed &= surfaces;
-        types.dispersive &= matches!(pass, Pass::Probe(true) | Pass::Optics(..));
+        // A front-facing diffuse probe may enter glass on its second hit
+        // even when its dispatch does not produce any rear guides.
+        types.dispersive &= matches!(pass, Pass::Probe(_) | Pass::Optics(..));
         types.scattering &= matches!(
             pass,
             Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)

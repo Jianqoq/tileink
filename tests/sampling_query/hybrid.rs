@@ -3845,15 +3845,30 @@ fn check_internal_turns(dispersion: f32, path: bool) -> Result<()> {
 /// escaping to air subtends 1 / eta^2 of its cosine-weighted hemisphere.
 #[test]
 fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
-    check_diffuse_in_glass(false)
+    check_diffuse_in_glass(GlassProbe::Outside)
 }
 
 #[test]
 fn hybrid_camera_inside_glass_accounts_for_the_first_segment() -> Result<()> {
-    check_diffuse_in_glass(true)
+    check_diffuse_in_glass(GlassProbe::Inside)
 }
 
-fn check_diffuse_in_glass(inside: bool) -> Result<()> {
+#[test]
+fn hybrid_dispersion_reaches_a_diffuse_receiver() -> Result<()> {
+    check_diffuse_in_glass(GlassProbe::Slab)
+}
+
+#[derive(Clone, Copy)]
+enum GlassProbe {
+    Outside,
+    Inside,
+    Slab,
+}
+
+fn check_diffuse_in_glass(probe: GlassProbe) -> Result<()> {
+    let inside = matches!(probe, GlassProbe::Inside);
+    let slab = matches!(probe, GlassProbe::Slab);
+    let shift = if slab { 2. } else { 0. };
     let ctx = graphics::context()?;
     let dev = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -3870,6 +3885,7 @@ fn check_diffuse_in_glass(inside: bool) -> Result<()> {
             thickness: 2.,
             attenuation_color: [0.5, 1., 1.],
             attenuation_distance: if inside { 1. } else { f32::INFINITY },
+            dispersion: if slab { 0.4 } else { 0. },
             ior: 1.5,
             ..matte()
         },
@@ -3891,7 +3907,7 @@ fn check_diffuse_in_glass(inside: bool) -> Result<()> {
             material: 0,
             motion_id: 1,
             geometry: &block,
-            model: large,
+            model: Mat4::from_translation(Vec3::Z * shift) * large,
         },
         pbr::Instance {
             material: 1,
@@ -3903,7 +3919,7 @@ fn check_diffuse_in_glass(inside: bool) -> Result<()> {
             material: 2,
             motion_id: 3,
             geometry: &quad,
-            model: Mat4::from_translation(Vec3::Z * 2.) * large,
+            model: Mat4::from_translation(Vec3::Z * (2. + shift)) * large,
         },
     ];
     let scene = pbr::Scene {
@@ -3918,7 +3934,7 @@ fn check_diffuse_in_glass(inside: bool) -> Result<()> {
     for intersection in modes(&dev) {
         let cfg = Settings {
             intersection,
-            view: if inside {
+            view: if inside || slab {
                 ViewMode::Indirect
             } else {
                 ViewMode::Transmission
@@ -3940,7 +3956,7 @@ fn check_diffuse_in_glass(inside: bool) -> Result<()> {
                 &scene,
                 &target,
                 View {
-                    camera: if inside {
+                    camera: if inside || slab {
                         Mat4::from_translation(-0.5 * Vec3::Z)
                     } else {
                         View::default().camera
@@ -3954,6 +3970,18 @@ fn check_diffuse_in_glass(inside: bool) -> Result<()> {
             .wait()?;
         let values = dev.read_f32(renderer.linear().unwrap())?;
         let mean = values.iter().map(|p| p[usize::from(inside)]).sum::<f32>() / values.len() as f32;
+        if slab {
+            // The eye and matte card are in air. All hemispherical
+            // illumination must cross a parallel slab before reaching it.
+            // Fresnel losses in air increase from n=1.1 through 1.5 to 1.9.
+            let green = values.iter().map(|p| p[1]).sum::<f32>() / values.len() as f32;
+            let blue = values.iter().map(|p| p[2]).sum::<f32>() / values.len() as f32;
+            assert!(
+                mean > green && green > blue && blue > 0. && mean <= 1.001,
+                "{intersection:?} {mean} {green} {blue}"
+            );
+            continue;
+        }
         if inside {
             // All light traverses at least one unit of the absorbing
             // medium on the way to the diffuse surface, including when

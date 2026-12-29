@@ -2,7 +2,22 @@
 // straight shadow ray cannot connect to a lamp beyond a refracting
 // boundary. Continue through it, with the optical ray's current stack.
 // Direct emitters are counted by NEE until a direction-changing event.
+#if HY_DISPERSION
+bool hy_band_stack(inout TiMedia media,uint band) {
+    bool dispersed=false;
+    [loop]for(uint i=0u;i<ti_media_entries(media.depth);i++){
+        uint row=objects.Load(88u+80u*media.ids[i]);
+        float spread=read_image(0,int2(3,row)).w;
+        media.indices[i]=ti_band_ior(media.indices[i],spread,band);
+        dispersed=dispersed || spread>0;
+    }
+    return dispersed;
+}
+float3 hy_embedded_band(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,
+                        bool afterDiffuse,uint band,inout bool dispersed) {
+#else
 float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,bool afterDiffuse=false) {
+#endif
     firstT=HY_INF;
     float3 value=0;
     float3 beta=1;
@@ -22,6 +37,13 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
             if(events==0u)break;
             events--;
             float3 h=hy_micro(m,v,u);
+#if HY_DISPERSION
+            if(volume){
+                float spread=read_image(0,int2(3,uint(m.row))).w;
+                m.eta=ti_band_ior(m.eta,spread,band);
+                dispersed=dispersed || spread>0;
+            }
+#endif
             TiInterface event=hy_boundary(media,hit.obj,m);
             eta=event.from_ior/event.to_ior;
             float cosT;
@@ -70,3 +92,27 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
     }
     return hy_clean(value);
 }
+#if HY_DISPERSION
+// The camera can see a diffuse receiver even when only the secondary
+// path intersects glass. Keep the same cosine and microfacet draws and
+// let Fresnel, refraction and TIR vary with each band's index (D99).
+float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,bool afterDiffuse=false) {
+    firstT=HY_INF;
+    float3 value=0;
+    uint bands=1u;
+    [loop]for(uint i=0u;i<bands;i++){
+        uint band=i==0u?1u:(i==1u?0u:2u);
+        TiMedia stack=media;
+        bool dispersed=hy_band_stack(stack,band);
+        float depth;
+        float3 rgb=hy_embedded_band(hit,m,v,stack,seed,layers,depth,afterDiffuse,band,dispersed);
+        if(i==0u){
+            firstT=depth;
+            if(!dispersed)return rgb;
+            bands=3u;
+        }
+        value[band]=rgb[band];
+    }
+    return value;
+}
+#endif

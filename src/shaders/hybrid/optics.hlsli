@@ -146,12 +146,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 #if HY_ENCLOSED
     TiMedia media=hy_camera_volumes();
 #if HY_DISPERSION
-    [loop]for(uint i=0u;i<media.depth;i++){
-        uint row=objects.Load(88u+80u*media.ids[i]);
-        float spread=read_image(0,int2(3,row)).w;
-        media.indices[i]=ti_band_ior(media.indices[i],spread,band);
-        dispersed=dispersed || spread>0;
-    }
+    dispersed=hy_band_stack(media,band);
 #endif
 #else
     TiMedia media=ti_media(1);
@@ -415,7 +410,13 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // normal or the media enclosing a particular point (D89).
         if(enclosed && !knownDiffuse && !follow && m.transmit==0 && any(hy_diffuse(m)>0) && m.back==0) {
             float unusedT;
+#if HY_DISPERSION
+            // The surrounding optical walk already selected this band.
+            direct+=hy_diffuse(m)*hy_embedded_band(h,m,v,media,hy_seed(p,0x936a870cu),maxCross-crossed,unusedT,
+                                                   false,band,dispersed);
+#else
             direct+=hy_diffuse(m)*hy_embedded(h,m,v,media,hy_seed(p,0x936a870cu),maxCross-crossed,unusedT);
+#endif
         }
 #endif
         uint address=0;
