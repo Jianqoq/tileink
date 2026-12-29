@@ -55,6 +55,8 @@ Path 每帧只生成一份引导。单样本路径使用相机抖动。启用多
 
 ## 材质与介质
 
+原生材质默认使用各介质的绝对折射率，按辐亮度模式换算透射能量。Blender 导出的单独 Glass BSDF 使用 `Workflow::GlassBsdf`，按每个表面的折射率比值和朝向求折射，透射权重不乘额外的折射率平方因子。介质栈仍按实例保存吸收路径。两种约定在嵌套边界、相机位于玻璃内部或射线没有穿出时会有差异。参见[来源 D91](research-credits.md)与[复现记录](snapshot-review.md#glass-node-conventions-and-the-tank)。
+
 [着色响应](../../src/shaders/sampling/scene/response.hlsli) 对介电反射使用视线与微表面半向量的夹角。用于提案的最小选择概率不参与能量分配。[GGX 表](../../src/native/scene3d/sampling/scene/energy.rs) 在进程内预计算一次，按 33 × 33 个视角和粗糙度节点，每格积分 4096 个可见法线。GPU 双线性查表，以方向缺失能量和余弦平均值形成 Kulla–Conty 型多散射项。金属按颜色补偿，介电层按剩余能量分配漫反射，清漆与绒面保留分层预算。各向异性补偿采用等效粗糙度，非 1.5 折射率使用近似调整。[实体玻璃补偿表](../../src/native/scene3d/sampling/scene/energy/dielectric.rs) 对方向损失的分段线性插值乘以余弦后精确积分，使掠射角附近的能量也计入双向归一化。薄膜、绒面和粗糙玻璃与 Cycles 的处理仍有差异。
 
 [介质栈](../../src/shaders/sampling/scene/media.hlsli) 支持八层闭合实体，以实例区分共享材质。最后进入者生效，离开埋藏的实体时只更新成员关系。相机反向检查最多 128 次交点。每个体应独立实例化，绕序一致。玻璃和液体分别设置折射率、厚度标记、衰减颜色和参考距离。根据实际世界距离执行 [Beer–Lambert 吸收](../../src/shaders/sampling/scene/medium_transport.hlsli)，体散射采用均匀介质、指数自由程与各向同性相函数。散射色为碰撞后的存活权重，散射距离为平均自由程。无穷距离关闭对应效果。当前不支持空间变化密度、各向异性相函数或光谱色散。

@@ -22,7 +22,7 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
             if(events==0u)break;
             events--;
             float3 h=hy_micro(m,v,u);
-            TiInterface event=ti_surface_boundary(media,hit.obj,(m.boundary&1u)!=0u,m.eta,volume,float((m.boundary&4u)<<2u));
+            TiInterface event=hy_boundary(media,hit.obj,m);
             eta=event.from_ior/event.to_ior;
             float cosT;
             float f=ti_glass_fresnel(volume?saturate(dot(v,h)):nv,eta,cosT);

@@ -134,6 +134,22 @@ mod source_tests {
     }
 
     #[test]
+    fn imported_glass_bsdf_keeps_its_interface_law_and_palette_key() {
+        let mut item: Instance=serde_json::from_value(serde_json::json!({
+            "id":1,"geometry":2,"model":vec![0.;16],
+            "material":{"count":3,"color":[1,1,1],"rough":0.,"metal":0,"spec":1,"glass":true,"ior":1.33}
+        })).unwrap();
+        let old = item.material_key();
+        assert_eq!(
+            item.appearance().workflow,
+            super::pbr::Workflow::MetallicRoughness
+        );
+        item.material.glass_bsdf = true;
+        assert!(old != item.material_key());
+        assert_eq!(item.appearance().workflow, super::pbr::Workflow::GlassBsdf);
+    }
+
+    #[test]
     fn palette_distinguishes_highlights_mip_bias_and_animated_lights() {
         let mut item: Instance = serde_json::from_value(serde_json::json!({
             "id": 9, "geometry": 3, "model": vec![0.;16],
@@ -336,6 +352,7 @@ impl Instance {
             spec_gloss,
             texture_lod_bias,
             glass,
+            glass_bsdf,
             transmission,
             thickness,
             open_interface,
@@ -382,7 +399,7 @@ impl Instance {
             .map(|v| v.map(f32::to_bits)),
             self.gpu_material,
             attenuation.map(|v| v.map(f32::to_bits)),
-            glass,
+            (glass, glass_bsdf),
             (
                 texture,
                 spec_gloss.map(|rgb| rgb.map(f32::to_bits)),

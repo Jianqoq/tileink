@@ -452,6 +452,15 @@ fn indirect_light_reaches_the_camera_only_after_a_mirror_bounce() -> Result<()> 
 
 #[test]
 fn overlapping_volumes_preserve_the_last_entered_medium() -> Result<()> {
+    check_layered_ior(pbr::Workflow::MetallicRoughness)
+}
+
+#[test]
+fn glass_bsdf_uses_the_authored_ratio_at_each_nested_boundary() -> Result<()> {
+    check_layered_ior(pbr::Workflow::GlassBsdf)
+}
+
+fn check_layered_ior(workflow: pbr::Workflow) -> Result<()> {
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -464,7 +473,8 @@ fn overlapping_volumes_preserve_the_last_entered_medium() -> Result<()> {
     }));
     let mesh = Mesh::new(&ctx, &v, &[0, 2, 1, 2, 0, 3, 4, 5, 6, 6, 7, 4])?;
     let chain = LodChain::new(&mesh);
-    let materials = [1.5, 1.33].map(|ior| pbr::Material {
+    let mut materials = [1.5, 1.33].map(|ior| pbr::Material {
+        workflow,
         ior,
         transmission: 1.,
         roughness: 0.,
@@ -476,12 +486,35 @@ fn overlapping_volumes_preserve_the_last_entered_medium() -> Result<()> {
     let mut paths = GpuPathSampler::new(&hits)?;
     let lights = GpuLights::new(&d, &[])?;
     hits.set_materials(&atlas, &materials)?;
-    for (inside, z, depth, expected) in [
-        (false, [0.1, 0.3], 2, [1.33, 1.33, 2.]),
+    let relative = workflow == pbr::Workflow::GlassBsdf;
+    let buried = if relative {
+        [1.5, 1., 2.]
+    } else {
+        [1.33, 1.33, 2.]
+    };
+    let cases = [
+        (
+            false,
+            [0.1, 0.3],
+            1,
+            if relative {
+                [1., 1.33, 1.]
+            } else {
+                [1.5, 1.33, 1.]
+            },
+        ),
+        (false, [0.1, 0.3], 2, buried),
         (false, [0.1, 0.3], 3, [1.33, 1., 1.]),
-        (true, [-0.4, -0.2], 0, [1.33, 1.33, 2.]),
+        (true, [-0.4, -0.2], 0, buried),
         (true, [-0.4, -0.2], 1, [1.33, 1., 1.]),
-    ] {
+    ];
+    // An unpaired boundary inside the outer slab obeys the same
+    // material convention but does not push the inner object.
+    for (index, (inside, z, depth, expected)) in cases.into_iter().chain([cases[0]]).enumerate() {
+        if index == cases.len() {
+            materials[1].open_interface = true;
+            hits.set_materials(&atlas, &materials)?;
+        }
         let planes = [0, 1].map(|j| pbr::Instance {
             motion_id: j as u64 + 1,
             geometry: &chain,

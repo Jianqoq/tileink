@@ -56,6 +56,12 @@ const SLOTS: usize = 20;
 pub enum Workflow {
     MetallicRoughness,
     SpecularGlossiness,
+    /// Glass BSDF as authored in Cycles (D91). The IOR is relative
+    /// across the face. The camera BSDF weights transmission by Fresnel
+    /// without the radiance index-squared conversion. Set transmission
+    /// and thickness as for other glass. The default workflow uses
+    /// absolute medium indices and radiance transport.
+    GlassBsdf,
     Unlit,
 }
 
@@ -97,7 +103,7 @@ pub struct RtxptGuides {
 }
 
 impl RtxptGuides {
-    // Above the five shading flags. These bits never select a BSDF.
+    // Bits 5..9 only guide reconstruction. Bit 10 selects Glass BSDF.
     const fn flags(self) -> u16 {
         ((self.dominant as u16) << 5)
             | ((self.block_motion as u16) << 7)
@@ -322,7 +328,11 @@ impl Material {
             self.metallic,
             self.roughness,
             self.cutoff.unwrap_or(-1.),
-            f32::from(u16::from(flags) | self.rtxpt.flags()),
+            f32::from(
+                u16::from(flags)
+                    | self.rtxpt.flags()
+                    | (u16::from(self.workflow == Workflow::GlassBsdf) << 10),
+            ),
         ];
         row[super::EMISSION_ROW] = color(self.emissive, self.emissive_strength);
         row[3] = [self.normal_scale, self.occlusion, self.ior, self.dispersion];

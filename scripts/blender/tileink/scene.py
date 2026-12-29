@@ -530,6 +530,8 @@ class SceneCache:
                     first[key] += (second[key] - first[key]) * weight
                 first["color"] = [x+(y-x)*weight for x,y in zip(first["color"], second["color"])]
                 first["glass"] = first["transmission"] > 0
+                if a.type != b.type:
+                    first.pop("glass_bsdf", None)
                 if second["glass"] and a.type != "BSDF_GLASS":
                     first["ior"] = second["ior"]
                 return first, opts
@@ -538,7 +540,9 @@ class SceneCache:
     def closure(self, obj, mat, node, images, result):
         if node and node.type == "BSDF_GLASS":
             inputs = node.inputs
-            result.update(color=list(inputs["Color"].default_value[:3]), glass=True,
+            # D91. An authored Glass BSDF gives the ratio across the
+            # face. Keep ordinary Principled and older snapshots separate.
+            result.update(color=list(inputs["Color"].default_value[:3]), glass=True, glass_bsdf=True,
                           transmission=1., alpha=1., metal=0., ior=max(1., inputs["IOR"].default_value),
                           rough=inputs["Roughness"].default_value)
             supported = self.maps(inputs, images, result)

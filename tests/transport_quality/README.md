@@ -104,6 +104,8 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | glass_dispersion_caustic | 从侧上方斜俯看。白光经狭缝照进透明三棱镜，在漫反射地面形成色散焦散。参考图使用 Cycles 5.3 Principled BSDF 的透射色散 |
 | indirect_wall_leak | 分隔墙两侧的间接照明，检查不透光隔板的漏光 |
 
+玻璃与水体的基准使用 Blender Glass BSDF，测试从同一材质定义选择相对界面折射率。带阿贝数的棱镜使用 Principled BSDF。保留原始折射率和相机位置，分别检查箱外、箱壁内部和水下的方向与通光量。见[折射率约定](../../docs/native/reference-transport.md#材质与介质)。
+
 当前 Tileink 3D 可设置色散材质参数，着色器尚未按波长改变折射率。Vulkan 的 `glass_prism` 和 `glass_dispersion` 在混合、路径 1 SPP 和路径 4 SPP 中对应 PNG 的哈希相同。这些场景保留此差异用于后续检查。测试运行成功只表示完成出图。
 
 ## 来源与实现

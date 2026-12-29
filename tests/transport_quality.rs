@@ -155,6 +155,11 @@ impl Object {
             Kind::Solid | Kind::Water | Kind::Mist | Kind::Absorb => {
                 mat.transmission = 1.;
                 mat.thickness = 1.;
+                // Match bake_transport.py's Glass closure. The Abbe prism
+                // uses Principled, and a scattering boundary has no glass.
+                if !matches!(self.kind, Kind::Mist) && self.abbe.is_none() {
+                    mat.workflow = pbr::Workflow::GlassBsdf;
+                }
                 if matches!(self.kind, Kind::Water) {
                     mat.ior = 1.333;
                 }

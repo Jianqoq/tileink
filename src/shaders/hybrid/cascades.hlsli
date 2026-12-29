@@ -169,7 +169,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
 #if HY_ENCLOSED
                 if(mirror)return;
                 bent=true;
-                TiInterface edge=ti_boundary(media,id.x,(m.boundary&1u)!=0u,m.eta,true);
+                TiInterface edge=hy_boundary(media,id.x,m);
                 // The exit belongs to a layer already paid for (D90).
                 uint charge=edge.op==2u?0u:1u;
                 if(charge>remaining)return;

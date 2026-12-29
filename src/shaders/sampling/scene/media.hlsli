@@ -67,6 +67,9 @@ float ti_stack_ior(TiMedia m,uint i){
 float ti_current_ior(TiMedia m){
     return m.depth>0u?ti_stack_ior(m,ti_media_top(m.depth)):m.exterior;
 }
+// See pbr::Workflow::GlassBsdf and D91. Independent of the five
+// reconstruction bits, which must never change transport.
+#define TI_GLASS_BSDF 1024u
 struct TiInterface {
     float from_ior,to_ior;
     uint op; // 0 thin, 1 enter, 2 exit, 3 inferred interior, 4 invalid
@@ -134,7 +137,7 @@ TiInterface ti_surface_boundary(TiMedia m,uint object_id,bool front,float ior,bo
     if(volume && (uint(flags)&16u)!=0u){
 #endif
         TiInterface t;
-        float outside=ti_current_ior(m);
+        float outside=(uint(flags)&TI_GLASS_BSDF)!=0u?1:ti_current_ior(m);
         t.from_ior=front?outside:ior;
         t.to_ior=front?ior:outside;
         t.op=3u;
@@ -142,7 +145,14 @@ TiInterface ti_surface_boundary(TiMedia m,uint object_id,bool front,float ior,bo
         return t;
     }
 #endif
-    return ti_boundary(m,object_id,front,ior,volume);
+    TiInterface t=ti_boundary(m,object_id,front,ior,volume);
+    // Stack membership still controls absorption. An authored relative
+    // ratio only changes the interface law, not the geometry or winding.
+    if(volume && (uint(flags)&TI_GLASS_BSDF)!=0u) {
+        t.from_ior=front?1:ior;
+        t.to_ior=front?ior:1;
+    }
+    return t;
 }
 bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
 #if !TI_SURFACE_ONLY && !TI_OPEN_ONLY

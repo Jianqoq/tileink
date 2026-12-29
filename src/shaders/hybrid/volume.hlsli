@@ -19,7 +19,7 @@ float3 hy_volume_visibility(TiMedia media,float3 o,TiEmitterRay r,uint2 from,flo
         if(m.live<=0 || m.transmit<=0 || m.metal==1 || m.rough>=0.08f)return 0;
         float3 t=m.color*((1-m.metal)*m.transmit);
         if((m.boundary&6u)==2u) {
-            TiInterface edge=ti_boundary(media,hit.obj,(m.boundary&1u)!=0,m.eta,true);
+            TiInterface edge=hy_boundary(media,hit.obj,m);
             if(edge.from_ior!=edge.to_ior || !ti_cross(media,edge,hit.obj))return 0;
         }else if((m.boundary&6u)==0u){
             float cosT;

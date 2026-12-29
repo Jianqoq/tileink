@@ -508,6 +508,32 @@ fn direct_point_light_crosses_off_axis_thin_sheets() -> Result<()> {
 }
 
 #[test]
+fn glass_bsdf_does_not_apply_the_radiance_jacobian_at_the_sensor() -> Result<()> {
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    // With a constant unit environment, reflected and transmitted
+    // energy sum to one even at a lone boundary in the Glass closure.
+    let light = sky(&d, &[])?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let surface = pbr::Material {
+        workflow: pbr::Workflow::GlassBsdf,
+        metallic: 0.,
+        transmission: 1.,
+        roughness: 0.,
+        thickness: 1.,
+        ior: 1.5,
+        double_sided: true,
+        ..Default::default()
+    };
+    let img = measure_mesh(&ctx, &d, surface, &light, &mesh, 64)?;
+    let mean = img.iter().map(|p| p[0]).sum::<f32>() / img.len() as f32;
+    assert!((mean - 1.).abs() < 0.02, "transmission {mean}");
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
 fn open_interfaces_refract_without_entering_the_same_volume_twice() -> Result<()> {
     let surface = pbr::Material {
         metallic: 0.,
@@ -1086,9 +1112,17 @@ fn rtxpt_stratifies_one_glass_path_per_camera_sample() -> Result<()> {
     upload.wait()?;
     let mesh = Mesh::new(&ctx, &vertices(), &[0, 2, 1, 2, 0, 3])?;
     let chain = LodChain::new(&mesh);
-    // A red sky reflected over a green receiver. Inspect HDR *before* RR:
-    // a single path must contain only the selected continuation at 1 SPP.
-    for (ior, roughness) in [(1.5_f32, 0.), (1.5, 0.02), (3., 0.)] {
+    // A reflected red object requires an actual continuation. In contrast,
+    // the guide has already integrated a perfect reflection into a red sky
+    // (bistro-curtain.md). That exact term survives even at 1 SPP.
+    for (ior, roughness, direct_sky) in [
+        (1.5_f32, 0., false),
+        (1.5, 0.02, false),
+        (3., 0., false),
+        (1.5, 0., true),
+        (3., 0., true),
+        (1.5, 0.02, true),
+    ] {
         let materials = [
             pbr::Material {
                 color: [1.; 4],
@@ -1104,15 +1138,21 @@ fn rtxpt_stratifies_one_glass_path_per_camera_sample() -> Result<()> {
                 workflow: pbr::Workflow::Unlit,
                 ..Default::default()
             },
+            pbr::Material {
+                color: [1., 0., 0., 1.],
+                workflow: pbr::Workflow::Unlit,
+                double_sided: true,
+                ..Default::default()
+            },
         ];
-        let instances = [0, 1].map(|i| pbr::Instance {
+        let instances = [0, 1, 2].map(|i| pbr::Instance {
             motion_id: i + 1,
             material: i as usize,
             geometry: &chain,
-            model: Mat4::from_translation(Vec3::Z * (0.25 + i as f32 * 0.25)),
+            model: Mat4::from_translation(Vec3::Z * [0.25, 0.5, -0.25][i as usize]),
         });
         let scene = pbr::Scene {
-            instances: &instances,
+            instances: &instances[..if direct_sky { 2 } else { 3 }],
             materials: &materials,
             atlas: &atlas,
             msaa: Msaa::Off,
@@ -1148,17 +1188,27 @@ fn rtxpt_stratifies_one_glass_path_per_camera_sample() -> Result<()> {
         } else {
             (0. ..0.001).contains(&one[0])
         };
-        assert!(
-            ((one[0] - 2. * f).abs() < 0.002 && one[1] == 0.
-                || direct_only && (one[1] - 2. * (1. - f)).abs() < 0.002)
-                && one[2] == 0.
-                && one[3] == 1.,
-            "roughness {roughness}, single path: {one:?}"
-        );
+        if direct_sky && roughness == 0. {
+            assert!(
+                (one[0] - f).abs() < 0.002
+                    && (one[1] - (1. - f)).abs() < 0.002
+                    && one[2] == 0.
+                    && one[3] == 1.,
+                "exact sky with one transmitted continuation {ior}: {one:?}"
+            );
+        } else {
+            assert!(
+                ((one[0] - 2. * f).abs() < 0.002 && one[1] == 0.
+                    || direct_only && (one[1] - 2. * (1. - f)).abs() < 0.002)
+                    && one[2] == 0.
+                    && one[3] == 1.,
+                "roughness {roughness}, single path: {one:?}"
+            );
+        }
         options.rays.samples = 4;
         transport.render(view, &hits, &lights, options)?.wait()?;
         let four = d.read_f32(transport.output().unwrap())?[4];
-        // Four draws contain both first-interface outcomes twice.
+        // Four draws use two strata per lobe or reuse the known sky.
         // Their mean recovers the physical reflected/transmitted energy.
         assert!(
             (four[0] - f).abs() < 0.002

@@ -31,6 +31,8 @@ pub(super) struct Surface {
     // optionally modulated by Surface.rgb with gloss in Surface.a.
     pub(super) spec_gloss: Option<[f32; 3]>,
     pub(super) glass: bool,
+    #[serde(default)]
+    pub(super) glass_bsdf: bool,
     pub(super) transmission: Option<f32>,
     pub(super) thickness: Option<f32>,
     #[serde(default)]
@@ -114,6 +116,8 @@ impl Surface {
             specular_color: self.spec_gloss.unwrap_or([1.; 3]),
             workflow: if self.spec_gloss.is_some() {
                 pbr::Workflow::SpecularGlossiness
+            } else if self.glass_bsdf {
+                pbr::Workflow::GlassBsdf
             } else {
                 pbr::Workflow::MetallicRoughness
             },

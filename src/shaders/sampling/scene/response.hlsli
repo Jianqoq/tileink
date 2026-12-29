@@ -104,9 +104,11 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
             response+=matte;
         }
         if(l.glass>0){
-            float eta2=l.thin!=0u?1:l.eta*l.eta;
+            float eta2=l.thin!=0u || (uint(m[1].w)&TI_GLASS_BSDF)!=0u?1:l.eta*l.eta;
             // The visible-normal sampler includes the Fresnel split and
-            // refraction Jacobian. Radiance additionally changes by eta^2.
+            // refraction Jacobian. Absolute radiance also changes by eta^2.
+            // The relative Glass closure reports BSDF/PDF without that
+            // conversion, including on the rough residual below (D91).
             if(atom){
                 float f=l.eta==1?0:ti_interface_f(l,v.z);
                 response+=l.glass*(1-f)*eta2*base;
@@ -119,7 +121,11 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
     }
 #if !TI_SURFACE_ONLY
     if(!atom && l.residual>0 && dot(g,dir)*d.z>0)
-        response+=l.glass*ti_glass_multiple(l,d.z,alpha)*(d.z<0?base:1);
+    {
+        float3 tint=d.z<0?base:1;
+        if(d.z<0 && (uint(m[1].w)&TI_GLASS_BSDF)!=0u)tint/=l.eta*l.eta;
+        response+=l.glass*ti_glass_multiple(l,d.z,alpha)*tint;
+    }
 #endif
     return response;
 }

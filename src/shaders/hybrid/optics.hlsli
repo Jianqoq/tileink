@@ -170,7 +170,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 #endif
         float nv=saturate(dot(m.n,v)),vh=saturate(dot(v,micro));
         bool front=(m.boundary&1u)!=0u,volume=(m.boundary&2u)!=0u;
-        TiInterface edge=ti_surface_boundary(media,h.obj,front,m.eta,volume,float((m.boundary&4u)<<2u));
+        TiInterface edge=hy_boundary(media,h.obj,m);
         float eta=edge.from_ior/edge.to_ior;
         float cosT;
         float f=ti_glass_fresnel(volume?vh:nv,eta,cosT);
