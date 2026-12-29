@@ -2,7 +2,7 @@
 // Thin transparent layers, nested media and reflected paths share the
 // same interface and visible-normal sampling code as full path tracing.
 float3 hy_micro(HySurface m,float3 v,float2 xi) {
-    if(m.rough<0.001f)return m.n;
+    if(hy_delta(m))return m.n;
     float3 t=hy_axis(m.n),b=cross(m.n,t);
     float s,c;sincos(2*HY_PI*xi.y,s,c);
     float3 h=ti_visible_normal(float3(dot(v,t),dot(v,b),max(1e-6f,dot(v,m.n))),

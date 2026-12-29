@@ -62,6 +62,65 @@ fn modes(device: &SamplingDevice) -> Vec<Intersection> {
     v
 }
 
+/// A point source has no projected area in a perfect mirror. In
+/// particular, the minimum width of a GGX lobe must not create one.
+#[test]
+fn hybrid_delta_mirror_does_not_widen_a_point_light() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let target = ctx.create_texture(33, 33)?;
+    let light = Light::new(
+        LightKind::Point {
+            position: [0., 0., 1.],
+        },
+        [1.; 3],
+    );
+    for intersection in modes(&device) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut radiance = |metallic: f32, roughness: f32| -> Result<f32> {
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &[pbr::Material {
+                    metallic,
+                    roughness,
+                    ..matte()
+                }],
+                instances: &[pbr::Instance {
+                    geometry: &chain,
+                    motion_id: 1,
+                    material: 0,
+                    model: Mat4::IDENTITY,
+                }],
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            let cfg = Settings {
+                intersection,
+                environment: [0.; 3],
+                ..direct_only()
+            };
+            renderer
+                .render(&scene, &target, View::default(), cfg, &[light])?
+                .wait()?;
+            Ok(device.read_f32(renderer.linear().unwrap())?[16 * 33 + 16][0])
+        };
+        let mirror = radiance(1., 0.)?;
+        let glossy = radiance(1., 0.35)?;
+        let diffuse = radiance(0., 0.)?;
+        assert!(
+            mirror < 1e-6 && glossy > 0.1 && diffuse > 0.1,
+            "{intersection:?}: mirror {mirror}, glossy {glossy}, diffuse {diffuse}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hybrid_metal_fraction_blends_responses_once() -> Result<()> {
     let ctx = graphics::context()?;

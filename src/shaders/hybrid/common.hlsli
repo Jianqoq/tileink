@@ -213,6 +213,9 @@ float3 hy_interface(HySurface m,float cosine,float glass,float reflectance) {
 float3 hy_interface(HySurface m,float cosine) {
     return hy_interface(m,cosine,0,0);
 }
+bool hy_delta(HySurface m) {
+    return m.rough<0.001f;
+}
 bool hy_trace_specular(HySurface m) {
     return TI_RAW(21u).w!=0u && m.rough<=asfloat(TI_RAW(20u).y) && m.live>0;
 }
@@ -249,9 +252,9 @@ float3 hy_lobes(HySurface m,float3 v,float3 l,bool specular,out float3 unitLight
     unitLight=(nl*(1-m.back)/HY_PI)*(1-dielectric);
     return specular?(nl*D*V)*F:0;
 }
-float3 hy_response(HySurface m,float3 v,float3 l) {
+float3 hy_response(HySurface m,float3 v,float3 l,bool specular=true) {
     float3 unitLight;
-    float3 glossy=hy_lobes(m,v,l,true,unitLight);
+    float3 glossy=hy_lobes(m,v,l,specular,unitLight);
     return glossy+hy_diffuse(m)*unitLight;
 }
 // A sharp primary always has its own ray and an initialized optical

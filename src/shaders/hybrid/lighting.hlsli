@@ -141,7 +141,11 @@ float3 hy_emitter_lobes(HySurface m,float3 v,TiEmitterRay r,bool continuation,ou
     // emitters. Keep that energy in the specular reconstruction signal.
     // Virtual lights and secondary receivers still need specular NEE.
     bool visibleSource=r.endpoint.x!=~0u || (r.distance_to_light>=HY_INF && r.density>0);
-    bool specular=continuation || !visibleSource || !hy_trace_specular(m);
+    // The smooth branch in hy_micro is a delta. A delta light has no
+    // solid-angle footprint to integrate against it (D79). The GGX
+    // numerical floor would turn point lights into bright disks.
+    bool specular=(!hy_delta(m) || r.density>0) &&
+                  (continuation || !visibleSource || !hy_trace_specular(m));
     float3 glossy=hy_lobes(m,v,r.direction,specular,unitLight);
     float3 flux=hy_incident(r);
     unitLight*=flux;
@@ -268,7 +272,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
     if(any(HY_RADIANCE>0)) {
         float3 d=hy_sun_direction(hy_draw(seed));
         float3 light;
-        float3 glossy=hy_lobes(m,v,d,true,light);
+        float3 glossy=hy_lobes(m,v,d,!hy_delta(m) || HY_SUN.w>0,light);
         float3 rgb=HY_RADIANCE*(glossy+albedo*light);
         if(any(rgb>0)){
             TiEmitterRay sun=(TiEmitterRay)0;

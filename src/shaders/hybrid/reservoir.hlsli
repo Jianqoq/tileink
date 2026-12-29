@@ -264,7 +264,7 @@ void hy_direct(uint2 p) {
         if(any(HY_RADIANCE>0)) {
             uint seed=hy_seed(p,0xfd42a31u);
             float3 d=hy_sun_direction(hy_draw(seed));
-            key=hy_response(m,eye,d)*HY_RADIANCE;
+            key=hy_response(m,eye,d,!hy_delta(m) || HY_SUN.w>0)*HY_RADIANCE;
             if(any(key>0))shadow=hy_shadow(pos,d,id,m.g);
         }
 #if HY_LOCAL_SAMPLES
