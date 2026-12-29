@@ -604,6 +604,7 @@ impl GpuReferenceTracer {
             // Thin sheets can transmit without owning a volume. Check
             // the entire palette, including secondary-only surfaces.
             opaque: standalone && !palette.has_transmission && !palette.has_solids,
+            thin_glass: palette.has_thin_glass,
             // Thin diffuse sheets can require two-sided light sampling even
             // when no surface in the palette supports glossy transmission.
             diffuse_only_transmission: local_lighting

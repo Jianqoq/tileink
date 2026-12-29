@@ -13,7 +13,7 @@
 // A single binary cutout makes visibility zero or one, including thin
 // sheets. In dense cutouts most light connections can be blocked. Test
 // visibility before evaluating the direct BSDF and MIS in these kernels.
-#if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY
+#if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY && !TI_PATH_SHEETS
 #if !defined(__spirv__) || TI_FUSED_LOCAL || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
 #define TI_VISIBILITY_FIRST 1
 #endif
@@ -625,7 +625,7 @@ float3 ti_reference(
 #if TI_NEE_FEEDBACK
             ti_at_vertex(bounce,true);
 #endif
-            TiConnection c=ti_connect(hit,true,true,p,bounce,index,(TiLobes)0,0);
+            TiConnection c=ti_connect(hit,true,true,p,bounce,index,(TiLobes)0,0,0,ti_current_ior(media));
             x.pdf=0.079577471546f;
             if(c.weight>0){
                 float3 direct=beta*x.pdf*ti_incident(c,x.pdf,v);
@@ -894,7 +894,9 @@ float3 ti_reference(
                && !(l.glass==1 && l.alpha.y==0)
 #endif
             ){
-#if TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)
+#if TI_PATH_SHEETS
+                c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view,departure,ti_current_ior(media));
+#elif TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)
                 c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view);
 #elif TI_INLINE_PATH
                 {
@@ -957,7 +959,7 @@ float3 ti_reference(
 #endif
                 nee=contribution;
 #else
-#if TI_INLINE_PATH
+#if TI_INLINE_PATH && !TI_PATH_SHEETS
 #if TI_VISIBILITY_FIRST
                 float visibility=any(contribution>0)?1.0f:0.0f;
 #else
@@ -1104,7 +1106,7 @@ float3 ti_reference(
 #if !TI_HIT_DRIVEN
             if(any(nee>0))nee*=ti_surface_visibility(hit,c.ray);
 #endif
-#else
+#elif !TI_PATH_SHEETS
             if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
 #endif
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)

@@ -32,6 +32,7 @@ pub(super) struct Evaluation {
     pub has_closed_volumes: bool,
     pub has_transmission: bool,
     pub has_glass: bool,
+    pub has_thin_glass: bool,
     pub standard: bool,
     pub simple_lobes: bool,
     pub no_scattering: bool,
@@ -807,6 +808,9 @@ impl Evaluation {
                 .iter()
                 .any(|m| m.thickness > 0. && !m.open_interface),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
+            has_thin_glass: materials
+                .iter()
+                .any(|m| m.transmission > 0. && m.thickness == 0.),
             rough_base: base_map_only && materials.iter().all(rough_reflector),
             white_specular: atlas.program.is_none()
                 && (base_map_only || core_maps)

@@ -258,10 +258,12 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
 #endif
 // The queued integrator has a complete set of surface attributes here.
 // Only use hardware acceptance where shadow coverage is provably binary.
+#if !TI_PATH_SHEETS
 #if (TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)) && defined(TI_DIRECT_MASK) && !TI_REUSE_EDGES && (defined(TI_OPAQUE_SCENE) || TI_BLOCK_CUTOUTS)
 #define TI_SURFACE_OFFSET 1
 #elif TI_REUSE_GUIDES && !TI_REUSE_EDGES && TI_POINT_CUTOUTS && !defined(TI_NEE_EXCLUSIONS)
 #define TI_SURFACE_OFFSET 1
+#endif
 #endif
 // DXIL can keep the first triangle live until attribute interpolation.
 // On the single-dispatch SPIR-V path the extra live state costs more.
@@ -418,7 +420,13 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
     float slope=dot(area,d);
     return slope<0 && -slope*t<=dot(abs(area),abs(o))*2.38418579e-7f;
 }
-#if HY_SHEET_GUIDES
+#if TI_PATH_SHEETS
+struct TiShadowSheet {
+    float exterior;
+    float3 tint;
+};
+float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 direction,float distance,float exterior);
+#elif HY_SHEET_GUIDES
 struct TiShadowSheet {
     uint instance;
     float3 tint;
@@ -538,7 +546,7 @@ bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
 }
 // The endpoints are known triangles. Discard only those primitives instead of
 // shortening the segment by a distance that can also discard thin blockers.
-#if HY_SHEET_GUIDES
+#if HY_SHEET_GUIDES || TI_PATH_SHEETS
 float ti_trace_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,
                              float3 departure,bool scattering,bool direct_light,inout TiShadowSheet sheet){
 #else
@@ -577,7 +585,13 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #endif
             float2 uv=q.CandidateTriangleBarycentrics();
             if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
-#if HY_SHEET_GUIDES
+#if TI_PATH_SHEETS
+            if(sheet.exterior>0){
+                sheet.tint*=ti_path_sheet_filter(id,uv,v,t,sheet.exterior);
+                if(!any(sheet.tint>0))return 0;
+                continue;
+            }
+#elif HY_SHEET_GUIDES
             if(id.x==sheet.instance){
                 sheet.tint*=ti_shadow_sheet_filter(id,uv,a+t*v,v,t);
                 if(!any(sheet.tint>0))return 0;
@@ -604,10 +618,14 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #endif
 #undef TI_BINARY_SEGMENT
 }
-#if HY_SHEET_GUIDES
+#if HY_SHEET_GUIDES || TI_PATH_SHEETS
 float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,
                        float3 departure=0,bool scattering=false,bool direct_light=false){
+#if TI_PATH_SHEETS
+    TiShadowSheet sheet=(TiShadowSheet)0;
+#else
     TiShadowSheet sheet=ti_shadow_sheet(~0u);
+#endif
     return ti_trace_transmittance(a,v,lo,hi,from_id,to_id,mask,departure,scattering,direct_light,sheet);
 }
 #endif

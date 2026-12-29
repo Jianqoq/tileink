@@ -111,6 +111,7 @@ pub(super) struct Features {
     pub progressive: bool,
     pub opaque: bool,
     pub diffuse_only_transmission: bool,
+    pub thin_glass: bool,
     pub adaptive: bool,
     pub compact: bool,
     pub blue: bool,
@@ -610,6 +611,7 @@ pub(super) fn kernel(
         progressive,
         opaque,
         diffuse_only_transmission,
+        thin_glass,
         adaptive,
         compact,
         blue,
@@ -1024,6 +1026,9 @@ pub(super) fn kernel(
     if diffuse_only_transmission {
         specialization.push_str("#define TI_NO_GLASS 1\n");
     }
+    if thin_glass {
+        specialization.push_str("#define TI_PATH_SHEETS 1\n");
+    }
     if vertex_fetch != VertexFetch::General {
         specialization.push_str("#define TI_UNIFORM_POSE_STRIDE 1\n");
     }
@@ -1235,6 +1240,7 @@ mod tests {
             progressive: true,
             opaque: false,
             diffuse_only_transmission: false,
+            thin_glass: false,
             distant: false,
             single_sun: false,
             standard: false,

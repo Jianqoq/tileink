@@ -1,0 +1,18 @@
+# Visual snapshot review
+
+Start at `3f94121d` on the 3D branch. The [gallery](../../tests/transport_quality/README.md) uses unchanged 8192 SPP denoised Cycles PNGs. Compare all 67 scenes and 416 outputs, including separate LOD poses and alpha traversal. For 1,712 SVG pairs, inspect composition on black and white (V4, B2 in [credits](../../CREDITS.md)). Figures below are local mean absolute differences in displayed 8-bit RGB channels. Inspect small patches too, since a small bright object has little effect on the mean. These are review aids, not acceptance thresholds or perceptual scores ([D76](research-credits.md)).
+
+## Direct light through thin sheets
+
+At a diffuse receiver behind glass the light connection terminated on a covered triangle even though camera transport allowed that same sheet to transmit. A point light has zero chance of being found by a random continuation. A separate off-axis source test now checks the unfiltered RGB ratios for zero, one and two sheets and an opaque blocker. The camera sees no glass in that check.
+
+Apply coverage, tint and the two-interface Fresnel transmission at actual intersections for delta and direct-only sources. Leave solid refraction and paths already reachable by continuation to their own strategies, avoiding a second contribution. This is a straight-through sheet model, without an angular blur approximation for rough solids. See [D57, D59 and D77](research-credits.md). The implementation is independent.
+
+| Scene | DX12 1 SPP | Vulkan 1 SPP | DX12 4 SPP | Vulkan 4 SPP |
+| --- | ---: | ---: | ---: | ---: |
+| pane | 72.84 → 0.47 | 72.84 → 0.47 | 72.85 → 0.40 | 72.85 → 0.40 |
+| tint | 55.44 → 0.40 | 55.44 → 0.40 | 55.44 → 0.28 | 55.44 → 0.28 |
+| blocked | 69.39 → 0.50 | 69.39 → 0.50 | 69.40 → 0.39 | 69.40 → 0.39 |
+| layers | 69.11 → 1.17 | 69.11 → 1.17 | 69.10 → 0.42 | 69.10 → 0.42 |
+
+The same release capture left paper, coated, stripes and slide byte-identical on both backends. The real blocker and its shadow remain visible. Hybrid has a separate path for the receiver behind a sheet.
