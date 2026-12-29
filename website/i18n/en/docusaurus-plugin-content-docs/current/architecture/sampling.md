@@ -18,6 +18,8 @@ Hybrid, Path and progressive Reference support RGB dispersion through closed die
 
 Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
 
+Guides follow successive perfect mirrors to a diffuse receiver and unfold position, normal and motion in reverse order. Emissive or rough reflectors keep their optical path.
+
 For a diffuse object inside rough glass, four stratified samples of the first diffuse direction reduce grain from infrequent emitter hits. These continuations cost extra only on affected paths. Directly seen emitters retain the refractive guide.
 
 Hybrid traces both lobes of a rough closed dielectric. When the two lobes share a specular filter, its footprint accounts for refraction and uses the nearer valid hit distance.

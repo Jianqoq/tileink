@@ -3525,6 +3525,15 @@ fn hybrid_glossy_cap_preserves_flux_and_suppresses_outliers() -> Result<()> {
 /// The mirror and its depth are constant during the entire sequence.
 #[test]
 fn hybrid_mirror_follows_a_moving_hidden_receiver() -> Result<()> {
+    moving_receiver(false)
+}
+
+#[test]
+fn hybrid_two_mirrors_follow_a_moving_hidden_receiver() -> Result<()> {
+    moving_receiver(true)
+}
+
+fn moving_receiver(turn: bool) -> Result<()> {
     let ctx = graphics::context()?;
     let dev = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -3548,12 +3557,28 @@ fn hybrid_mirror_follows_a_moving_hidden_receiver() -> Result<()> {
             roughness: 0.,
             ..matte()
         },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            roughness: 0.,
+            metallic: 1.,
+            ..matte()
+        },
     ];
     let key = Light::new(
         LightKind::Directional {
-            direction: [0., 0., 1.],
+            // A key along the fold plane cannot be blocked by the
+            // secondary mirror. Keep the same incident irradiance.
+            direction: if turn {
+                [
+                    0.,
+                    -std::f32::consts::FRAC_1_SQRT_2,
+                    std::f32::consts::FRAC_1_SQRT_2,
+                ]
+            } else {
+                [0., 0., 1.]
+            },
         },
-        [std::f32::consts::PI; 3],
+        [std::f32::consts::PI * if turn { std::f32::consts::SQRT_2 } else { 1. }; 3],
     );
     let target = ctx.create_texture(144, 96)?;
     for intersection in modes(&dev) {
@@ -3575,7 +3600,7 @@ fn hybrid_mirror_follows_a_moving_hidden_receiver() -> Result<()> {
             ..direct_only()
         };
         let mut check = |x: f32| -> Result<f32> {
-            let instances = [(0., 0., 1.), (0., 9., 4.), (x, 5., 0.2)]
+            let mut instances = [(0., 0., 1.), (0., 9., 4.), (x, 5., 0.2)]
                 .into_iter()
                 .enumerate()
                 .map(|(material, (x, z, scale))| pbr::Instance {
@@ -3586,6 +3611,25 @@ fn hybrid_mirror_follows_a_moving_hidden_receiver() -> Result<()> {
                         * Mat4::from_scale(Vec3::splat(scale)),
                 })
                 .collect::<Vec<_>>();
+            if turn {
+                // Fold the same chart through a mirror behind the eye.
+                // Its normal (0,1,1) maps the +Z camera bounce to -Y.
+                let bend = 3.5 * Vec3::Z;
+                let fold = Mat4::from_translation(bend)
+                    * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2)
+                    * Mat4::from_translation(-bend);
+                for card in &mut instances[1..] {
+                    card.model = fold * card.model;
+                }
+                instances.push(pbr::Instance {
+                    geometry: &chain,
+                    material: 3,
+                    motion_id: 4,
+                    model: Mat4::from_translation(bend)
+                        * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_4)
+                        * Mat4::from_scale(Vec3::splat(3.)),
+                });
+            }
             let scene = pbr::Scene {
                 atlas: &atlas,
                 materials: &materials,

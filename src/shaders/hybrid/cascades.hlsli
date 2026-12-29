@@ -131,7 +131,6 @@ float3 hy_old_plane(float3 pointNow,float3 n,float4 face,out float3 anchor,inout
     valid=valid && a && b && c && dot(normal,normal)>1e-20f;
     return hy_unit(normal,n);
 }
-#if HY_ENCLOSED
 // Unfold in reverse optical order (D104). Append x - 2*n*(dot(x,n)-d)
 // on the right, leaving the product of earlier turns on the left.
 void hy_append_mirror(inout float3x3 r,inout float3 offset,float4 plane) {
@@ -140,7 +139,6 @@ void hy_append_mirror(inout float3x3 r,inout float3 offset,float4 plane) {
     r[1]=reflect(r[1],plane.xyz);
     r[2]=reflect(r[2],plane.xyz);
 }
-#endif
 void hy_rear_probe(uint2 p,HySurface pane) {
     TI_STORE(p,float4(0,0,0,0));
     float3 start=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
@@ -168,14 +166,21 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     from.normal=m.g;from.position=start;
     from.t=length(start-HY_CAMERA);
     uint glossSeed=hy_seed(p,0xa1c569afu);
+#endif
     float3x3 rotation=float3x3(1,0,0,0,1,0,0,0,1),priorRotation=rotation;
     float3 offset=0,priorOffset=0;
     bool planesValid=true,turned=false;
-#endif
     [loop]for(uint event=0u;;event++) {
         if(event>=HY_OPTICAL_BOUNCES || dot(v,m.g)<=0)return;
         float eta=1;
         if(bounce) {
+            if(event>0u){
+                float3 oldAnchor;
+                float3 oldN=hy_old_plane(start,m.n,float4(id,hit.uv),oldAnchor,planesValid);
+                hy_append_mirror(priorRotation,priorOffset,float4(oldN,dot(oldN,oldAnchor)));
+                hy_append_mirror(rotation,offset,float4(m.n,dot(m.n,start)));
+                turned=true;
+            }
             beta*=hy_interface(m,dot(m.n,v));
             v=reflect(v,m.n);
             if(dot(v,m.g)>=0)return;
@@ -241,7 +246,10 @@ void hy_rear_probe(uint2 p,HySurface pane) {
 #endif
         cone=ti_advance_cone(cone,hit.t,m.rough*m.rough,eta);
         m=hy_decode(hit,v,false,cone.x);
-        if(m.transmit==0 || !hy_rear_candidate(m) || any(m.emission>0))break;
+        // D107. In a pure reflection chain, a physical mirror can be
+        // behind the eye. Only the unfolded point needs a camera depth.
+        bounce=mirror && m.metal==1 && m.transmit==0 && hy_delta(m) && hy_trace_specular(m);
+        if(any(m.emission>0) || (!bounce && (m.transmit==0 || !hy_rear_candidate(m))))break;
         start=hit.position;
 #if HY_ENCLOSED
         from=hit;
@@ -251,7 +259,10 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     // Shade in world space, guide in camera space. A real point behind
     // the eye can have a valid, positive-depth virtual image (M1).
     if(bent)m.depth=hy_project(12u,anchor+ray*apparent).w;
-    if(mirror)m.depth=hy_project(12u,anchor+reflect(hit.position-anchor,pane.n)).w;
+    if(mirror){
+        float3 image=turned?mul(rotation,hit.position)+offset:hit.position;
+        m.depth=hy_project(12u,anchor+reflect(image-anchor,pane.n)).w;
+    }
     float3 albedo=hy_diffuse(m);
     if(m.live<=0 || m.transmit>0 || m.back>0 || any(m.emission>0) || !any(albedo>0) ||
        m.depth<=0 || m.depth>=HY_NRD_RANGE || ti_luma(m.f0)>=ti_luma(albedo))return;
@@ -292,15 +303,15 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     }
     bool valid;
     float3 previous=hy_previous_point(hit,valid);
-#if HY_ENCLOSED
     if(turned){
-        float3 motion=(mul(priorRotation,previous)+priorOffset)-(mul(rotation,hit.position)+offset);
-        previous=anchor+ray*apparent+motion;
+        float3 image=mul(priorRotation,previous)+priorOffset;
+        if(bent){
+            float3 motion=image-(mul(rotation,hit.position)+offset);
+            previous=anchor+ray*apparent+motion;
+        }else previous=image;
         m.n=mul(rotation,m.n);
         valid=valid && planesValid;
-    }else
-#endif
-    if(bent)previous+=anchor+ray*apparent-hit.position;
+    }else if(bent)previous+=anchor+ray*apparent-hit.position;
     if(mirror){
         float3 oldAnchor;
         float3 oldN=hy_old_plane(anchor,pane.n,face,oldAnchor,valid);
