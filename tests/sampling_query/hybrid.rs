@@ -4123,9 +4123,10 @@ fn check_internal_turns(dispersion: f32, path: bool) -> Result<()> {
         // D104. The same two internal turns now end at a matte card.
         // A small offset area light produces a spatially smooth signal.
         let materials = [materials[0].clone(), matte(), materials[1].clone()];
+        let [block_instance, card_instance] = instances;
         let instances = [
-            pbr::Instance { ..instances[0] },
-            pbr::Instance { ..instances[1] },
+            block_instance,
+            card_instance,
             pbr::Instance {
                 material: 2,
                 motion_id: 3,
@@ -4137,7 +4138,10 @@ fn check_internal_turns(dispersion: f32, path: bool) -> Result<()> {
         let scene = pbr::Scene {
             materials: &materials,
             instances: &instances,
-            ..scene
+            atlas: &atlas,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 4,
         };
         let target = ctx.create_texture(96, 64)?;
         for intersection in modes(&dev) {
@@ -4167,7 +4171,7 @@ fn check_internal_turns(dispersion: f32, path: bool) -> Result<()> {
             let pixels = dev.read_f32(renderer.linear().unwrap())?;
             let mut signal = 0.;
             let mut difference = 0.;
-            for row in pixels.chunks_exact(96).skip(8).take(48) {
+            for row in pixels.as_chunks::<96>().0.iter().skip(8).take(48) {
                 for pair in row[12..84].windows(2) {
                     signal += pair[0][0];
                     difference += (pair[0][0] - pair[1][0]).abs();
@@ -5875,6 +5879,125 @@ fn hybrid_frosted_emitter_keeps_its_transmitted_width() -> Result<()> {
                     "{intersection:?} red={red} strip={profile:?}"
                 );
             }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// A coplanar lamp lights a matte card by internal reflection in rough
+/// glass. The receiver is almost flat in a narrow horizontal strip.
+/// Measure signal and local differences on the still and moving view.
+#[test]
+fn hybrid_frosted_diffuse_receiver_keeps_smooth_indirect_light() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let glass = interface_box(&ctx)?;
+    let quad = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let block = LodChain::new(&glass);
+    let panel = LodChain::new(&quad);
+    let materials = [
+        pbr::Material {
+            transmission: 1.,
+            specular: 1.,
+            ior: 1.5,
+            thickness: 2.,
+            roughness: 0.24,
+            ..matte()
+        },
+        matte(),
+        pbr::Material {
+            emissive: [1.; 3],
+            emissive_strength: 5.,
+            color: [0., 0., 0., 1.],
+            ..matte()
+        },
+    ];
+    let instances = [
+        pbr::Instance {
+            geometry: &block,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        },
+        pbr::Instance {
+            geometry: &panel,
+            motion_id: 2,
+            material: 1,
+            model: Mat4::from_translation(Vec3::new(0., -0.22, 0.8))
+                * Mat4::from_scale(Vec3::new(0.21, 0.15, 1.)),
+        },
+        pbr::Instance {
+            geometry: &panel,
+            motion_id: 3,
+            material: 2,
+            model: Mat4::from_translation(Vec3::new(0., 0.73, 0.8))
+                * Mat4::from_scale(Vec3::new(0.075, 0.044, 1.)),
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let target = ctx.create_texture(160, 96)?;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut cfg = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                capacity: 1024,
+                ..Default::default()
+            },
+            specular: Denoiser::Nrd,
+            diffuse: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                transmission_layers: 2,
+                ..Default::default()
+            }),
+            environment: [0.; 3],
+            ..direct_only()
+        };
+        cfg.filters.nrd.common.frame_time_ms = 16.;
+        for frame in 0..36 {
+            let eye = Vec3::new(0.015 * (frame - 29).max(0) as f32, 0., 3.);
+            let view = View {
+                camera: glam::camera::rh::view::look_to_mat4(eye, -Vec3::Z, Vec3::Y),
+                vertical_fov: 0.5,
+                ..View::default()
+            };
+            renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
+            if renderer.report().unwrap().specular != Denoiser::Nrd {
+                assert!(std::env::var_os("TILEINK_REQUIRE_NRD_CONTROLS").is_none());
+                break;
+            }
+            if frame != 29 && frame != 35 {
+                continue;
+            }
+            let image = dev.read_f32(renderer.linear().unwrap())?;
+            let mut energy = 0.;
+            let mut changes = 0.;
+            for row in &image.as_chunks::<160>().0[39..57] {
+                for pair in row[56..105].windows(2) {
+                    energy += pair[0][0];
+                    changes += (pair[1][0] - pair[0][0]).abs();
+                }
+            }
+            let mean = energy / (18. * 48.);
+            let normalized = changes / energy;
+            // Reject both a black receiver and visible grain on a
+            // continuous, single-material patch (D106).
+            assert!(
+                (0.06..0.25).contains(&mean) && normalized < 0.015,
+                "{intersection:?} frame {frame} mean {mean} relative difference {normalized}"
+            );
         }
     }
     ctx.check_validation()?;

@@ -355,7 +355,10 @@ void hy_resolve(uint2 p) {
             // Match peak density in a common angular frame. GGX peak
             // scales as 1/alpha^2, with alpha = roughness^2. This only
             // changes the NRD guide and corresponding hit normalization.
-            m.rough*=sqrt(sqrt(jac*(a+t)/(a*jac+t)));
+            // The Snell correction applies to directional features. For
+            // diffuse interior lighting retain the original filter width.
+            float matteLight=TI_LOAD(records,p).w;
+            m.rough*=lerp(sqrt(sqrt(jac*(a+t)/(a*jac+t))),1.f,matteLight);
             hy_denoise_guides(p,m);
         }
     }else if(hy_reuse_receiver(m)) {

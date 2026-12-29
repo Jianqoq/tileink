@@ -129,7 +129,7 @@ bool hy_split_glass(HySurface m) {
 }
 float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,
                  bool rearOwned,uint route,inout uint pending,out float3 sharp,
-                 inout uint seed,out float distance,out float source,out float2 link,out float2 reflectedResponse
+                 inout uint seed,out float distance,out float source,out float2 link,out float2 receiverResponse
 #if HY_DISPERSION
                  ,uint band,out bool dispersed
 #endif
@@ -141,7 +141,7 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
     uint split=1u;
     uint rearSeed=hy_seed(p,0xa1c569afu)+2u*0x9e3779b9u;
     link=0;
-    reflectedResponse=0;
+    receiverResponse=0;
     bool mirrorResponse=!transmit && !joint && hy_mirror_demodulation(m);
     bool reuse=hy_reuse_receiver(m);
     // A straight thin sheet has a deterministic second hit, even when
@@ -337,9 +337,16 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
         m=hy_decode(h,v,false,cone.x);
         // Demodulate the receiver visible through a delta reflection (NRD
         // material factoring, D1). Keep emission and sharp peaks in radiance.
+        // D106. The combined guide needs the first transmitted receiver's
+        // diffuse share. Use the otherwise unused transmission response.
+        // Directly visible emitters retain the directional footprint.
+        if(transmit && sourceRoughness>=0.08f && step==0u && m.transmit==0 && !any(m.emission>0)){
+            float matteLight=ti_luma(hy_diffuse(m));
+            receiverResponse.x=matteLight/max(1.e-6f,matteLight+ti_luma(m.f0));
+        }
         if(mirrorResponse && step==0u && m.live>0 && m.transmit==0 &&
            m.rough>=0.08f && m.back==0 && !any(m.emission>0)) {
-            reflectedResponse=float2(hy_mirror_key(h.obj,m.n),hy_pack_response(hy_diffuse(m)+m.f0));
+            receiverResponse=float2(hy_mirror_key(h.obj,m.n),hy_pack_response(hy_diffuse(m)+m.f0));
         }
         bool follow=m.live>0 && m.transmit>0 && m.metal<1 && step<maxStep;
         float probability=1;
@@ -473,13 +480,23 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
         // normal or the media enclosing a particular point (D89).
         if(enclosed && !knownDiffuse && !follow && m.transmit==0 && any(hy_diffuse(m)>0) && m.back==0) {
             float unusedT;
+            // D106. The rough interface cannot use one deterministic
+            // replacement guide. Stratify the diffuse continuation in
+            // angle and squared disk radius. Keep the camera, direct
+            // lighting and all sharp-interface samples unchanged.
+            uint strata=(transmit && sourceRoughness>=0.08f && media.depth>0u)?4u:1u;
+            float3 estimate=0;
+            [loop]for(uint stratum=0u;stratum<strata;stratum++){
+                uint quadrant=strata==1u?0u:stratum+1u;
+                uint sampleSeed=hy_seed(p,0x936a870cu+stratum*0x9e3779b9u);
 #if HY_DISPERSION
-            // The surrounding optical walk already selected this band.
-            direct+=hy_diffuse(m)*hy_embedded_band(h,m,v,media,hy_seed(p,0x936a870cu),maxCross-crossed,unusedT,
-                                                   false,band,dispersed);
+                estimate+=hy_embedded_band(h,m,v,media,sampleSeed,maxCross-crossed,unusedT,
+                                            false,band,dispersed,quadrant);
 #else
-            direct+=hy_diffuse(m)*hy_embedded(h,m,v,media,hy_seed(p,0x936a870cu),maxCross-crossed,unusedT);
+                estimate+=hy_embedded(h,m,v,media,sampleSeed,maxCross-crossed,unusedT,false,quadrant);
 #endif
+            }
+            direct+=hy_diffuse(m)*(estimate/float(strata));
         }
 #endif
         uint address=0;
@@ -535,7 +552,7 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
     return hy_clean(result);
 }
 float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,bool rearOwned,
-                 inout uint seed,out float distance,out float source,out float2 link,out float2 reflectedResponse
+                 inout uint seed,out float distance,out float source,out float2 link,out float2 receiverResponse
 #if HY_DISPERSION
                  ,uint band,out bool dispersed,out float3 exactLight
 #endif
@@ -543,7 +560,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     uint start=seed,pending=1u;
     float3 sum=0,sharp=0;
     distance=source=0;
-    link=reflectedResponse=0;
+    link=receiverResponse=0;
 #if HY_DISPERSION
     dispersed=false;
     exactLight=0;
@@ -578,7 +595,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
             distance=len;
             source=kind;
             link=record;
-            reflectedResponse=response;
+            receiverResponse=response;
         }
     }
 #if HY_DISPERSION
@@ -597,6 +614,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     float4 links=0;
     float3 r=0,t=0;
+    float diffuseFraction=0;
     float hit=0,source=0;
     HySurface m=hy_load(gbuf,p);
     float4 f=TI_LOAD(receivers,hy_plane(p,1u));
@@ -697,7 +715,7 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
             // Opaque mirrors have no transmission record.
             if(response.x<0)links.zw=response;
         }
-        else { t=value;transHit=len;links.zw=link; }
+        else { t=value;transHit=len;links.zw=link;diffuseFraction=response.x; }
     }
     if(combined){
         // The shorter positive segment guides the combined rough-glass
@@ -710,7 +728,9 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     feedback_out[p]=hy_reflected(r+rear,hit,source);
     // In the combined signal the transmission plane is otherwise unused.
     if(hy_reuse_receiver(m))TI_STORE(p,links);
-    else if(glass)TI_STORE(p,float4(t,0));
+    // D106. The merged path writes no transmission RGB. Only that
+    // path uses the spare channel for the diffuse fraction.
+    else if(glass)TI_STORE(p,float4(t,combined?diffuseFraction:0));
 }
 void hy_optics(uint2 launch) {
     uint index=hy_task_index(launch);

@@ -14,9 +14,9 @@ bool hy_band_stack(inout TiMedia media,uint band) {
     return dispersed;
 }
 float3 hy_embedded_band(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,
-                        bool afterDiffuse,uint band,inout bool dispersed) {
+                        bool afterDiffuse,uint band,inout bool dispersed,uint quadrant=0u) {
 #else
-float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,bool afterDiffuse=false) {
+float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,bool afterDiffuse=false,uint quadrant=0u) {
 #endif
     firstT=HY_INF;
     float3 value=0;
@@ -64,6 +64,12 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
             if(!through || volume)beta*=hy_escape(m,nv,abs(dot(m.n,d)));
         }else{
             if(matte>=2u)break;
+            // D106. Zero denotes an unsplit cosine draw. At a split
+            // receiver stratify only the first angular pair (PBRT 8.5).
+            if(matte==0u && quadrant!=0u){
+                uint tile=quadrant-1u;
+                u=(u+float2(tile&1u,tile>>1u))*0.5f;
+            }
             ++matte;
             if(matte>1u)beta*=hy_diffuse(m);
             beta*=hy_matte_weight(m,nv);

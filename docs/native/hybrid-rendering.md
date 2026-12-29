@@ -97,6 +97,8 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 **相机光学深度**　可选的 `Reflections::max_optical_bounces` 按连续光学事件计数，包括第一次反射或透射、配对出射和全反射。最后一次仍可看到终点的发光面。未设置时保留原来的有限步数，设置时最多可缩短到一步。透射层数独立约束进入的材料数，漫射探针也有自己的预算。见[资料 D95](research-credits.md)及[光路核对](snapshot-review.md#matched-optical-depth-at-grazing-angles)。
 
+粗糙封闭介质内按接收材质的漫反射比例分配引导宽度，使用已有透射记录的空闲通道。仅对这类折射路径在首次内部漫反射按方位角和半径平方分四层，增加三次间接光延续。没有额外历史或相机采样。见 [D106](research-credits.md)。
+
 粗糙封闭玻璃保留两路光线。合用 REBLUR 的部分按折射角的立体角变化匹配混合峰值，使用最短正命中距离。仅变更引导和距离归一化，光线仍按原材质粗糙度采样。外侧折射率按空气估算，多层介质存在近似，见 [D105](research-credits.md)。
 
 **全反射后的引导**　从第二个光学事件开始，平滑全反射不再丢弃后方的漫射引导。前后两帧分别组合镜面变换。照明仍使用世界空间的实际受光点。非平滑全反射沿用光学路径。见 [D104](research-credits.md) 和[双次全反射检查](snapshot-review.md#guiding-the-receiver-after-total-internal-reflection)。
