@@ -135,6 +135,7 @@ pub(super) struct Features {
     pub core_repeat: bool,
     pub simple_lobes: bool,
     pub no_scattering: bool,
+    pub dispersive: bool,
     pub linear_repeat: bool,
     pub linear_page: bool,
     pub rough_base: bool,
@@ -635,6 +636,7 @@ pub(super) fn kernel(
         core_repeat,
         simple_lobes,
         no_scattering,
+        dispersive,
         linear_repeat,
         linear_page,
         rough_base,
@@ -743,6 +745,9 @@ pub(super) fn kernel(
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
     tuning.define(&mut specialization);
+    if dispersive && pass == Pass::Integrate {
+        specialization.push_str("#define TI_DISPERSION 1\n");
+    }
     if let Some(program) = point_program {
         specialization.push_str(concat!(
             "#define TI_POINT_PROGRAM 1\n#define TI_POINT_PARAM(i) asfloat(TI_RAW(25u+(i)))\n",
@@ -1254,6 +1259,7 @@ mod tests {
             core_repeat: false,
             simple_lobes: false,
             no_scattering: false,
+            dispersive: false,
             linear_repeat: false,
             linear_page: false,
             rough_base: false,

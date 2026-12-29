@@ -3683,7 +3683,7 @@ fn interface_box(ctx: &NativeContext) -> Result<Mesh> {
 /// leave on -Z. Only this path reaches the small emitter at (-.3,-.08).
 #[test]
 fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
-    check_internal_turns(0.)
+    check_internal_turns(0., false)
 }
 
 /// All bands see the same two total reflections. At the emitter plane
@@ -3691,10 +3691,16 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
 /// Only green falls inside the white emitter's x range [-0.33, -0.27].
 #[test]
 fn hybrid_glass_dispersion_preserves_band_through_internal_turns() -> Result<()> {
-    check_internal_turns(0.2)
+    check_internal_turns(0.2, false)
 }
 
-fn check_internal_turns(dispersion: f32) -> Result<()> {
+#[test]
+fn path_dispersion_keeps_wavelength_across_the_slab() -> Result<()> {
+    check_internal_turns(0., true)?;
+    check_internal_turns(0.2, true)
+}
+
+fn check_internal_turns(dispersion: f32, path: bool) -> Result<()> {
     let ctx = graphics::context()?;
     let dev = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -3755,6 +3761,43 @@ fn check_internal_turns(dispersion: f32) -> Result<()> {
         vertical_fov: 0.008,
         ..View::default()
     };
+    if path {
+        use tileink::scene3d::Renderer3D;
+        let mut renderer = Renderer3D::new(&ctx);
+        let output = pbr::RayView::Transmission;
+        renderer.set_ray_view(output);
+        let settings = pbr::RaySettings {
+            environment: [0.; 3],
+            single_frame: true,
+            samples: 16,
+            path_roulette: false,
+            bounces: 6,
+            ..Default::default()
+        };
+        scene
+            .render_rays(&mut renderer, &target, [16, 16], view, settings, &[])?
+            .wait()?;
+        let check = |which: &str, p: [f32; 4]| {
+            if dispersion == 0. {
+                assert!(p[1] > 0.5 && p[0] == p[1] && p[2] == p[1], "{which} {p:?}");
+            } else {
+                assert!(p[0] < 0.01 && p[1] > 0.5 && p[2] < 0.01, "{which} {p:?}");
+            }
+        };
+        check(
+            "beauty",
+            dev.read_f32(renderer.ray_output().unwrap())?[8 * 16 + 8],
+        );
+        check(
+            "transmission",
+            renderer.capture_ray_view(output)?.1[8 * 16 + 8],
+        );
+        let mut reference = renderer.begin_ray_reference(view, [8, 8], [1, 1])?;
+        reference.advance_batch(&renderer, 8)?;
+        reference.advance_batch(&renderer, 8)?;
+        check("reference", reference.read_linear()?[0]);
+        return Ok(());
+    }
     for intersection in modes(&dev) {
         // Four interactions are needed despite entering just one layer.
         let depths = if dispersion > 0. {

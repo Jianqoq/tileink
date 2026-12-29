@@ -77,7 +77,7 @@ else if(!ti_has_lighting(p))TI_STORE(p,all(isfinite(sample_rgb))?float4(sample_r
 if(pending)return;
 float4 result=valid&&all(isfinite(sample_rgb))?float4(sample_rgb,1):0;
 #if TI_LAYERS
-ti_layer_end(p,sampleIndex,result);
+ti_layer_end(p,sampleIndex,result,g);
 #endif
 #if TI_MULTI_GUIDES
 // This sample's target held the camera hit. Its predecessor is the
@@ -199,7 +199,7 @@ uint branch=0;
 #endif
 #endif
 #if TI_LAYERS
-    ti_layer_end(p,first+i,valid && all(isfinite(sample_rgb))?float4(sample_rgb,1):0);
+    ti_layer_end(p,first+i,valid && all(isfinite(sample_rgb))?float4(sample_rgb,1):0,g);
 #endif
     if(valid && all(isfinite(sample_rgb)))sum+=weight*float4(sample_rgb,1);
 #if !TI_FILM_SINGLE

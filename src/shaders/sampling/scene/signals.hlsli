@@ -2,6 +2,9 @@
 // next-event connection and its continuation owns the complementary
 // emitter hit. Volume events count against the same depth limit.
 struct TiSignals {
+#if TI_LAYERS && TI_DISPERSION
+    float3 separated[4];
+#endif
 #if TI_RTXPT
     uint rr_branch;
     float rr_t;

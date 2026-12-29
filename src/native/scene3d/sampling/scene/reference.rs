@@ -349,9 +349,7 @@ impl GpuReferenceTracer {
         };
         // A compact adaptive tail shares its submission with allocation.
         // Larger offline batches carry sums across bounded submissions.
-        // No second indirect hit can survive a shallower path. Otherwise
-        // compaction is independent of the owner of primary visibility.
-        let local = options.max_bounces >= 2;
+        // Compaction is independent of the owner of primary visibility.
         let compact = sampling == super::PathSampling::Adaptive
             && (4..=32).contains(&options.samples)
             && !self.vertex_merging;
@@ -379,6 +377,9 @@ impl GpuReferenceTracer {
         // A progressive film owns an unjittered camera, but borrows the exact
         // resident material table (including texture pages) of the live frame.
         let palette = window.map_or(primary, |w| w.live).palette()?;
+        // Queue only when a second indirect hit can survive. One slot
+        // per pixel cannot hold a different hit and medium for each band.
+        let local = options.max_bounces >= 2 && !palette.has_dispersion;
         let mut layout = scene.descriptors();
         layout.pages = palette.pages_count();
 
@@ -656,6 +657,7 @@ impl GpuReferenceTracer {
             core_repeat: local_path && palette.core_repeat,
             simple_lobes: local_path && palette.core_maps && palette.simple_lobes,
             no_scattering: local_path && palette.core_maps && palette.no_scattering,
+            dispersive: palette.has_dispersion,
             linear_repeat,
             linear_page: false,
             rough_base,
