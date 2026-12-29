@@ -11,6 +11,7 @@ use std::{
 
 mod daylight;
 pub use daylight::Daylight;
+pub(super) use daylight::SolarDisk;
 mod quadrants;
 pub(super) use quadrants::{PATCH_COUNT, PATCH_DEFINES};
 
@@ -34,6 +35,63 @@ pub struct GpuEnvironment {
     pub(super) cosine_mix: f32,
     rotation: Quat,
     pub(super) extent: [u32; 4],
+    daylight: Option<Rc<DaylightParts>>,
+}
+
+struct DaylightParts {
+    sun: SolarDisk,
+    first_row: u32,
+    sky_rows: Box<[[f32; 3]]>,
+    sky_stats: SkyRadiometry,
+    ambient: OnceCell<GpuEnvironment>,
+}
+
+#[derive(Clone, Copy)]
+enum SkyInput<'a> {
+    Panorama(&'a NativeTexture),
+    Daylight {
+        panorama: &'a NativeTexture,
+        sky_rows: &'a NativeTexture,
+        first_row: u32,
+    },
+    Reweight,
+}
+
+#[derive(Default)]
+struct SkyRadiometry {
+    peak: f32,
+    first: f64,
+    second: f64,
+}
+impl SkyRadiometry {
+    fn measure(
+        [w, h]: [u32; 2],
+        pixels: &[[f32; 3]],
+        mut upload: impl FnMut([f32; 4]),
+    ) -> Result<Self> {
+        let mut stats = Self::default();
+        let pitch = std::f64::consts::PI / f64::from(h);
+        let mut north = 1.;
+        for (y, row) in pixels.chunks_exact(w as usize).enumerate() {
+            let south = (pitch * (y + 1) as f64).cos();
+            let mut sum = 0.;
+            let mut squares = 0.;
+            for &[r, g, b] in row {
+                if [r, g, b].iter().any(|v| !v.is_finite() || *v < 0.) {
+                    return Err(invalid("invalid environment radiance"));
+                }
+                stats.peak = stats.peak.max(r).max(g).max(b);
+                upload([r, g, b, 0.]);
+                let luma = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+                sum += luma;
+                squares += luma * luma;
+            }
+            stats.first += (north - south) * sum;
+            stats.second += (north - south) * squares;
+            north = south;
+        }
+        Ok(stats)
+    }
 }
 
 // Two inclusive 14-bit endpoints fit in the mantissa and low exponent
@@ -126,29 +184,20 @@ impl GpuEnvironment {
             return Err(invalid("invalid latlong extent"));
         }
         let mut values = Vec::with_capacity(pixels.len());
-        let mut peak = 0.0_f32;
-        let (mut first, mut second) = (0., 0.);
-        let pitch = std::f64::consts::PI / f64::from(h);
-        let mut north = 1.;
-        for (y, row) in pixels.chunks_exact(w as usize).enumerate() {
-            let south = (pitch * (y + 1) as f64).cos();
-            let mut sum = 0.;
-            let mut squares = 0.;
-            for &[r, g, b] in row {
-                if [r, g, b].iter().any(|v| !v.is_finite() || *v < 0.) {
-                    return Err(invalid("invalid environment radiance"));
-                }
-                peak = peak.max(r).max(g).max(b);
-                values.push([r, g, b, 0.]);
-                let luma = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
-                sum += luma;
-                squares += luma * luma;
-            }
-            first += (north - south) * sum;
-            second += (north - south) * squares;
-            north = south;
-        }
+        let stats = SkyRadiometry::measure([w, h], pixels, |pixel| values.push(pixel))?;
         let input = device.upload([w, h], &values)?;
+        let environment = Self::allocate(device, [w, h], &stats)?;
+        environment.build_cdf(SkyInput::Panorama(&input), false)?;
+        Ok(environment)
+    }
+
+    fn allocate(device: &SamplingDevice, [w, h]: [u32; 2], stats: &SkyRadiometry) -> Result<Self> {
+        let limit = device.context.capabilities().max_texture_dimension;
+        let &SkyRadiometry {
+            peak,
+            first,
+            second,
+        } = stats;
         let extent = sky_extent(w, h, limit);
         let table = resident::texture(device, [w + 1 + extent[3] / 4, h])?;
         let cosine_mix = cosine_weight(first, second, w);
@@ -167,7 +216,7 @@ impl GpuEnvironment {
         } else {
             (0., 0.)
         };
-        let environment = Self {
+        Ok(Self {
             device: device.clone(),
             table,
             extent,
@@ -182,12 +231,51 @@ impl GpuEnvironment {
             active: peak > 0.,
             cosine_mix,
             rotation: Quat::IDENTITY,
-        };
-        environment.build_cdf(Some(&input), false)?;
-        Ok(environment)
+            daylight: None,
+        })
     }
 
-    fn build_cdf(&self, input: Option<&NativeTexture>, compensated: bool) -> Result<()> {
+    pub(super) fn daylight_sun(&self) -> Option<SolarDisk> {
+        self.daylight.as_ref().map(|parts| SolarDisk {
+            toward: self.rotation * parts.sun.toward,
+            ..parts.sun
+        })
+    }
+
+    // H30. Residual sky is built only when a hybrid view needs it. The
+    // original panorama and its CDF stay available to all other passes.
+    pub(super) fn daylight_ambient(&self) -> Result<(&NativeTexture, f32)> {
+        let parts = self
+            .daylight
+            .as_ref()
+            .ok_or_else(|| invalid("missing daylight components"))?;
+        if parts.ambient.get().is_none() {
+            let [w, h, ..] = self.extent;
+            let rows: Vec<_> = parts
+                .sky_rows
+                .iter()
+                .map(|&[r, g, b]| [r, g, b, 0.])
+                .collect();
+            let source = self.device.upload([w, rows.len() as u32 / w], &rows)?;
+            let ambient = Self::allocate(&self.device, [w, h], &parts.sky_stats)?;
+            ambient.build_cdf(
+                SkyInput::Daylight {
+                    panorama: &self.table,
+                    sky_rows: &source,
+                    first_row: parts.first_row,
+                },
+                false,
+            )?;
+            let _ = parts.ambient.set(ambient);
+        }
+        let sky = parts
+            .ambient
+            .get()
+            .ok_or_else(|| invalid("missing daylight sky"))?;
+        Ok((&sky.table, (sky.mean / self.mean).clamp(0., 1.)))
+    }
+
+    fn build_cdf(&self, input: SkyInput<'_>, compensated: bool) -> Result<()> {
         let [w, h, rows_index, columns] = self.extent;
         let mut cfg = resident::params([w, h]);
         cfg[1][0] = rows_index;
@@ -199,29 +287,50 @@ impl GpuEnvironment {
             cfg[2][1] = self.proposal.square_scale.to_bits();
         }
         let mut batch = NativeShaderBatch::new(&self.device.context);
+        let (names, define): (&[&str], _) = match input {
+            SkyInput::Panorama(_) => (&["radiance"], ""),
+            SkyInput::Daylight {
+                sky_rows,
+                first_row,
+                ..
+            } => {
+                cfg[0][2] = first_row;
+                cfg[0][3] = sky_rows.size[1];
+                (
+                    &["radiance", "ambient_rows"],
+                    "#define TI_DAYLIGHT_ROWS 1\n",
+                )
+            }
+            SkyInput::Reweight => (&[], "#define TI_REWEIGHT_SKY 1\n"),
+        };
         let settings = batch.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
-        let dst = if input.is_some() {
-            batch.overwrite_texture(&self.table)?
-        } else {
+        let dst = if matches!(input, SkyInput::Reweight) {
             batch.import_texture(&self.table)?
+        } else {
+            batch.overwrite_texture(&self.table)?
         };
         let rows = resident::build(
             [1, h],
-            if input.is_some() { &["radiance"] } else { &[] },
-            if input.is_some() {
-                ""
-            } else {
-                "#define TI_REWEIGHT_SKY 1\n"
-            },
+            names,
+            define,
             "",
             include_str!("../../../../shaders/sampling/scene/env_rows.hlsli"),
         )?;
-        if let Some(source) = input {
-            let src = batch.import_texture(source)?;
-            batch.record(&rows, &[settings, src, dst])?;
-        } else {
-            batch.record(&rows, &[settings, dst])?;
+        let mut args = vec![settings];
+        match input {
+            SkyInput::Panorama(panorama) => args.push(batch.import_texture(panorama)?),
+            SkyInput::Daylight {
+                panorama, sky_rows, ..
+            } => {
+                args.extend([
+                    batch.import_texture(panorama)?,
+                    batch.import_texture(sky_rows)?,
+                ]);
+            }
+            SkyInput::Reweight => (),
         }
+        args.push(dst);
+        batch.record(&rows, &args)?;
         let marginal = resident::build(
             [1, 1],
             &[],
@@ -238,7 +347,7 @@ impl GpuEnvironment {
     pub(super) fn distribution(&self, compensated: bool) -> Result<&NativeTexture> {
         if self.proposal.cutoff > 0. && self.proposal.compensated.get() != compensated {
             // Ordered on the same GPU queue as the previous user of the table.
-            self.build_cdf(None, compensated)?;
+            self.build_cdf(SkyInput::Reweight, compensated)?;
         }
         Ok(&self.table)
     }

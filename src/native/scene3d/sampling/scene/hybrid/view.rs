@@ -26,7 +26,7 @@ pub(super) struct History {
     pub jitter: [f32; 2],
     world: Weak<()>,
     settings: Settings,
-    has_key: bool,
+    key_source: Option<frame::KeySource>,
     next: u32,
 }
 struct Screen {
@@ -153,7 +153,7 @@ impl Renderer {
         let backend = settings
             .intersection
             .resolve(device.supports_ray_queries())?;
-        let (key, other) = settings.direct.key.split(lamps)?;
+        let (analytic_key, other) = settings.direct.key.split(lamps)?;
         if self
             .screen
             .as_ref()
@@ -196,6 +196,23 @@ impl Renderer {
         s.display
             .update(context, output_size, settings.display, settings.metering)?;
         let update = s.visibility.sync_palette(scene, false)?;
+        let key = if let Some(lamp) = analytic_key {
+            frame::Key::analytic(lamp, settings.direct.angular_radius)
+        } else if settings.direct.key == super::KeyLight::FirstDirectional
+            && s.visibility.hybrid_palette()?.program.is_none()
+        {
+            self.sky
+                .as_ref()
+                .and_then(GpuEnvironment::daylight_sun)
+                .map(|sun| frame::Key {
+                    toward: sun.toward,
+                    irradiance: sun.irradiance,
+                    radius: sun.radius,
+                    source: frame::KeySource::Daylight,
+                })
+        } else {
+            None
+        };
         let lights_changed = s.sources.update(&other)?;
         s.sources.sync_material_lights(scene, &mut s.emissive)?;
         // Empty hardware structures are not portable. The empty compute tree answers misses.
@@ -209,7 +226,7 @@ impl Renderer {
         let previous = s.history.as_ref().filter(|h| {
             !lights_changed
                 && update == PaletteChange::Unchanged
-                && h.has_key == key.is_some()
+                && h.key_source == key.map(|key| key.source)
                 && requested.shares_history(&h.settings)
                 && (h.world.ptr_eq(&handle)
                     || world.parent().is_some_and(|parent| h.world.ptr_eq(parent)))
@@ -295,7 +312,7 @@ impl Renderer {
             jitter,
             world: handle,
             settings: *requested,
-            has_key: key.is_some(),
+            key_source: key.map(|key| key.source),
             next: index.wrapping_add(1),
         });
         Ok((SceneFrame { submissions, stats }, report))

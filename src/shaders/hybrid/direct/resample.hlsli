@@ -90,7 +90,11 @@ void initialize(uint2 p){
 #endif
         }
     }else{
+#if DAYLIGHT_PRIMARY
+        material.emit=sky_color_from(daylight_background,camera_dir(p));
+#else
         material.emit=sky_color(camera_dir(p));
+#endif
     }
     write_g(p,material,identity);
     SampleH sample=reservoir.selected;

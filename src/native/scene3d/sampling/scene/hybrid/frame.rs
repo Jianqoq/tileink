@@ -18,13 +18,43 @@ pub(super) struct Input<'a> {
     pub world: World<'a>,
     pub lights: &'a GpuLights,
     pub index: u32,
-    pub key: Option<Light>,
+    pub key: Option<Key>,
     pub view: View,
     pub projection: Mat4,
     pub vp: Mat4,
     pub jitter: [f32; 2],
     pub previous: Option<&'a History>,
     pub output_size: [u32; 2],
+}
+
+/// A dedicated primary-light signal. A baked daylight key reuses the
+/// analytic shadow path only at the camera hit. Secondary paths still see
+/// the complete environment and its original proposal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum KeySource {
+    Analytic,
+    Daylight,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Key {
+    pub toward: glam::Vec3,
+    pub irradiance: glam::Vec3,
+    pub radius: f32,
+    pub source: KeySource,
+}
+impl Key {
+    pub fn analytic(lamp: Light, radius: f32) -> Option<Self> {
+        let super::LightKind::Directional { direction } = lamp.kind else {
+            return None;
+        };
+        Some(Self {
+            toward: -glam::Vec3::from_array(direction).normalize(),
+            irradiance: glam::Vec3::from_array(lamp.emission),
+            radius,
+            source: KeySource::Analytic,
+        })
+    }
 }
 
 pub(super) const fn fits_compact(slots: usize, rows: usize) -> bool {
@@ -122,6 +152,7 @@ pub(super) struct Frame<'a> {
     constants: [[u32; 4]; 8],
     config: Res,
     lights: [Res; 3],
+    ambient_sky: Option<Res>,
     pool: Option<Res>,
     world: Vec<Res>,
     grid: Option<[Res; 2]>,
@@ -156,12 +187,23 @@ impl Frame<'_> {
             inputs.extend(self.grid.ok_or_else(|| invalid("missing split grid"))?);
         }
         if pass.scene() {
-            inputs.extend(self.lights);
-            if self.features.for_pass(pass).proposals == Proposals::Pool {
+            let [emitters, importance, sky] = self.lights;
+            let features = self.features.for_pass(pass);
+            let sampled_sky = if features.daylight {
+                self.ambient_sky
+                    .ok_or_else(|| invalid("missing daylight sky"))?
+            } else {
+                sky
+            };
+            inputs.extend([emitters, importance, sampled_sky]);
+            if features.proposals == Proposals::Pool {
                 inputs.push(
                     self.pool
                         .ok_or_else(|| invalid("missing hybrid proposals"))?,
                 );
+            }
+            if features.daylight && matches!(pass, Pass::GBuffer(_)) {
+                inputs.push(sky);
             }
             inputs.extend_from_slice(&self.world);
         }
@@ -349,7 +391,21 @@ impl Pipeline {
         let sampled = lights.active > input.isolated();
         self.active = self.filters.configure(device, size, input, sampled)?;
         let [shadows, specular, diffuse] = self.active;
-        let uniforms = input.uniforms(hits, palette, &lights, grid, self.active)?;
+        let sky_source = input.lights.extra.environment.as_ref();
+        let daylight = if input
+            .key
+            .is_some_and(|key| key.source == KeySource::Daylight)
+        {
+            Some(
+                sky_source
+                    .ok_or_else(|| invalid("missing daylight source"))?
+                    .daylight_ambient()?,
+            )
+        } else {
+            None
+        };
+        let sky_fraction = daylight.map_or(1., |(_, fraction)| fraction);
+        let uniforms = input.uniforms(hits, palette, &lights, grid, self.active, sky_fraction)?;
         let pooled = uniforms.sampled
             && lights.active > cfg.direct.candidates
             && (cfg.reflections.is_some() || cfg.indirect.levels != 0);
@@ -366,7 +422,7 @@ impl Pipeline {
         let mut b = NativeShaderBatch::new(&device.context);
         let emitters = b.import_texture(&lights.data)?;
         let importance = b.import_texture(lights.light_table()?)?;
-        let sky = if let Some(source) = &input.lights.extra.environment {
+        let sky = if let Some(source) = sky_source {
             b.import_texture(source.distribution(false)?)?
         } else {
             emitters
@@ -387,6 +443,7 @@ impl Pipeline {
                     Proposals::Direct
                 },
                 format,
+                daylight: daylight.is_some(),
                 scattering: !palette.no_scattering,
                 enclosed: palette.has_closed_volumes,
                 sheets: palette.has_thin_glass,
@@ -400,6 +457,7 @@ impl Pipeline {
             constants: uniforms.settings,
             table: b.buffer(bytemuck::cast_slice(&uniforms.raw).to_vec())?,
             lights: [emitters, importance, sky],
+            ambient_sky: daylight.map(|(tex, _)| b.import_texture(tex)).transpose()?,
             world: scene,
             pool: None,
             grid: None,

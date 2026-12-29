@@ -25,6 +25,8 @@ impl Intersection {
 /// refer to the original analytic light list, including disabled entries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyLight {
+    /// The first enabled analytic directional light. With a baked clear
+    /// daylight disk and no analytic key, use the environment's solar disk.
     #[default]
     FirstDirectional,
     Directional(usize),
@@ -54,7 +56,8 @@ impl KeyLight {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Direct {
     pub key: KeyLight,
-    /// Angular radius in radians. Zero produces a hard directional shadow.
+    /// Analytic key angular radius in radians. Zero gives a hard shadow.
+    /// An automatic Daylight key takes its radius from the environment.
     pub angular_radius: f32,
     /// Budget per primary receiver. In the unpooled sampler, when all
     /// analytic lights have zero radius and fit alongside any residual
@@ -204,9 +207,8 @@ pub struct Settings {
     pub occlusion: Occlusion,
     pub shadows: Denoiser,
     pub specular: Denoiser,
-    /// Filter diffuse reservoir lighting. When available, RELAX also filters
-    /// the indirect diffuse signal in the combined view. The spatial fallback
-    /// filters reservoir lighting only.
+    /// Filter diffuse reservoir lighting with RELAX or the spatial fallback.
+    /// Split Radiance Cascades and the designated light have separate signals.
     pub diffuse: Denoiser,
     /// Per-filter controls for NRD and local reconstruction.
     pub filters: super::FilterSettings,

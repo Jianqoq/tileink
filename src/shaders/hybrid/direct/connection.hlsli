@@ -229,13 +229,46 @@ Incident key_connection(Patch s,float2 u){
     float weight=1;
     if(radius>0){
         float cap=2*pow(sin(.5*radius),2);
-        float h=cap*u.x;
-        d=around_h(d,float3(azimuth(u.y)*sqrt(h*(2-h)),1-h));
-        // Directional light is specified as normal irradiance.
-        weight=rcp(1-.5*cap);
+        float f=u.x;
+        if(DAYLIGHT_KEY){
+            // H30. The baked disk uses 0.4 + 0.6 sqrt(1 - f) in
+            // solid-angle coordinates. Its normalized density is an
+            // equal mixture of the uniform and limb distributions.
+            f=f<.5?2*f:1-pow(2*(1-f),2./3.);
+        }
+        float height=cap*f;
+        d=around_h(d,float3(azimuth(u.y)*sqrt(height*(2-height)),1-height));
+        // The mean of f is 0.45 for the limb law and 0.5 for a
+        // uniform cap. Preserve normal irradiance in either case.
+        weight=rcp(1-(DAYLIGHT_KEY?.45:.5)*cap);
     }
-    return evaluate_connection(s,d,KEY_COLOR.rgb*weight,INF_H,~0u,true);
+    // An optical path that escapes already sees the full solar disk.
+    bool glossy=!DAYLIGHT_KEY||!optical_lobe(s.m);
+    return evaluate_connection(s,d,KEY_COLOR.rgb*weight,INF_H,~0u,glossy);
 }
+#if DAYLIGHT_PRIMARY
+// The sky occupies the final emitter range. Keep all earlier ranges,
+// replace its mass by the ambient fraction and return the exact new PDF.
+uint daylight_light(float xi,out float inverse_mass){
+    uint sky_key=LAMPS.x-1u;
+    inverse_mass=1;
+    if(sky_key==LAMPS.y)return sky_key;
+    uint prefix=LAMPS.y>0?uint(TI_LOAD(light_distribution,ti_power_at(LAMPS.y-1u)).w):0u;
+    uint sky_mass=uint(TI_LOAD(light_distribution,ti_power_at(sky_key)).z);
+    uint lights_mass=ti_at_total(light_distribution,LAMPS.x)-prefix-sky_mass;
+    uint ambient_mass=max(1u,uint(round(float(sky_mass)*asfloat(settings.features.y))));
+    uint total=lights_mass+ambient_mass;
+    uint ticket=min(total-1u,uint(xi*float(total)));
+    if(ticket>=lights_mass){
+        inverse_mass=float(total)/float(ambient_mass);
+        return sky_key;
+    }
+    uint key=ti_static_find_ticket(light_distribution,LAMPS.x,ticket+prefix);
+    inverse_mass=float(total)/TI_LOAD(light_distribution,ti_power_at(key)).z;
+    return key;
+}
+#endif
+
 SampleH choose_light(uint2 pixel,uint stream,uint i,out float inv){
 #if LIGHT_POOL
     uint index=mix_h(dimension_seed(pixel,stream)+i);
@@ -245,7 +278,11 @@ SampleH choose_light(uint2 pixel,uint stream,uint i,out float inv){
 #else
     float2 u=sample_square(pixel,stream,i);
     float2 q=sample_square(pixel,stream+1u,i);
+#if DAYLIGHT_PRIMARY
+    uint key=daylight_light(q.x,inv);
+#else
     uint key=ti_static_draw(light_distribution,LAMPS.x,q.x,inv,LAMPS.y);
+#endif
     return make_sample(key,u);
 #endif
 }

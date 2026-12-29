@@ -5,7 +5,9 @@
 #define VIEW_ID settings.options.w
 #define EYE asfloat(TI_RAW(2))
 #define KEY_AXIS asfloat(TI_RAW(3))
+// 0: absent, 1: analytic key, 2: primary-only daylight disk.
 #define KEY_COLOR asfloat(TI_RAW(4))
+#define DAYLIGHT_KEY (KEY_COLOR.w==2.)
 #define AA_OFFSETS asfloat(TI_RAW(5))
 #define DIRECT_CFG TI_RAW(0)
 #define OCC asfloat(TI_RAW(1))
@@ -159,19 +161,24 @@ float3 glossy_weight(SurfaceH m){
 bool optical_lobe(SurfaceH m){
     return LIMITS.w!=0u && m.rough<=OPTICS.y && (m.glass>0||m.metal>0||any(m.spec>0));
 }
-float3 sky_color(float3 d){
 #if HAVE_SCENE
+float3 sky_color_from(TI_IMAGE panorama,float3 d){
     float3 c=0;
     if(LAMPS.w>0){
         float3 v=ti_sky_rotate(d,-settings.sky_rotation.xyz);
         float2 uv=float2(frac(atan2(v.z,v.x)/TAU_H),acos(clamp(v.y,-1,1))/PI_H);
         uint2 dims=settings.sky_extent.xy;
-        c=TI_LOAD(sky,min(uint2(uv*dims),dims-1)).rgb;
+        c=TI_LOAD(panorama,min(uint2(uv*dims),dims-1)).rgb;
     }
 #if TI_POINT_PROGRAM
     c=ti_program_sky(d,c);
 #endif
     return c;
+}
+#endif
+float3 sky_color(float3 d){
+#if HAVE_SCENE
+    return sky_color_from(sky,d);
 #else
     return 0;
 #endif

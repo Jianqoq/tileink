@@ -1,7 +1,11 @@
 //! The first twelve rows also serve the renderer's shared material footprint API.
 //! Keep src/shaders/hybrid/frame/uniforms.hlsli in sync.
 use super::super::{GpuVisibility, light::LightSet, material::Evaluation};
-use super::{Denoiser, GpuEnvironment, LightKind, Result, frame::Input, probes::Grid};
+use super::{
+    Denoiser, GpuEnvironment, LightKind, Result,
+    frame::{Input, KeySource},
+    probes::Grid,
+};
 
 pub(super) struct Uniforms {
     pub raw: Vec<[u32; 4]>,
@@ -37,6 +41,7 @@ impl Input<'_> {
         set: &LightSet,
         grid: Grid,
         filters: [Denoiser; 3],
+        sky_fraction: f32,
     ) -> Result<Uniforms> {
         let size = hits.extent().1;
         let mut settings = self.lights.lighting_params(size);
@@ -54,6 +59,7 @@ impl Input<'_> {
             cfg.view as u32,
         ];
         settings[4] = [0, 0, 255, set.table_capacity()];
+        settings[5][1] = sky_fraction.to_bits();
         let mut raw = vec![[0; 4]; super::filters::TABLE_START];
         raw[0] = [
             dd.candidates,
@@ -64,15 +70,17 @@ impl Input<'_> {
         let occ = cfg.occlusion;
         raw[1] = floats([occ.radius, occ.contact, occ.thickness, self.view.far]);
         raw[2] = floats(hits.ray_origin()?);
-        if let Some(sun) = key
-            && let LightKind::Directional { direction } = sun.kind
-        {
-            raw[3] = floats(
-                (-glam::Vec3::from_array(direction).normalize())
-                    .extend(dd.angular_radius)
+        if let Some(sun) = key {
+            raw[3] = floats(sun.toward.extend(sun.radius).to_array());
+            raw[4] = floats(
+                sun.irradiance
+                    .extend(if sun.source == KeySource::Daylight {
+                        2.
+                    } else {
+                        1.
+                    })
                     .to_array(),
             );
-            raw[4] = floats(glam::Vec3::from_array(sun.emission).extend(1.).to_array());
         }
         let [jx, jy] = self.jitter;
         let [px, py] = self.previous.map_or(self.jitter, |h| h.jitter);

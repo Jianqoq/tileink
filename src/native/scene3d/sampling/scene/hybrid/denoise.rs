@@ -1,6 +1,6 @@
 //! SIGMA, RELAX and REBLUR share motion, normal and depth guides and
 //! transient input/output images. Each owns an independent history.
-use super::{Denoiser, LightKind, Result, SamplingDevice, frame::Input};
+use super::{Denoiser, Result, SamplingDevice, frame::Input};
 use crate::native::runtime::reconstruction::{
     Parameters, Pass as External, Session,
     nrd_sdk::{self, Camera, Signal},
@@ -50,7 +50,7 @@ impl Filters {
         if !noisy_direct {
             requested[2] = Denoiser::Off;
         }
-        if frame.key.is_none() || settings.direct.angular_radius <= 0. {
+        if !frame.key.is_some_and(|key| key.radius > 0.) {
             requested[0] = Denoiser::Off;
         }
         if settings.reflections.is_none() || settings.view == super::ViewMode::ReflectionSource {
@@ -121,12 +121,7 @@ impl Filters {
         };
         let previous = self.last.filter(|_| input.previous.is_some());
         self.last = Some(current);
-        let sun = match input.key.map(|key| key.kind) {
-            Some(LightKind::Directional { direction }) => {
-                -glam::Vec3::from_array(direction).normalize()
-            }
-            _ => glam::Vec3::Y,
-        };
+        let sun = input.key.map_or(glam::Vec3::Y, |key| key.toward);
         Ok(Some(Bindings {
             guides: [motion, normal, depth],
             input: b.overwrite_texture(&images.input)?,

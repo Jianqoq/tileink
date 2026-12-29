@@ -81,6 +81,7 @@ pub(super) struct LightingTypes {
     pub sheets: bool,
     pub dispersion: bool,
     pub mirrors: bool,
+    pub daylight: bool,
     pub format: SurfaceLayout,
 }
 impl LightingTypes {
@@ -97,7 +98,8 @@ impl LightingTypes {
             pass,
             Probe(false) | Optics(_, OpticalPass::Unified | OpticalPass::Continue)
         );
-        if matches!(pass, Direct(_)) && self.proposals == Proposals::Pool {
+        self.daylight &= matches!(pass, GBuffer(_) | Direct(_));
+        if self.daylight || (matches!(pass, Direct(_)) && self.proposals == Proposals::Pool) {
             self.proposals = Proposals::Direct;
         }
         self
@@ -338,6 +340,7 @@ fn build(
     define("HAVE_HITS", inputs.contains(&"receivers"));
     define("HAVE_SCENE", scene);
     define("LIGHT_POOL", pooled);
+    define("DAYLIGHT_PRIMARY", features.daylight);
     define(
         "START_REFLECTION",
         matches!(stage, Optics(_, OpticalPass::Reflect)),
@@ -372,6 +375,9 @@ fn build(
         inputs.extend(["emitters", "light_distribution", "sky"]);
         if pooled {
             inputs.push("light_pool");
+        }
+        if features.daylight && matches!(stage, GBuffer(_)) {
+            inputs.push("daylight_background");
         }
         layout.append_inputs(&mut inputs, true);
         source.push_str("#define TI_PREFIX 4\n#define TI_OPTICAL_INTERFACE_ONLY 1\n");

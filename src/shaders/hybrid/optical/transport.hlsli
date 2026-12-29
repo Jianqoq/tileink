@@ -123,7 +123,9 @@ float mesh_weight_h(PathH a,TiHit hit){
 float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool compete,bool keep_both,TiInterface face){
     if((s.m.flags&SURFACE_FLAT)!=0)return 0;
     float3 L=0;
-    if(KEY_COLOR.w!=0){
+    // The daylight disk still belongs to the complete environment
+    // distribution here. Its primary shadow signal owns no secondary light.
+    if(KEY_COLOR.w!=0&&!DAYLIGHT_KEY){
         Incident k=key_connection(s,sample_square(pixel,stage+3u,sample_id));
         L+=sum_incident(s,k)*visibility_rgb(s,k);
     }

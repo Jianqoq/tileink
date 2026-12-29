@@ -62,6 +62,165 @@ fn modes(device: &SamplingDevice) -> Vec<Intersection> {
     v
 }
 
+/// A small raised plate covers the solar disk and leaves the sky open.
+/// The same baked panorama must still serve the far field and ideal mirrors.
+#[test]
+fn hybrid_daylight_keeps_sky_in_solar_shadow() -> Result<()> {
+    use tileink::scene3d::sampling::scene::Daylight;
+
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        matte(),
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+        pbr::Material {
+            roughness: 0.,
+            metallic: 1.,
+            ..matte()
+        },
+    ];
+    let receiver = |material| pbr::Instance {
+        geometry: &chain,
+        material,
+        motion_id: 1,
+        model: Mat4::IDENTITY,
+    };
+    let blocker = pbr::Instance {
+        geometry: &chain,
+        material: 1,
+        motion_id: 2,
+        model: Mat4::from_translation(Vec3::Z * 1.8) * Mat4::from_scale(Vec3::splat(0.1)),
+    };
+    let open = [receiver(0)];
+    let shade = [receiver(0), blocker];
+    let mirror = [receiver(2)];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &open,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let sky = Daylight::default()
+        .bake(&dev)?
+        .rotated(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array())?;
+    let target = ctx.create_texture(97, 65)?;
+    let view = View {
+        vertical_fov: 0.08,
+        ..View::default()
+    };
+    let average =
+        |pixels: &[[f32; 4]]| pixels.iter().map(|p| p[1]).sum::<f32>() / pixels.len() as f32;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        renderer.set_environment(Some(sky.clone()))?;
+        let mut render =
+            |instances: &[pbr::Instance<'_>], view, cfg, lamps: &[Light]| -> Result<_> {
+                renderer
+                    .render(
+                        &pbr::Scene { instances, ..scene },
+                        &target,
+                        view,
+                        cfg,
+                        lamps,
+                    )?
+                    .wait()?;
+                Ok(dev.read_f32(renderer.linear().unwrap())?)
+            };
+        let mut cfg = Settings {
+            intersection,
+            view: ViewMode::Direct,
+            direct: Direct {
+                history: 0,
+                neighbors: 0,
+                ..Default::default()
+            },
+            ..direct_only()
+        };
+        let mut fill = Light::new(
+            LightKind::Point {
+                position: [1., 0.8, 2.],
+            },
+            [40., 38., 41.],
+        );
+        fill.radius = 0.32;
+        for lamps in [&[][..], &[fill][..]] {
+            cfg.direct.key = KeyLight::None;
+            let combined = average(&render(&open, view, cfg, lamps)?);
+            cfg.direct.key = KeyLight::FirstDirectional;
+            let separate = average(&render(&open, view, cfg, lamps)?);
+            assert!(
+                combined > 1. && (separate / combined - 1.).abs() < 0.04,
+                "{intersection:?} daylight irradiance: combined {combined}, separate {separate}"
+            );
+        }
+
+        let dark = render(&shade, view, cfg, &[])?;
+        let sky_hits = dark.iter().filter(|p| p[1] > 0.01).count();
+        assert!(
+            20 * sky_hits >= 17 * dark.len(),
+            "{intersection:?} {sky_hits}/{} shadow samples still receive sky",
+            dark.len()
+        );
+        cfg.view = ViewMode::KeyVisibility;
+        let shadow = render(&shade, view, cfg, &[])?;
+        assert!(
+            shadow.iter().all(|p| p[0] == 0.),
+            "{intersection:?} solar disc visibility"
+        );
+
+        // An explicit key still takes priority over the environment key.
+        let manual = Light::new(
+            LightKind::Directional {
+                direction: [-0.6, 0., -1.],
+            },
+            [1.; 3],
+        );
+        let other = render(&shade, view, cfg, &[manual])?;
+        assert!(
+            other.iter().all(|p| p[0] == 1.),
+            "{intersection:?} explicit key visibility"
+        );
+
+        // Exact reflected directions retain the complete sun and sky.
+        cfg = Settings {
+            view: ViewMode::Reflections,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            ..cfg
+        };
+        let complete = render(&mirror, view, cfg, &[])?;
+        cfg.direct.key = KeyLight::None;
+        let control = render(&mirror, view, cfg, &[])?;
+        assert!(complete.iter().any(|p| p[1] > 1000.));
+        assert_eq!(complete, control, "{intersection:?} daylight reflection");
+
+        let sunward = View {
+            camera: Mat4::from_rotation_y(std::f32::consts::PI),
+            ..view
+        };
+        cfg.view = ViewMode::Beauty;
+        let combined = render(&[], sunward, cfg, &[])?;
+        cfg.direct.key = KeyLight::FirstDirectional;
+        let separate = render(&[], sunward, cfg, &[])?;
+        assert!(combined.iter().any(|p| p[1] > 1000.));
+        assert_eq!(combined, separate, "{intersection:?} daylight background");
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A sampled sky must not make the visibility of a small deterministic
 /// light set stochastic. Test raw radiance and verify the residual sky.
 #[test]

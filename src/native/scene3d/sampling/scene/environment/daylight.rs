@@ -5,10 +5,15 @@
 //! Copyright 2022 Fernando García Liñán and 2011–2025 Blender Authors.
 //! SPDX-License-Identifier: MIT. See sky-LICENSE-MIT.txt.
 //! The lat-long quadrature, orientation and Tileink integration are local.
-use super::{GpuEnvironment, Result, SamplingDevice, invalid};
+use super::{DaylightParts, GpuEnvironment, Result, SamplingDevice, SkyRadiometry, invalid};
 use glam::{Vec3, Vec4, vec3, vec4};
 use rayon::prelude::*;
-use std::f32::consts::{PI, TAU};
+use std::{
+    cell::OnceCell,
+    f32::consts::{PI, TAU},
+    ops::Range,
+    rc::Rc,
+};
 
 /// Parameters for a clear sky on Earth. The local horizon lies in the XZ plane.
 ///
@@ -179,17 +184,40 @@ impl AtmosphereTable {
 
 const RADIUS: f32 = 0.009_512_044 / 2.;
 
+#[derive(Clone, Copy)]
+pub(in super::super) struct SolarDisk {
+    pub toward: Vec3,
+    pub irradiance: Vec3,
+    pub radius: f32,
+}
+
+fn horizon(altitude_km: f32) -> f32 {
+    -(R / (R + altitude_km)).acos()
+}
+
+// Retain only the original rows the solar disk can modify. A partially
+// visible disk keeps its baked sampling domain across sunrise/sunset.
+fn complete_sun_rows(model: Daylight, h: u32) -> Option<Range<u32>> {
+    let elevation = model.toward_sun.y.clamp(-1., 1.).asin();
+    if elevation - RADIUS < horizon(model.altitude_m * 0.001) {
+        return None;
+    }
+    let row = |e| (((0.5 - e / PI) * h as f32) as u32).min(h - 1);
+    // One guard row accounts for the floating-point direction-to-texel map.
+    Some(row(elevation + RADIUS).saturating_sub(1)..(row(elevation - RADIUS) + 2).min(h))
+}
+
 // Distribute energy over the lat-long texels subtended by the sun.
 // Equal-solid-angle samples on the cap avoid large errors from a sun
 // centre falling exactly on a texel edge. Centre and rim follow the same
 // atmosphere. Limb darkening follows Cycles' solar disk convention.
-fn add_sun(model: Daylight, w: usize, h: usize, pixels: &mut [[f32; 3]]) {
+fn add_sun(model: Daylight, w: usize, h: usize, pixels: &mut [[f32; 3]]) -> Vec3 {
     let vertical = model.altitude_m * 0.001;
     let sun = model.toward_sun;
     let elevation = sun.y.clamp(-1., 1.).asin();
-    let horizon = -(R / (R + vertical)).acos();
+    let horizon = horizon(vertical);
     if elevation + RADIUS < horizon {
-        return;
+        return Vec3::ZERO;
     }
     let low = model.transmission(vertical, (elevation - RADIUS).sin());
     let high = model.transmission(vertical, (elevation + RADIUS).sin());
@@ -197,6 +225,7 @@ fn add_sun(model: Daylight, w: usize, h: usize, pixels: &mut [[f32; 3]]) {
     const RINGS: u32 = 64;
     const SECTORS: u32 = 256;
     let cap = 2. * (0.5 * RADIUS).sin().powi(2);
+    let mut normal_power = glam::DVec3::ZERO;
     for j in 0..RINGS {
         let f = (j as f32 + 0.5) / (RINGS as f32);
         let axial = f * cap;
@@ -215,6 +244,7 @@ fn add_sun(model: Daylight, w: usize, h: usize, pixels: &mut [[f32; 3]]) {
             let y = (((0.5 - e / PI) * h as f32) as usize).min(h - 1);
             let t = (e - elevation) / (2. * RADIUS) + 0.5;
             let energy = rgb(SOLAR * low.lerp(high, t.clamp(0., 1.))) * limb;
+            normal_power += energy.as_dvec3() * f64::from(1. - axial);
             let pixel = &mut pixels[y * w + x];
             let pitch = PI / h as f32;
             let area =
@@ -222,6 +252,7 @@ fn add_sun(model: Daylight, w: usize, h: usize, pixels: &mut [[f32; 3]]) {
             *pixel = (Vec3::from(*pixel) + energy / (area * (SECTORS * RINGS) as f32)).to_array();
         }
     }
+    (normal_power / f64::from(SECTORS * RINGS)).as_vec3()
 }
 
 impl Daylight {
@@ -234,10 +265,34 @@ impl Daylight {
     /// Rejects invalid parameters or GPU allocation and upload failures.
     pub fn bake(self, device: &SamplingDevice) -> Result<GpuEnvironment> {
         self.validate()?;
-        let pixels = self.pixels(2048, 1024);
-        GpuEnvironment::from_latlong(device, [2048, 1024], &pixels)
+        let [w, h] = [2048u32, 1024u32];
+        let mut pixels = self.sky_pixels(w as usize, h as usize);
+        let day = if let Some(rows) = complete_sun_rows(self, h) {
+            let sky_rows = pixels[(rows.start * w) as usize..(rows.end * w) as usize].into();
+            let stats = SkyRadiometry::measure([w, h], &pixels, |_| ())?;
+            let irradiance = add_sun(self, w as usize, h as usize, &mut pixels);
+            (irradiance.max_element() > 0. && stats.peak > 0.).then(|| {
+                Rc::new(DaylightParts {
+                    sun: SolarDisk {
+                        toward: self.toward_sun,
+                        irradiance,
+                        radius: RADIUS,
+                    },
+                    first_row: rows.start,
+                    sky_rows,
+                    sky_stats: stats,
+                    ambient: OnceCell::new(),
+                })
+            })
+        } else {
+            add_sun(self, w as usize, h as usize, &mut pixels);
+            None
+        };
+        let mut env = GpuEnvironment::from_latlong(device, [w, h], &pixels)?;
+        env.daylight = day;
+        Ok(env)
     }
-    fn pixels(self, w: usize, h: usize) -> Vec<[f32; 3]> {
+    fn sky_pixels(self, w: usize, h: usize) -> Vec<[f32; 3]> {
         let table = AtmosphereTable::new(self);
         let mut pixels = vec![[0.; 3]; w * h];
         let azimuths = (0..w)
@@ -254,7 +309,6 @@ impl Daylight {
                     .to_array();
             }
         });
-        add_sun(self, w, h, &mut pixels);
         pixels
     }
 }
@@ -307,7 +361,7 @@ mod tests {
         let w = 256;
         let h = w / 2;
         let mut pixels = vec![[0.; 3]; w * h];
-        add_sun(sky, w, h, &mut pixels);
+        let projected = add_sun(sky, w, h, &mut pixels);
         let energy = |i: usize| {
             let pitch = PI / h as f32;
             (0..h)
@@ -322,6 +376,7 @@ mod tests {
         // Integral of 0.4 + 0.6 sqrt(1 - r²) on a unit disc.
         let expected = rgb(SOLAR * sky.transmission(0.1, sky.toward_sun.y)) * 0.8;
         assert!(((total / expected) - Vec3::ONE).abs().max_element() < 0.01);
+        assert!(((projected / total) - Vec3::ONE).abs().max_element() < 1e-4);
         assert!(((energy(0) / total) - Vec3::splat(0.5)).abs().max_element() < 0.01);
         pixels.fill([0.; 3]);
         add_sun(
@@ -334,5 +389,36 @@ mod tests {
             &mut pixels,
         );
         assert!(pixels.iter().all(|p| *p == [0.; 3]));
+    }
+
+    #[test]
+    fn daylight_split_retains_all_solar_rows() {
+        let [w, h] = [256, 128];
+        for toward_sun in [
+            Vec3::Y,
+            vec3(1., 0.3, 0.).normalize(),
+            vec3(-0.01, 0.12, 1.).normalize(),
+        ] {
+            let day = Daylight {
+                toward_sun,
+                ..Daylight::default()
+            };
+            let rows = complete_sun_rows(day, h).unwrap();
+            let mut pixels = vec![[0.; 3]; (w * h) as usize];
+            let irradiance = add_sun(day, w as usize, h as usize, &mut pixels);
+            assert!(irradiance.min_element() > 0.);
+            assert!(rows.end - rows.start <= 4);
+            for (i, row) in pixels.chunks_exact(w as usize).enumerate() {
+                assert!(rows.contains(&(i as u32)) || row.iter().all(|&p| p == [0.; 3]));
+            }
+        }
+        let day = Daylight {
+            altitude_m: 1.,
+            toward_sun: Vec3::X,
+            ..Daylight::default()
+        };
+        assert!(complete_sun_rows(day, h).is_none());
+        let mut pixels = vec![[0.; 3]; (w * h) as usize];
+        assert!(add_sun(day, w as usize, h as usize, &mut pixels).max_element() > 0.);
     }
 }

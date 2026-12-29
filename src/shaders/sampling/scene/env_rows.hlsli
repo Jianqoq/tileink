@@ -10,7 +10,14 @@ for(uint x=0u;x<width;x++){
     // One invocation owns the whole row. RGB survives every CDF change.
     float3 rgb=dst[uint2(x,p.y)].xyz;
 #else
-    float3 rgb=TI_LOAD(radiance,uint2(x,p.y)).xyz;
+    float3 rgb;
+#if TI_DAYLIGHT_ROWS
+    uint row=p.y-settings.region.z;
+    if(p.y>=settings.region.z && row<settings.region.w)
+        rgb=TI_LOAD(ambient_rows,uint2(x,row)).xyz;
+    else
+#endif
+        rgb=TI_LOAD(radiance,uint2(x,p.y)).xyz;
 #endif
     float Y=ti_luma(rgb/settings.rules.x);
     // Only the CDF changes. Draw and MIS lookup both use its differences.
