@@ -1102,6 +1102,7 @@ pub(super) fn kernel(
                 "\n#if TI_CONNECTION_PROFILE\n",
                 include_str!("../../../../shaders/sampling/scene/photometry.hlsli"),
                 "\n#endif\n",
+                include_str!("../../../../shaders/sampling/scene/shadow_terminator.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/connections.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/signals.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/vcm.hlsli"),

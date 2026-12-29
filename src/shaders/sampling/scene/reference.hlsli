@@ -936,8 +936,8 @@ float3 ti_reference(
                 // for an identically zero response can be discarded.
                 c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view);
                 if(c.weight>0){
-                    if(ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w))
-                        c.weight*=ti_light_visibility(hit.position,face,c.ray,departure);
+                    if(ti_lit_side(ti_connection_normal(hit,l,c),l.n,c.ray.direction,m[10].w))
+                        c.weight*=ti_connection_visibility(hit,face,c,departure);
                     else c.weight=0;
                 }
 #else
@@ -950,8 +950,8 @@ float3 ti_reference(
 #if TI_VISIBILITY_FIRST
             bool lit=c.weight>0;
             if(lit){
-                lit=ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w);
-                if(lit)lit=ti_light_visibility(hit.position,face,c.ray,departure)>0.0f;
+                lit=ti_lit_side(ti_connection_normal(hit,l,c),l.n,c.ray.direction,m[10].w);
+                if(lit)lit=ti_connection_visibility(hit,face,c,departure)>0.0f;
             }
             if(lit){
 #else
@@ -973,6 +973,9 @@ float3 ti_reference(
 #elif TI_NEE_FEEDBACK
                 density=ti_at_pdf(lightGuide,d,density);
 #endif
+                // The continuation still follows the geometric hemisphere.
+                // A corrected direct connection has no competing BSDF sample.
+                if(any(c.shadow_lift!=0))density=0;
 #if TI_VCM
                 if(c.ray.density>0 && c.ray.distance_to_light<3e38f)
                     local_weight*=ti_camera_share(reserved,bounce);
@@ -981,7 +984,8 @@ float3 ti_reference(
 #if TI_PAIRED_RESPONSE
                 nee=beta*li;
 #else
-                float3 contribution=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
+                float3 direct_normal=ti_connection_normal(hit,l,c);
+                float3 contribution=beta*li*ti_response(m,l,direct_normal,view,d,false,matte);
 #if TI_DEFER_VISIBILITY
 #if TI_LAYERS
                 layerDiffuse=saturate(beta*li*matte/max(contribution,1e-30f));
@@ -995,7 +999,7 @@ float3 ti_reference(
                 // Resolve angular response, material, IES and attenuation
                 // before issuing a shadow ray. Never prune by brightness.
                 float visibility=0;
-                if(any(contribution>0))visibility=ti_light_visibility(hit.position,face,c.ray,departure);
+                if(any(contribution>0))visibility=ti_connection_visibility(hit,face,c,departure);
 #endif
                 contribution*=visibility;
                 matte*=visibility;
@@ -1004,7 +1008,7 @@ float3 ti_reference(
                 if(TI_CENTRAL_BAND)ti_at_offer(p,2u*bounce,c.key,contribution);
 #endif
 #if TI_LAYERS
-                if(bounce==0u)ti_layer_light(p,contribution,beta*li*matte,dot(d,hit.normal)<0);
+                if(bounce==0u)ti_layer_light(p,contribution,beta*li*matte,dot(d,direct_normal)<0);
 #endif
 #if TI_PIXEL_PROBE
                 if(TI_CENTRAL_BAND)path_layers[uint2(5,bounce+1u)]=float4(contribution,1);
@@ -1118,7 +1122,8 @@ float3 ti_reference(
             [loop]for(uint i=0u;i<2u;++i){
                 bool direct=i==0u;
                 if(direct?c.weight<=0:x.pdf<=0)continue;
-                float3 response=ti_response(m,l,hit.normal,view,direct?c.ray.direction:x.dir,
+                float3 normal=direct?ti_connection_normal(hit,l,c):hit.normal;
+                float3 response=ti_response(m,l,normal,view,direct?c.ray.direction:x.dir,
                                             !direct && x.delta!=0u,matte);
                 if(direct){
                     if(TI_FIRST_HIT(bounce))signals.diffuse+=nee*matte;
@@ -1133,16 +1138,16 @@ float3 ti_reference(
 #endif
 #if TI_SURFACE_OFFSET
 #if !TI_HIT_DRIVEN
-            if(any(nee>0))nee*=ti_surface_visibility(hit,c.ray);
+            if(any(nee>0))nee*=ti_offset_connection_visibility(hit,c);
 #endif
 #elif !TI_PATH_SHEETS
-            if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
+            if(any(nee>0))nee*=ti_connection_visibility(hit,face,c,departure);
 #endif
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
             if(TI_CENTRAL_BAND)ti_at_offer(p,2u*bounce,c.key,nee);
 #endif
 #if TI_LAYERS
-            if(bounce==0u)ti_layer_light(p,nee+layerSky,nee*layerDiffuse,any(nee>0) && dot(c.ray.direction,hit.normal)<0);
+            if(bounce==0u)ti_layer_light(p,nee+layerSky,nee*layerDiffuse,any(nee>0) && dot(c.ray.direction,ti_connection_normal(hit,l,c))<0);
 #endif
 #if TI_PIXEL_PROBE
             if(TI_CENTRAL_BAND)path_layers[uint2(5,bounce+1u)]=float4(nee,1);

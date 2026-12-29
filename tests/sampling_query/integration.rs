@@ -806,6 +806,117 @@ fn check_filtered_path(
     Ok(())
 }
 
+// The two facets reproduce the geometry in the grazing snapshots.
+// Finite and distant rays must clear the neighboring facet and keep their
+// actual segment. A disconnected blocker in the same instance still counts.
+#[test]
+fn path_lights_smooth_terminators_and_preserves_occluders() -> Result<()> {
+    let Some((ctx, device)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let axis = Vec3::new(1., 0., 0.04).normalize();
+    let receiver = Vec3::Z * 0.45;
+    let vertex = |x, y, z, tilt| Vertex {
+        position: [x, y, z],
+        normal: Vec3::new(tilt, 0., 1.).normalize().to_array(),
+        uv: [0.; 2],
+    };
+    let arc = [
+        vertex(-0.9, 0., -0.09, -0.35),
+        vertex(0.1, -0.6, 0.01, 0.15),
+        vertex(0.1, 0.6, 0.01, 0.15),
+        vertex(1.1, 0., -0.39, 0.65),
+    ];
+    let normal =
+        (0.1 * Vec3::from_array(arc[0].normal) + 0.9 * Vec3::from_array(arc[1].normal)).normalize();
+    let sun = LightKind::Directional {
+        direction: (-axis).to_array(),
+    };
+    let point = LightKind::Point {
+        position: (receiver + axis).to_array(),
+    };
+    let cfg = TransportSettings {
+        rays: ReferenceSettings {
+            samples: 1,
+            max_bounces: 0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let camera = PrimaryCamera {
+        reverse_z: true,
+        ..Default::default()
+    };
+    let mut hits = GpuVisibility::new(&device, [17, 17])?;
+    hits.enable_secondary_motion();
+    let mut cache = QueryCache::new(&device);
+    let mut renderer = GpuTransport::new(&hits)?;
+    renderer.split_signals = true;
+    renderer.rtxpt_guides = true;
+    renderer.sampling = PathSampling::Stratified;
+    for (smooth, wall, blocks_sun, blocks_point) in [
+        (true, None, false, false),
+        (false, None, true, true),
+        (true, Some((0.2, 0.14)), true, true),
+        (true, Some((0.92, 0.046)), false, true),
+        (true, Some((1.1, 0.14)), true, false),
+    ] {
+        let mut points = arc.to_vec();
+        if !smooth {
+            for vertex in &mut points {
+                vertex.normal = normal.to_array();
+            }
+        }
+        let mut indices = vec![0, 1, 2, 1, 3, 2];
+        if let Some((x, height)) = wall {
+            points.extend([
+                vertex(x, -0.2, -0.04, 0.),
+                vertex(x, 0.2, -0.04, 0.),
+                vertex(x, 0., height, 0.),
+            ]);
+            indices.extend([4, 5, 6]);
+        }
+        let mesh = Mesh::new(&ctx, &points, &indices)?;
+        let chain = LodChain::new(&mesh);
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[pbr::Material {
+                color: [1.; 4],
+                metallic: 0.,
+                roughness: 1.,
+                specular: 0.,
+                ..Default::default()
+            }],
+            instances: &[pbr::Instance {
+                geometry: &chain,
+                material: 0,
+                motion_id: 1,
+                model: Mat4::from_translation(receiver),
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        let scene_view = scene.queries(&mut cache, |_| QueryFlags::default())?;
+        hits.set_materials(&atlas, scene.materials)?;
+        hits.run(scene_view, camera)?.wait()?;
+        for (kind, blocked) in [(sun, blocks_sun), (point, blocks_point)] {
+            let lights = GpuLights::new(&device, &[Light::new(kind, [std::f32::consts::PI; 3])])?;
+            renderer.render(scene_view, &hits, &lights, cfg)?.wait()?;
+            let pixel = device.read_f32(renderer.signals(&hits).unwrap().radiance)?[8 * 17 + 8][0];
+            let expected = if blocked { 0. } else { normal.dot(axis) };
+            assert!(
+                (pixel - expected).abs() < 0.002,
+                "{kind:?}, smooth {smooth}, wall {wall:?}: radiance {pixel}, expected {expected}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn filtered_path_keeps_thin_backlighting_when_the_shading_normal_is_tilted() -> Result<()> {
     let Some((ctx, d)) = device()? else {
