@@ -339,7 +339,26 @@ void hy_resolve(uint2 p) {
     HySurface m=hy_load(gbuf,p);
     float4 r=TI_LOAD(optical,p);
 #if HY_PACK_SIGNAL
-    if(hy_reuse_receiver(m)) {
+    // D105. Map a transmitted GGX lobe to the equivalent reflected
+    // angular footprint used by the specular filter (Walter et al.).
+    if(TI_RAW(20u).w>0u && m.transmit>0 && m.rough>=0.08f && (m.boundary&2u)!=0u
+       && TI_RAW(23u).z!=0u && m.depth>0 && m.depth<HY_NRD_RANGE && hy_trace_specular(m)) {
+        float3 v=normalize(HY_CAMERA-TI_LOAD(receivers,hy_plane(p,3u)).xyz);
+        float ci=saturate(dot(v,m.n)),ct;
+        float eta=(m.boundary&1u)!=0u?rcp(m.eta):m.eta;
+        float f=ti_glass_fresnel(ci,eta,ct);
+        float t=(1-m.metal)*m.transmit*(1-f)*ti_luma(m.color);
+        float a=ti_luma(hy_interface(m,ci,m.transmit,f));
+        if(ct>0 && ci>0 && t>0){
+            float k=ct-eta*ci;
+            float jac=saturate(k*k/(4*ct*ci));
+            // Match peak density in a common angular frame. GGX peak
+            // scales as 1/alpha^2, with alpha = roughness^2. This only
+            // changes the NRD guide and corresponding hit normalization.
+            m.rough*=sqrt(sqrt(jac*(a+t)/(a*jac+t)));
+            hy_denoise_guides(p,m);
+        }
+    }else if(hy_reuse_receiver(m)) {
         float4 links=TI_LOAD(records,p);
         // Glass still needs foreground guides for its own reflection.
         // Replaced mirrors keep the virtual receiver for both filters.

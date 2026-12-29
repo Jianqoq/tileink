@@ -644,10 +644,10 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     }
 #endif
     float probability=1;
-    // Mirror-like interfaces and full density keep both paths. For a rough
-    // interface choose one lobe using an independent dimension. Both have
-    // support even when the view-normal estimate misses a microfacet or TIR.
-    if(combined && m.rough>=0.08f && asfloat(TI_RAW(20u).z)<1){
+    // D105. Closed rough interfaces keep both lobes so the specular
+    // filter can use the nearer valid distance even if the other ray
+    // misses. Thin rough sheets can still choose a lobe independently.
+    if(combined && (m.boundary&2u)==0u && m.rough>=0.08f && asfloat(TI_RAW(20u).z)<1){
         float refl=ti_luma(hy_fresnel(m.f0,saturate(dot(m.n,v))));
         float trans=(1-m.metal)*m.transmit*ti_luma(m.color)*(1-refl);
         float q=clamp(refl/max(1.e-8f,refl+trans),0.08f,0.92f);
@@ -700,9 +700,10 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
         else { t=value;transHit=len;links.zw=link; }
     }
     if(combined){
-        // A noisy luminance comparison would switch the hit-distance
-        // guide between the foreground reflection and the glass interior.
-        if(hit<=0)hit=transHit;
+        // The shorter positive segment guides the combined rough-glass
+        // signal (NRD 4.18, D105). A replaced receiver is in RELAX.
+        bool merged=(m.boundary&2u)!=0u && !replaced && m.rough>=0.08f;
+        if(hit<=0 || (merged && transHit>0 && transHit<hit))hit=transHit;
         r=(r+t)/probability;
         t=0;
     }

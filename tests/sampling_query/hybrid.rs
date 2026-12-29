@@ -5766,3 +5766,117 @@ fn hybrid_independent_filters_preserve_fractional_shadow_reflection_and_aa() -> 
     ctx.check_validation()?;
     Ok(())
 }
+
+// D105. A luminous strip a short distance inside rough glass is seen
+// through a narrower distribution than a reflection in the same pane.
+#[test]
+fn hybrid_frosted_emitter_keeps_its_transmitted_width() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let glass = interface_box(&ctx)?;
+    let quad = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let block = LodChain::new(&glass);
+    let panel = LodChain::new(&quad);
+    let materials = [
+        pbr::Material {
+            transmission: 1.,
+            specular: 1.,
+            ior: 1.5,
+            thickness: 2.,
+            roughness: 0.27,
+            ..matte()
+        },
+        colored([0., 1., 0.]),
+        colored([1., 0., 0.]),
+    ];
+    let instances = [
+        pbr::Instance {
+            geometry: &block,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        },
+        pbr::Instance {
+            geometry: &panel,
+            motion_id: 2,
+            material: 1,
+            model: Mat4::from_translation(0.55 * Vec3::Z)
+                * Mat4::from_scale(Vec3::new(0.00675, 0.22, 1.)),
+        },
+        pbr::Instance {
+            geometry: &panel,
+            motion_id: 3,
+            material: 2,
+            model: Mat4::from_translation(4. * Vec3::Z),
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 4,
+    };
+    let view = View {
+        camera: glam::camera::rh::view::look_to_mat4(3. * Vec3::Z, -Vec3::Z, Vec3::Y),
+        vertical_fov: 0.5,
+        ..View::default()
+    };
+    let target = ctx.create_texture(256, 128)?;
+    for intersection in modes(&dev) {
+        let mut raw = (0., 0.);
+        for filter in [Denoiser::Off, Denoiser::Nrd] {
+            let mut renderer = Renderer::new(&ctx);
+            let settings = Settings {
+                intersection,
+                specular: filter,
+                reflections: Some(Reflections {
+                    screen_steps: 0,
+                    transmission_layers: 1,
+                    max_optical_bounces: std::num::NonZeroU32::new(1),
+                    ..Default::default()
+                }),
+                environment: [0.; 3],
+                ..direct_only()
+            };
+            for _ in 0..24 {
+                renderer
+                    .render(&scene, &target, view, settings, &[])?
+                    .wait()?;
+            }
+            let pixels = dev.read_f32(renderer.linear().unwrap())?;
+            let mut profile = [0.; 24];
+            let mut red = 0.;
+            for row in pixels.as_chunks::<256>().0.iter().skip(24).take(80) {
+                for (i, pixel) in row[116..140].iter().enumerate() {
+                    profile[i] += pixel[1] / 80.;
+                    red += pixel[0] / (80. * 24.);
+                }
+            }
+            let total = profile.iter().sum::<f32>();
+            let core = profile[9..15].iter().sum::<f32>();
+            // The apparent distance is about 2 + 0.45/1.5 metres, so
+            // the 54 mm emitter covers 5.9 pixels before scattering.
+            if filter == Denoiser::Off {
+                assert!(
+                    (4.8..6.8).contains(&total) && core > 0.7 * total,
+                    "{intersection:?} unfiltered strip {profile:?}"
+                );
+                assert!((0.03..0.05).contains(&red));
+                raw = (total, core / total);
+            } else if renderer.report().unwrap().specular == Denoiser::Nrd {
+                // Preserve at least half the signal and half the raw
+                // concentration in the projected core of the strip.
+                assert!(
+                    total > 0.5 * raw.0 && core / total > 0.5 * raw.1 && red > 0.02,
+                    "{intersection:?} red={red} strip={profile:?}"
+                );
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

@@ -18,6 +18,8 @@ Hybrid, Path and progressive Reference support RGB dispersion through closed die
 
 Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
 
+Hybrid traces both lobes of a rough closed dielectric. When the two lobes share a specular filter, its footprint accounts for refraction and uses the nearer valid hit distance.
+
 After a smooth internal turn, the diffuse guide follows the path to its receiver. Motion vectors account for the reflecting planes in both poses.
 
 For a closed glass interface with both lobes enabled, Hybrid traces both sides of up to three secondary splits per camera branch. Beyond those splits it samples one side according to relative reflected and transmitted energy. A rear diffuse guide replaces only the through path and leaves internal reflections visible.
