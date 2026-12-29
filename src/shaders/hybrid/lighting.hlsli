@@ -6,26 +6,42 @@
 // not for penumbra sizing. Candidate order is unspecified. Keep the closest
 // contributing blocker independently of the product of alpha layers.
 struct HyShadow { float visible; float distance; };
+// Like ti_light_visibility, both the sun and a sampled emitter use the
+// direct transport mask. Preserve the explicit no-traversal mask.
+uint hy_direct_mask() {
+#ifdef TI_DIRECT_MASK
+    return settings.layout_info.z==0u?0u:TI_DIRECT_MASK;
+#else
+    return settings.layout_info.z;
+#endif
+}
 #if HY_SOFTWARE
-HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom) {
-    HyTrace r=hy_walk(position,direction,0,HY_INF,settings.layout_info.z,from,~0u,~0u,0,true,false,true);
+HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom,
+                   float extent=HY_INF,uint2 emitter=~0u) {
+    HyTrace r=hy_walk(position,direction,0,extent,hy_direct_mask(),from,emitter,~0u,geom,true,false,true);
     HyShadow h; h.visible=r.tr; h.distance=r.blocker;
     return h;
 }
 #else
-HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom) {
+HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom,
+                   float extent=HY_INF,uint2 emitter=~0u) {
     HyShadow h;
     h.visible=1; h.distance=HY_INF;
     RayDesc ray;
-    ray.Origin=position; ray.Direction=direction; ray.TMin=0; ray.TMax=HY_INF;
+    ray.Origin=position; ray.Direction=direction; ray.TMin=0; ray.TMax=extent;
     TI_RAY_QUERY(RAY_FLAG_FORCE_NON_OPAQUE) q;
-    q.TraceRayInline(scene_as,0u,settings.layout_info.z,ray);
+    if(hy_direct_mask()==0u)return h;
+    q.TraceRayInline(scene_as,0u,hy_direct_mask(),ray);
     while(q.Proceed()) {
         if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
         uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
         float t=q.CandidateTriangleRayT();
         float2 uv=q.CandidateTriangleBarycentrics();
-        if(t<=0 || ti_self(id,uv,from,direction*t,position,~0u,0,0,geom))continue;
+        if(t<=0 || t>=extent)continue;
+#if TI_NEE_EXCLUSIONS
+        if((asuint(ti_table(objects,5u+id.x*5u).y)&0x80000000u)!=0u)continue;
+#endif
+        if(ti_self(id,uv,from,direction*t,position,emitter,(extent-t)*direction,position+extent*direction,geom))continue;
         float alpha=saturate(ti_coverage(id.x,id.y,uv,false));
         if(alpha>0) {
             // Once a solid blocker exists, only a nearer solid hit can

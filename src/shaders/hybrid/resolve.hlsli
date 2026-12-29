@@ -135,6 +135,7 @@ void hy_diffuse_signal(uint2 p) {
     }else if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
         float4 local=TI_LOAD(ambient,p);
         float ao=1;
+        bool blocked=!any(light.xyz>0);
         // Prefilter the noisy demodulated direct term before adding GI.
         // Reuse tap tests and reads when the two spatial kernels coincide.
         if(local.w>0) {
@@ -159,7 +160,9 @@ void hy_diffuse_signal(uint2 p) {
             float w=min(0.5f,directY/(directY+ti_luma(gi)+1e-10f));
             float a=clamp(firstHit,1e-5f,65504.f);
             float b=clamp(light.w,1e-5f,65504.f);
-            light.w=a*b/(b*(1-w)+a*w);
+            // Preserve direct contact even when the blocked light has
+            // zero energy. Weighting by radiance alone loses its range.
+            light.w=blocked ? min(a,b) : a*b/(b*(1-w)+a*w);
         }
         light.xyz+=gi;
     }

@@ -310,13 +310,24 @@ void hy_direct(uint2 p) {
             float3 c=glossy+albedo*light;
             // Only the final reservoir connection queries visibility.
             if(any(c>0)) {
-                float weight=sample_data.w*hy_visible(pos+shift,curved.g,id,hy_moved_segment(r,shift));
+                TiEmitterRay segment=hy_moved_segment(r,shift);
+                HyShadow connection;
+                if(HY_FILTER_DIFFUSE && any(albedo>0)) {
+                    connection=hy_shadow(pos+shift,segment.direction,id,curved.g,
+                                         segment.distance_to_light,segment.endpoint);
+                }else{
+                    connection.visible=hy_visible(pos+shift,curved.g,id,segment);
+                    connection.distance=HY_INF;
+                }
+                float weight=sample_data.w*connection.visible;
                 // Evaluate at unit diffuse reflectance. Even a zero channel in
                 // a colored texture must not contaminate its neighbors.
                 if(HY_FILTER_DIFFUSE && any(albedo>0)) {
                     c=glossy;
                     diffuse=light*weight;
-                    distance=r.distance_to_light;
+                    // D113. RELAX needs a near-zero distance at contact
+                    // (NRD 4.18). An occluded sample ends at the blocker.
+                    distance=min(r.distance_to_light,connection.distance);
                 }
                 rgb=c*weight;
             }

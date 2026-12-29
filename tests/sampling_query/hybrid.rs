@@ -6712,3 +6712,111 @@ fn hybrid_front_probe_samples_a_mirror_light_once() -> Result<()> {
     ctx.check_validation()?;
     Ok(())
 }
+
+fn diffuse_shadow_profile(blocker: Mat4, check: impl Fn(Intersection, &[f32; 192])) -> Result<()> {
+    let Some((ctx, dev)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let quad = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let panel = LodChain::new(&quad);
+    let dark = pbr::Material {
+        color: [0., 0., 0., 1.],
+        ..matte()
+    };
+    let materials = [
+        matte(),
+        dark.clone(),
+        pbr::Material {
+            emissive: [1.; 3],
+            emissive_strength: 80.,
+            ..dark
+        },
+    ];
+    let instances = [
+        pbr::Instance {
+            geometry: &panel,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        },
+        pbr::Instance {
+            geometry: &panel,
+            motion_id: 2,
+            material: 1,
+            model: blocker,
+        },
+        pbr::Instance {
+            geometry: &panel,
+            motion_id: 3,
+            material: 2,
+            model: Mat4::from_translation(Vec3::new(-3., 0., 4.))
+                * Mat4::from_scale(Vec3::splat(0.125)),
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(192, 112)?;
+    let view = View {
+        vertical_fov: 0.25,
+        ..View::default()
+    };
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut cfg = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                capacity: 1024,
+                ..Default::default()
+            },
+            diffuse: Denoiser::Nrd,
+            environment: [0.; 3],
+            ..direct_only()
+        };
+        cfg.filters.nrd.common.frame_time_ms = 16.;
+        for _ in 0..30 {
+            renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
+            if renderer.report().unwrap().diffuse != Denoiser::Nrd {
+                assert!(std::env::var_os("TILEINK_REQUIRE_NRD_CONTROLS").is_none());
+                return Ok(());
+            }
+        }
+        let px = dev.read_f32(renderer.linear().unwrap())?;
+        let profile =
+            std::array::from_fn(|x| (24..88).map(|y| px[y * 192 + x][0]).sum::<f32>() / 64.);
+        check(intersection, &profile);
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// An off-camera emitter at z=4 spans x in [-3.5,-2.5]. Its shadow past
+/// the right edge of a black card is fully dark to x=0.08*2.5/3.92
+/// and fully lit from x=0.08*3.5/3.92. Check reconstruction on a single
+/// continuous receiver. There is no screen-space normal or depth edge here.
+#[test]
+fn hybrid_area_light_keeps_contact_shadow_after_diffuse_filtering() -> Result<()> {
+    let blocker = Mat4::from_translation(Vec3::new(-0.125, 0., 0.08))
+        * Mat4::from_scale(Vec3::new(0.03125, 0.25, 1.));
+    diffuse_shadow_profile(blocker, |intersection, col| {
+        let lit = col[116];
+        let dark = col[98..102].iter().sum::<f32>() / 4.;
+        let penumbra = col[105];
+        assert!(
+            lit > 0.35 && dark < 0.15 * lit,
+            "{intersection:?}: umbra {dark}, open {lit}"
+        );
+        assert!(
+            (0.25 * lit..0.95 * lit).contains(&penumbra),
+            "{intersection:?}: umbra {dark}, penumbra {penumbra}, open {lit}"
+        );
+    })
+}
