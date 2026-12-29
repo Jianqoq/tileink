@@ -6171,3 +6171,91 @@ fn hybrid_mirror_lights_a_diffuse_receiver_from_a_small_mesh() -> Result<()> {
     ctx.check_validation()?;
     Ok(())
 }
+
+/// The receiving plane is never a blocker, even with binary visibility
+/// and enough distance for hit reconstruction to lose precision. A second
+/// surface 50 microns in front of it must still cast its perforated shadow.
+#[test]
+fn hybrid_cutout_light_segments_reject_only_the_departure() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    if !pbr::BlockFormat::Bc7.supported(&ctx) {
+        return Ok(());
+    }
+    let atlas = super::cutouts::alpha_atlas(&ctx, false)?;
+    let base = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let (points, indices) = super::cutouts::tiled_vertices();
+    let tiles = Mesh::with_software_queries(&ctx, &points, &indices, None)?;
+    let mut mask = super::cutouts::repeated_mask();
+    mask.cutoff = Some(0.5);
+    mask.ray_visibility = pbr::RayVisibility::Secondary;
+    let materials = [matte(), mask];
+    let base = LodChain::new(&base);
+    let tiles = LodChain::new(&tiles);
+    let (w, h) = (128, 80);
+    let target = ctx.create_texture(w, h)?;
+    let view = View {
+        camera: Mat4::from_translation(-6.4 * Vec3::Z),
+        vertical_fov: 0.62,
+        ..View::default()
+    };
+    let point = Light::new(
+        LightKind::Point {
+            position: [0., 0., 3.],
+        },
+        [40.; 3],
+    );
+    for intersection in modes(&device) {
+        let mut renderer = Renderer::new(&ctx);
+        let settings = Settings {
+            intersection,
+            ..direct_only()
+        };
+        for light in [point, sun()] {
+            for blocked in [false, true] {
+                let receiver = 0.14;
+                let instances = [
+                    pbr::Instance {
+                        motion_id: 1,
+                        geometry: &base,
+                        material: 0,
+                        model: Mat4::from_translation(receiver * Vec3::Z),
+                    },
+                    pbr::Instance {
+                        motion_id: 2,
+                        geometry: &tiles,
+                        material: 1,
+                        model: Mat4::from_translation(Vec3::new(
+                            if blocked { 0. } else { 40. },
+                            0.,
+                            receiver + 0.00005,
+                        )),
+                    },
+                ];
+                let scene = pbr::Scene {
+                    atlas: &atlas,
+                    materials: &materials,
+                    instances: &instances,
+                    msaa: Msaa::Off,
+                    max_error_pixels: 0.,
+                    max_transparent_layers: 1,
+                };
+                renderer
+                    .render(&scene, &target, view, settings, &[light])?
+                    .wait()?;
+                let pixels = device.read_f32(renderer.linear().unwrap())?;
+                for row in pixels.chunks_exact(w as usize) {
+                    for (x, p) in row.iter().enumerate() {
+                        let in_shadow = blocked && x >= row.len() / 2;
+                        assert!(
+                            if in_shadow { p[0] < 0.001 } else { p[0] > 0.15 },
+                            "{intersection:?} {:?} x={x} blocked={blocked} {p:?}",
+                            light.kind
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

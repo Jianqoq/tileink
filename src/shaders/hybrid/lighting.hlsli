@@ -1,12 +1,7 @@
-#if !HY_SOFTWARE && (TI_POINT_CUTOUTS || TI_BLOCK_CUTOUTS)
-// All non-opaque candidates have binary coverage in this layout. Move a
-// few position ULPs to the outgoing side so opaque traversal can stay opaque.
-float3 hy_start(float3 p,float3 n,float3 d){
-    float x=4.76837158203125e-7f*dot(abs(n),max(1,abs(p)));
-    return p+(dot(n,d)<0?-x:x)*n;
-}
-#endif
-
+// D109. Keep the departure and emitter IDs even for binary cutouts.
+// Fixed world offsets cannot bound reconstruction and traversal error.
+// Use ti_self and the normal coverage query so a different surface near
+// the origin can still cast a shadow (van Antwerpen 2023, research credits).
 // A first-accepted shadow hit is sufficient for binary visibility but
 // not for penumbra sizing. Candidate order is unspecified. Keep the closest
 // contributing blocker independently of the product of alpha layers.
@@ -15,22 +10,6 @@ struct HyShadow { float visible; float distance; };
 HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom) {
     HyTrace r=hy_walk(position,direction,0,HY_INF,settings.layout_info.z,from,~0u,~0u,0,true,false,true);
     HyShadow h; h.visible=r.tr; h.distance=r.blocker;
-    return h;
-}
-#elif TI_POINT_CUTOUTS
-HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom) {
-    HyShadow h;
-    h.visible=1; h.distance=HY_INF;
-    RayDesc ray;
-    ray.Origin=hy_start(position,geom,direction); ray.Direction=direction; ray.TMin=0; ray.TMax=HY_INF;
-    TI_RAY_QUERY(RAY_FLAG_NONE) q;
-    q.TraceRayInline(scene_as,0u,settings.layout_info.z,ray);
-    while(q.Proceed()){
-        if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
-        if(ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),true)>0.0f)q.CommitNonOpaqueTriangleHit();
-    }
-    if(q.CommittedStatus()==COMMITTED_TRIANGLE_HIT){h.distance=q.CommittedRayT();h.visible=0;}
     return h;
 }
 #else
@@ -61,25 +40,7 @@ HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom) {
 #endif
 
 float hy_visible(float3 pos,float3 normal,uint2 from,TiEmitterRay light) {
-#if !HY_SOFTWARE && (TI_POINT_CUTOUTS || TI_BLOCK_CUTOUTS)
-    RayDesc ray;
-    ray.Origin=hy_start(pos,normal,light.direction);
-    ray.Direction=light.direction;
-    if(light.distance_to_light<HY_INF)
-        ray.Direction+=(pos-ray.Origin)/light.distance_to_light;
-    ray.TMin=0;ray.TMax=light.distance_to_light;
-    TI_RAY_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH) q;
-    q.TraceRayInline(scene_as,light.endpoint.x==~0u?RAY_FLAG_NONE:RAY_FLAG_FORCE_NON_OPAQUE,settings.layout_info.z,ray);
-    while(q.Proceed()){
-        if(q.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE)continue;
-        uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
-        if(all(id==light.endpoint))continue;
-        if(ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),true)>0.0f)q.CommitNonOpaqueTriangleHit();
-    }
-    return q.CommittedStatus()==COMMITTED_NOTHING?1:0;
-#else
     return ti_light_visibility(pos,from,light,normal);
-#endif
 }
 #if HY_SHEET_GUIDES
 // A parallel dielectric sheet leaves a straight transmitted connection.
@@ -497,10 +458,6 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
 }
 #if HY_PROBE || HY_OPTICS
 bool hy_closest(float3 pos,float3 d,uint2 id,float3 geom,out TiHit h) {
-#if !HY_SOFTWARE && (TI_POINT_CUTOUTS || TI_BLOCK_CUTOUTS)
-    pos=hy_start(pos,geom,d);
-    id=~0u;
-#endif
     if(!ti_trace_from(pos,d,0,HY_INF,8u,id,~0u,h,geom))return false;
 #if !TI_RESOLVE_AT_MATERIAL
     ti_resolve_geometry(h,d,true);

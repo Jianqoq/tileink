@@ -18,7 +18,12 @@ bool ti_raster_trace(float3 eye,float3 dir,float far_t,bool solid,out TiHit hit)
     hit.position=eye+dir*hit.t;
     float3 a,e,f;
     ti_raster_edges(hit,a,e,f);
+#if HY_SOFTWARE
+    // D109. Match the software camera ray at visibility boundaries.
+    ti_resolve_edges(hit,dir,true,a,e,f);
+#else
     ti_resolve_edges(hit,dir,solid,a,e,f);
+#endif
     return true;
 }
 uint ti_raster_id(uint2 p){
@@ -68,9 +73,13 @@ bool ti_raster_hit(uint2 p,float3 eye,float3 dir,float far_t,out TiHit hit){
         return ti_raster_trace(eye,dir,far_t,false,hit);
     hit.uv=uv;
     hit.t=max(0.0f,t);
+#if HY_SOFTWARE
+    ti_resolve_edges(hit,dir,true,a,e,f);
+#else
     // Keep the same ray-space origin as hardware hits for propagation
     // through coincident boundaries. Barycentrics are for attributes.
     hit.position=eye+dir*t;
     hit.normal=normalize(denom>0?-normal:normal);
+#endif
     return true;
 }

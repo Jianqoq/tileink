@@ -97,6 +97,8 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 **相机光学深度**　可选的 `Reflections::max_optical_bounces` 按连续光学事件计数，包括第一次反射或透射、配对出射和全反射。最后一次仍可看到终点的发光面。未设置时保留原来的有限步数，设置时最多可缩短到一步。透射层数独立约束进入的材料数，漫射探针也有自己的预算。见[资料 D95](research-credits.md)及[光路核对](snapshot-review.md#matched-optical-depth-at-grazing-angles)。
 
+[D109](research-credits.md) 在有二值裁切材质的场景中沿用通用的出发面与端点检查，保留真实遮挡面。软件求交用重心坐标重建主命中位置。详见[暗点诊断](snapshot-review.md#d109--binary-visibility-and-shared-edges)。
+
 通过镜面替换到达漫反射物体后，把物体位置对最后一块理想镜面展开，按已有功率分布采样网格灯。检查两段可见性，只对同平面且已注册的发光命中排除重复项。每个符合条件的接收点至多增加一次求交和一次阴影查询。见 [D108](research-credits.md)。
 
 连续纯镜面链沿用光学反弹上限。将接收面的当前与前帧位置按各自的镜面逆序展开，避免第二面镜子挡住真实运动引导。见 [D107](research-credits.md)。

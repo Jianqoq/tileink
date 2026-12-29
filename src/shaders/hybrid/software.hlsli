@@ -166,11 +166,9 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
 }
 bool ti_closest_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,out TiHit h,bool lens=false){
     if(!ti_trace_from(o,d,lo,hi,mask,source,~0u,h,0,false,lens))return false;
-#if defined(TI_PREFIX) && TI_PREFIX==4
+    // D109. Even the camera hit launches visibility rays. Reconstruct it
+    // on its triangle so a shared edge cannot shadow the neighboring face.
     ti_resolve_geometry(h,d,true);
-#else
-    ti_resolve_geometry(h,d,false);
-#endif
     return true;
 }
 bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h) {
