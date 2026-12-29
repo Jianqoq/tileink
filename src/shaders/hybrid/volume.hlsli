@@ -1,4 +1,4 @@
-// Homogeneous single scattering on the actual camera/optical segment.
+// Homogeneous scattering on the actual camera/optical segment.
 // PBRT, Hillaire, Kulla & Fajardo (D82). The shadow ray has its own
 // stack. Only straight connections cross index-matched closed boundaries.
 #if HY_VOLUME
@@ -94,32 +94,65 @@ TiEmitterRay hy_volume_ray(HyVolumeLight light,float3 pos) {
     return ti_replay(light.draw,pos);
 }
 
-// Keep camera samples distinct from the continuation's random stream.
-// A directional key has no entry in the power table. Integrate it once.
-float3 hy_scatter_segment(TiMedia media,TiVolume fog,float3 o,float3 d,float len,uint seed) {
+// NEE at the last scatter. Draw a fresh distance for the connection,
+// independently of the distance used to continue the walk. A directional
+// key has no entry in the power table. Integrate it once.
+float3 hy_volume_direct(TiMedia media,TiVolume fog,float3 o,float3 d,float len,
+                        float u,float ticket,inout uint seed) {
+    float3 sum=0;
+    [loop]for(uint source=0u;source<2u;source++){
+        bool sun=source==0u;
+        if(sun?!any(HY_RADIANCE>0):settings.region.z==0u)continue;
+        HyVolumeLight light=hy_volume_pick(sun,ticket,seed);
+        // The same canonical area sample may face only part of the
+        // interval. Never reject the whole segment using the pilot ray.
+        TiEmitterRay pilot=hy_volume_ray(light,o);
+        bool local=pilot.distance_to_light>0 && pilot.distance_to_light<HY_INF;
+        float3 delta=local?pilot.direction*pilot.distance_to_light:0;
+        float2 draw=hy_volume_distance(len,fog.rate,d,delta,local,u,hy_next(seed)<0.5f);
+        float3 pos=o+d*draw.x;
+        TiEmitterRay r=hy_volume_ray(light,pos);
+        float3 flux=hy_incident(r);
+        if(draw.y>0 && any(flux>0)){
+            float3 tr=hy_volume_visibility(media,pos,r,~0u,0);
+            sum+=tr*flux*ti_beer(fog,draw.x,true)*(light.draw.w/draw.y);
+        }
+    }
+    return sum;
+}
+
+// D101. Integrate each order on the bounded medium segment. Sample the
+// prefix conditional on scattering before the next hit. The unscattered
+// camera path already continues separately with its Beer transmittance.
+float3 hy_scatter_segment(TiMedia media,TiVolume fog,float3 o,float3 d,float len,uint seed,uint remaining) {
     if(!(len>0 && fog.rate>0) || !any(fog.albedo>0))return 0;
     const uint samples=16u;
     float3 sum=0;
+    uint count=TI_RAW(0u).w==0u?1u:max(1u,remaining);
+    uint walkSeed=hy_hash(seed^0xb54405efu);
     float shift=hy_next(seed);
     [loop]for(uint i=0u;i<samples;i++){
         float u=(float(i)+hy_next(seed))/samples;
-        [loop]for(uint source=0u;source<2u;source++){
-            bool sun=source==0u;
-            if(sun?!any(HY_RADIANCE>0):settings.region.z==0u)continue;
-            HyVolumeLight light=hy_volume_pick(sun,frac(shift+float(i)/samples),seed);
-            // The same canonical area sample may face only part of the
-            // interval. Never reject the whole segment using the pilot ray.
-            TiEmitterRay pilot=hy_volume_ray(light,o);
-            bool local=pilot.distance_to_light>0 && pilot.distance_to_light<HY_INF;
-            float3 delta=local?pilot.direction*pilot.distance_to_light:0;
-            float2 draw=hy_volume_distance(len,fog.rate,d,delta,local,u,hy_next(seed)<0.5f);
-            float3 pos=o+d*draw.x;
-            TiEmitterRay r=hy_volume_ray(light,pos);
-            float3 flux=hy_incident(r);
-            if(draw.y>0 && any(flux>0)){
-                float3 tr=hy_volume_visibility(media,pos,r,~0u,0);
-                sum+=tr*flux*ti_beer(fog,draw.x,true)*(light.draw.w/draw.y);
-            }
+        float ticket=frac(shift+float(i)/samples);
+        float3 weight=1,pos=o,dir=d;
+        float limit=len;
+        uint state=seed;
+        [loop]for(uint j=0u;j<count;++j){
+            sum+=weight*hy_volume_direct(media,fog,pos,dir,limit,u,ticket,state);
+            if(j==0u)seed=state;
+            if(j+1u>=count)break;
+            // The isotropic phase function and its direction PDF cancel.
+            float2 flight=hy_volume_distance(limit,fog.rate,dir,0,false,hy_next(walkSeed),false);
+            weight*=ti_beer(fog,flight.x,true)*fog.albedo*(fog.rate/flight.y);
+            if(!any(weight>0))break;
+            pos+=dir*flight.x;
+            dir=ti_phase_direction(hy_draw(walkSeed));
+            TiHit hit;
+            limit=ti_trace_from(pos,dir,0,HY_INF,8u,~0u,~0u,hit)?hit.t:HY_INF;
+            if(!(limit>0))break;
+            u=hy_next(walkSeed);
+            ticket=hy_next(walkSeed);
+            state=hy_hash(walkSeed^0x51925c7bu);
         }
     }
     return sum*(fog.rate/(4*HY_PI*samples))*fog.albedo;

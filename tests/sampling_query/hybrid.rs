@@ -2336,8 +2336,14 @@ fn hybrid_volume_receives_direct_light_between_interfaces() -> Result<()> {
     let dev = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
     ready.wait()?;
-    let mut box_vertices = vertices().to_vec();
-    box_vertices.extend(vertices().map(|mut v| {
+    // Wide extent approximates an infinite slab to many free paths.
+    let plane = vertices().map(|mut v| {
+        v.position[0] *= 8.;
+        v.position[1] *= 8.;
+        v
+    });
+    let mut box_vertices = plane.to_vec();
+    box_vertices.extend(plane.map(|mut v| {
         v.position[2] = -1.;
         v.normal[2] = -1.;
         v
@@ -2384,7 +2390,7 @@ fn hybrid_volume_receives_direct_light_between_interfaces() -> Result<()> {
             environment: [0.; 3],
             ..direct_only()
         };
-        let mut sample = |color, blocked| -> Result<[f32; 4]> {
+        let mut sample = |color, blocked, order: u32| -> Result<[f32; 4]> {
             let materials = [
                 pbr::Material {
                     roughness: 0.,
@@ -2408,20 +2414,48 @@ fn hybrid_volume_receives_direct_light_between_interfaces() -> Result<()> {
                 max_error_pixels: 0.,
                 max_transparent_layers: 4,
             };
+            let mut settings = cfg;
+            if order > 0 {
+                settings.indirect.levels = 1;
+                // One surface event to enter the medium, then order collisions.
+                settings.reflections.as_mut().unwrap().max_optical_bounces =
+                    std::num::NonZeroU32::new(1 + order);
+            }
+            let view = View {
+                vertical_fov: 0.02,
+                ..View::default()
+            };
             renderer
-                .render(&scene, &target, View::default(), cfg, &[light])?
+                .render(&scene, &target, view, settings, &[light])?
                 .wait()?;
             let image = dev.read_f32(renderer.linear().unwrap())?;
-            Ok(image[12 * 25 + 12])
+            if order == 0 {
+                return Ok(image[12 * 25 + 12]);
+            }
+            Ok(std::array::from_fn(|k| {
+                image.iter().map(|p| p[k]).sum::<f32>() / image.len() as f32
+            }))
         };
-        let lit = sample(albedo, false)?;
-        let occluded = sample(albedo, true)?;
-        let dark = sample([0.; 3], false)?;
+        let lit = sample(albedo, false, 0)?;
+        let occluded = sample(albedo, true, 0)?;
+        let dark = sample([0.; 3], false, 0)?;
+        let single = sample(albedo, false, 1)?;
+        let double = sample(albedo, false, 2)?;
         for c in 0..3 {
             let expected = 0.25 * albedo[c] * (-1.0f32).exp();
             assert!(
                 (lit[c] - expected).abs() < 0.001,
                 "{mode:?} {lit:?} vs {expected}"
+            );
+            // For two isotropic collisions separated by depth z, integrate
+            // both directions of the phase ray. The integral of
+            // exp(-1) * (1-z) * cosh(z) * E1(z) / 4 for z in [0,1] is
+            // 0.05811658. Each scattering supplies one albedo factor.
+            let extra = 0.058_116_58 * albedo[c].powi(2);
+            assert!((single[c] - expected).abs() < 0.001, "{mode:?} {single:?}");
+            assert!(
+                (double[c] - single[c] - extra).abs() < 0.06 * extra,
+                "{mode:?} {double:?} vs {single:?} + {extra}"
             );
             assert!(
                 occluded[c].abs() < 1e-5 && dark[c].abs() < 1e-5,

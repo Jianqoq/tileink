@@ -276,7 +276,7 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         if(media.depth>0u){
             TiVolume fog=ti_volume(media);
 #if HY_VOLUME
-            result+=beta*hy_scatter_segment(media,fog,origin,d,len,hy_hash(seed^0x17629ffbu));
+            result+=beta*hy_scatter_segment(media,fog,origin,d,len,hy_hash(seed^0x17629ffbu),maxStep-step);
 #endif
             beta*=ti_beer(fog,len,true);
         }

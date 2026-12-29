@@ -157,7 +157,9 @@ pub struct Reflections {
     pub transmission_layers: u32,
     /// Optional maximum number of consecutive camera-side optical
     /// events, including the first reflection, matched exits and total
-    /// internal reflection. Independent of the diffuse probe budget.
+    /// internal reflection. With indirect lighting, the remaining depth
+    /// after each interface also bounds the order of scattering in the
+    /// following homogeneous segment. Direct scattering remains enabled.
     /// `None` retains the finite walk bound derived from `transmission_layers`.
     pub max_optical_bounces: Option<std::num::NonZeroU32>,
 }

@@ -18,6 +18,8 @@ Hybrid, Path and progressive Reference support RGB dispersion through closed die
 
 Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
 
+Hybrid calculates direct in-scattering in closed homogeneous media. With indirect lighting enabled, it also estimates multiple scattering up to the remaining optical depth budget, with at least one order. The phase ray stops at the next surface.
+
 Inspect reflections and transmission separately with `ViewMode::Reflections` and `ViewMode::Transmission`. In Beauty, specular NRD can reconstruct both signals together. With indirect lighting enabled, sharp reflections can also reuse diffuse irradiance on the same receiving surface. The renderer clears this table every frame and allocates up to 10 MiB for it. A thin sheet accounts for both interfaces. Closed media retain individual boundary crossings.
 
 A sharp mirror can show a material with both a glossy finish and a diffuse base. With current-frame irradiance reuse enabled, the renderer samples both responses over successive draws. Each draw follows one direction. Diffuse lighting can be shared with matching surfaces, while each pixel keeps its own highlights.
