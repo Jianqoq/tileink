@@ -67,6 +67,8 @@ void trace_optical(uint2 p){
     dst[p]=glass;
 #else
     dst[p]=mirror;
+#if !START_REFLECTION
     guide_out[p]=glass;
+#endif
 #endif
 }

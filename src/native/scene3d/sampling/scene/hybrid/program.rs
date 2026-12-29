@@ -228,10 +228,8 @@ impl Pass {
             }
             Optics(_, kind) => {
                 a.extend(["receivers", "gb", "base"]);
-                if kind != OpticalPass::Continue {
+                if kind == OpticalPass::Unified {
                     a.push("guide_out");
-                } else {
-                    a.push("reflected");
                 }
             }
             Resolve(nrd) => {

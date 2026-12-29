@@ -482,17 +482,18 @@ impl Pipeline {
             let reflected;
             let transmitted;
             if split {
-                let scratch = b.overwrite_texture(&o.resolved)?;
+                // Both rays use the same receiver and base. The first
+                // real consumer orders each output [H23].
                 reflected = frame.run(
                     &mut b,
                     Pass::Optics(screen, reflect),
-                    &[receivers, g, base, scratch],
+                    &[receivers, g, base],
                     &o.reflected,
                 )?;
                 transmitted = frame.run(
                     &mut b,
                     Pass::Optics(screen, OpticalPass::Continue),
-                    &[receivers, g, base, reflected],
+                    &[receivers, g, base],
                     &o.transmitted,
                 )?;
             } else {

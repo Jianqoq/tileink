@@ -2815,8 +2815,6 @@ fn hybrid_rear_direct_light_crosses_each_thin_sheet() -> Result<()> {
     let mut renderer = Renderer::new(&ctx);
     let target = ctx.create_texture(96, 64)?;
     let mut settings = Settings {
-        specular: Denoiser::Nrd,
-        diffuse: Denoiser::Nrd,
         environment: [0.; 3],
         indirect: Cascades {
             levels: 1,
@@ -2833,8 +2831,19 @@ fn hybrid_rear_direct_light_crosses_each_thin_sheet() -> Result<()> {
     settings.direct.key = KeyLight::None;
     settings.filters.nrd.common.split_screen = 1.;
     let require_nrd = std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref() == Ok("1");
-    let active = |filter| filter == Denoiser::Nrd || (!require_nrd && filter == Denoiser::Spatial);
-    for intersection in modes(&dev) {
+    // Split optical dispatches have a distinct compute consumer when
+    // NRD is absent. Exercise it even on hosts with the bridge installed.
+    let mut routes: Vec<_> = modes(&dev)
+        .into_iter()
+        .map(|mode| (mode, Denoiser::Nrd))
+        .collect();
+    if dev.supports_ray_queries() {
+        routes.push((Intersection::Hardware, Denoiser::Spatial));
+    }
+    for (intersection, requested) in routes {
+        settings.diffuse = requested;
+        settings.specular = requested;
+        let active = |filter| filter == requested || (!require_nrd && filter == Denoiser::Spatial);
         settings.intersection = intersection;
         let mut sample = |items: &[pbr::Instance<'_>], candidates: u32| -> Result<f32> {
             settings.direct.candidates = candidates;
@@ -2873,13 +2882,13 @@ fn hybrid_rear_direct_light_crosses_each_thin_sheet() -> Result<()> {
             // Both camera and shadow segments traverse the second sheet.
             assert!(
                 (twice / uncovered - ratio.powi(2)).abs() < 0.006,
-                "{intersection:?}, candidates={candidates}: uncovered {uncovered}, one {transmitted}, two {twice}"
+                "{intersection:?}, {requested:?}, candidates={candidates}: uncovered {uncovered}, one {transmitted}, two {twice}"
             );
             assert!(
                 uncovered > 0.05
                     && (0.17..0.25).contains(&ratio)
                     && occluded.abs() < 0.03 * uncovered,
-                "{intersection:?}, candidates={candidates}: uncovered {uncovered}, through {transmitted}, blocked {occluded}, ratio {ratio}"
+                "{intersection:?}, {requested:?}, candidates={candidates}: uncovered {uncovered}, through {transmitted}, blocked {occluded}, ratio {ratio}"
             );
         }
     }
