@@ -233,6 +233,104 @@ fn hybrid_visibility_follows_convex_smooth_normals_at_the_terminator() -> Result
     Ok(())
 }
 
+/// Grazing rays sent from the center of the left facet enter the next
+/// facet of this convex arc. Smooth shading sees the light. A separate
+/// blocker in the same mesh must still shadow it, up to the light endpoint.
+#[test]
+fn hybrid_terminator_clears_the_adjacent_facet_only() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let target = ctx.create_texture(17, 17)?;
+    let vertex = |x, y, z, tilt| Vertex {
+        position: [x, y, z],
+        normal: Vec3::new(tilt, 0., 1.).normalize().to_array(),
+        uv: [0.; 2],
+    };
+    let arc = [
+        vertex(-0.9, 0., -0.09, -0.35),
+        vertex(0.1, -0.6, 0.01, 0.15),
+        vertex(0.1, 0.6, 0.01, 0.15),
+        vertex(1.1, 0., -0.39, 0.65),
+    ];
+    // The center ray hits (0, 0, 0) with weights (0.1, 0.45, 0.45).
+    let normal =
+        (0.1 * Vec3::from_array(arc[0].normal) + 0.9 * Vec3::from_array(arc[1].normal)).normalize();
+    let axis = Vec3::new(1., 0., 0.04).normalize();
+    let directional = LightKind::Directional {
+        direction: (-axis).to_array(),
+    };
+    let local = LightKind::Point {
+        position: axis.to_array(),
+    };
+    let mut renderer = Renderer::new(&ctx);
+    // The short wall below the distant ray intercepts the segment
+    // aimed back at the point. The last wall is beyond that point.
+    for (wall, blocks_sun, blocks_point) in [
+        (None, false, false),
+        (Some((0.2, 0.14)), true, true),
+        (Some((0.92, 0.046)), false, true),
+        (Some((1.1, 0.14)), true, false),
+    ] {
+        let mut points = arc.to_vec();
+        let mut faces = vec![0, 1, 2, 1, 3, 2];
+        if let Some((x, height)) = wall {
+            points.extend([
+                vertex(x, -0.2, -0.04, 0.),
+                vertex(x, 0.2, -0.04, 0.),
+                vertex(x, 0., height, 0.),
+            ]);
+            faces.extend([4, 5, 6]);
+        }
+        let mesh = Mesh::with_software_queries(&ctx, &points, &faces, None)?;
+        let chain = LodChain::new(&mesh);
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &[matte()],
+            instances: &[pbr::Instance {
+                geometry: &chain,
+                motion_id: 1,
+                material: 0,
+                model: Mat4::IDENTITY,
+            }],
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        for intersection in modes(&device) {
+            for (key, kind) in [
+                (KeyLight::FirstDirectional, directional),
+                (KeyLight::None, directional),
+                (KeyLight::None, local),
+            ] {
+                let light = Light::new(kind, [std::f32::consts::PI; 3]);
+                let mut settings = direct_only();
+                settings.intersection = intersection;
+                settings.environment = [0.; 3];
+                settings.direct.key = key;
+                settings.direct.angular_radius = 0.;
+                renderer
+                    .render(&scene, &target, View::default(), settings, &[light])?
+                    .wait()?;
+                let value = device.read_f32(renderer.linear().unwrap())?[8 * 17 + 8][0];
+                let blocked = if matches!(kind, LightKind::Directional { .. }) {
+                    blocks_sun
+                } else {
+                    blocks_point
+                };
+                let expected = if blocked { 0. } else { normal.dot(axis) };
+                assert!(
+                    (value - expected).abs() < 0.002,
+                    "{intersection:?} {key:?} {kind:?} wall {wall:?}: got {value}, expected {expected}"
+                );
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A point source has no projected area in a perfect mirror. In
 /// particular, the minimum width of a GGX lobe must not create one.
 #[test]

@@ -140,12 +140,12 @@ void shade_lights(uint2 p){
         if(KEY_COLOR.w!=0){
             Incident k=key_connection(s,sample_square(p,1u,FRAME_NO));
             sunlit=sum_incident(s,k);
-            float3 shadow_filter=visibility_rgb(s,k);
+            ShadowSegment ray;
+            float3 shadow_filter=visibility_rgb(s,k,ray);
             visibility=max(shadow_filter.x,max(shadow_filter.y,shadow_filter.z));
             if(visibility>0)sunlit*=shadow_filter/visibility;
             if(visibility<1&&(KEY_AXIS.w>0||VIEW_ID==8u)){
-                TiHit shadow;
-                if(closest_h(s,k.dir,shadow))blocker=shadow.t;
+                blocker=blocker_distance(s,ray,0);
             }
         }
         [loop] for(uint i=0;i<LAMPS.y;i++){
@@ -159,15 +159,13 @@ void shade_lights(uint2 p){
             Reservoir r=merge_neighbors(p,s,reuse);
             if(r.target>0){
                 Incident c=connection(s,r.selected,false);
-                float3 v=visibility_rgb(s,c);
+                ShadowSegment ray;
+                float3 v=visibility_rgb(s,c,ray);
                 float3 scale=estimate_weight(r)*v;
                 direct+=c.irradiance*scale;
                 gloss+=c.glossy*scale;
                 len=c.distance;
-                if(!any(v>0)){
-                    TiHit stop;
-                    if(closest_h(s,c.dir,stop))len=stop.t;
-                }
+                if(!any(v>0))len=blocker_distance(s,ray,len);
             }
             if(VIEW_ID==10u)direct=reuse;
         }

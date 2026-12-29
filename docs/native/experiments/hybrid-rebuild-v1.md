@@ -88,3 +88,60 @@ The original Vulkan run repeated both failures seen on DX12. Only the two functi
 Release verification used one test thread, `quality-hybrid`, DX12 system SDK 616 and Vulkan. With `TILEINK_REQUIRE_NRD_CONTROLS=1` and the NRD bridge present both checks passed on both backends.
 
 An additional run with the optional NRD bridge absent passed the optical checks on DX12. On Vulkan hardware traversal the first budget failed twice. The unoccluded, one-sheet and two-sheet green readings were 0.14281213, 0 and 0.030413946 respectively. A repeat with the bridge passed. The failure is still visible, with the original optical bounds in force.
+
+## Smooth shadow terminators
+
+Baseline `9b40ab4d` has the renderer and images from `eb84a5a9`. This repeats the [daylight diagnosis](#daylight-diagnosis) to test one visibility change and to distinguish its effect from variation in the ground lighting. The two old tests already adapted above keep their bounds. The other 26 failures at the checkpoint retain their original assertions.
+
+On a coarse convex mesh a ray can leave the shading surface and immediately enter the next flat triangle. [Direct visibility](../../../src/shaders/hybrid/direct/connection.hlsli) now estimates the missing height at the actual receiver using barycentric projections onto its three posed vertex tangent planes. On a short circular arc the tangent extrapolation is twice the height to leading order. Tileink uses half the weighted displacement. The projection is evaluated in relative world coordinates. Only grazing, outward-lit, smooth, opaque receivers with a positive lift beyond the local round-off tolerance qualify. A normal map alone cannot create that lift. This local approximation does not reconstruct a general displaced surface.
+
+Only the visibility segment changes. A finite light keeps its sampled endpoint. The [blocker query](../../../src/shaders/hybrid/direct/resample.hlsli) uses the same segment. Material response, selected sample, reservoir probability, geometry, camera, filter settings and ray count are unchanged. This uses the existing hit barycentrics without a new image. The implementation adapts Tileink's [earlier tangent projection](../snapshot-review.md#the-shadow-terminator-on-smooth-meshes) to the rebuilt visibility path. See [H22, D85 and A8](../research-credits.md) for origin correction, its limitations and the alternative of changing attenuation. No third-party shader code was used.
+
+### Visibility checks
+
+- A [two-facet regression](../../../tests/sampling_query/hybrid.rs) observed zero instead of 0.14121354 before the change. The new test distinguishes the neighboring facet from a separate blocker in the same mesh. A low wall intercepts a finite point connection but clears a parallel directional ray. A wall beyond the point blocks only the directional ray. The test exercises both directional light routes plus the local light, with software and hardware traversal.
+- DX12 system SDK 616, fixed camera and bright-sky diagnostic as above. The pre-filter captures have identical selected sky radiance and both cosines in the measured region. Of 2,152 positive smooth and negative geometric cosine samples across frames 28–30, the number blocked went from 722, 716 and 708 to 0, 0 and 0. The other 38,321 samples facing the light under both normals remained unblocked. These counts describe the selected directions at the white sphere. They are not a whole-image error measure.
+- In a paired frame-30 DX12 diagnostic using the same probe directions, absolute changes in probe lookup luminance peaked at 0.000007 in the terminator region and 0.004302 below row 874. The latter region reached 7.36 in both runs. Independent captures can move bright ground patches even without changing any code.
+
+### Snapshot comparison
+
+Both release builds passed the same seven focused GPU checks and the seven-scene capture loop (nine images per backend). Tests used one thread and required hardware traversal and NRD. The final DX12 snapshot host selected Agility 620, while the original daylight image and paired visibility measurements used 616. All shots use the settings in [Scope](#scope). There was no performance trial. Only hybrid PNGs were replaced. The original 26 outstanding checks were not rerun as a group.
+
+The following values are mean absolute differences to the unchanged Cycles 8192 SPP PNG across the three display channels, in 8-bit values. Each entry compares the prior checked-in shot with the final capture. An earlier capture before making the nonpositive ray length return explicit measured 2.0163 on DX12 and 1.7541 on Vulkan for the day frame. Variation in the probe highlights limits what can be inferred from a single whole-frame change.
+
+| Region or scene | DX12 | Vulkan |
+| --- | ---: | ---: |
+| Day frame | 1.7955 → 1.7438 | 2.7939 → 1.7662 |
+| Day white sphere bounds, [1016, 1417) × [444, 841) | 1.5688 → 1.5590 | 1.5664 → 1.6155 |
+| Day terminator region from the diagnosis | 2.3923 → 2.4659 | 2.3960 → 2.4974 |
+| Haze | 1.3072 → 1.2115 | 1.2399 → 1.1887 |
+| Horizon | 1.4645 → 1.4587 | 1.8964 → 1.5305 |
+| LOD before | 1.5437 → 1.5469 | 1.5431 → 1.5435 |
+| LOD switch | 1.8370 → 1.8179 | 1.8336 → 1.8124 |
+| LOD after | 1.8291 → 1.8062 | 1.8271 → 1.8057 |
+| Skinned mirror shadow | 2.5660 → 2.5779 | 2.5603 → 2.5719 |
+| Submerged | 2.0963 → 2.0105 | 2.0900 → 2.0071 |
+| Backlit leaf | 0.4422 → 0.4405 | 0.4419 → 0.4409 |
+
+To measure the steps separately, take each day-image row in [510, 776), columns [1100, 1330). Use the mean luminance of the first and last eight pixels as endpoints, then interpolate the first crossing of each contrast level between adjacent pixel centers. The table gives the largest horizontal jump between adjacent rows, in pixels. This diagnostic does not set a new pass threshold.
+
+| Level | DX12 | Vulkan | Cycles |
+| --- | ---: | ---: | ---: |
+| 10% | 3.62 → 0.89 | 3.63 → 0.95 | 0.44 |
+| 20% | 3.21 → 0.59 | 3.09 → 0.60 | 0.50 |
+| 35% | 2.60 → 0.74 | 2.89 → 0.71 | 0.51 |
+| 50% | 1.35 → 0.99 | 1.25 → 0.94 | 0.85 |
+| 65% | 1.04 → 1.00 | 1.03 → 0.99 | 0.99 |
+| 80% | 2.15 → 2.49 | 2.37 → 1.25 | 1.90 |
+| 90% | 5.04 → 5.02 | 5.05 → 6.02 | 5.01 |
+
+The large steps at the shadow-side edge disappear on both backends. The bright shoulder still differs from Cycles and the narrow-region color error rises slightly. The coarse LOD and submerged object also have smoother transitions. The low-horizon and ground highlights still vary across captures. The correction is retained for the verified visibility behavior. No texture or reference was retouched.
+
+### Separate finding on ground highlights
+
+The ground detail in the follow-up screenshot matches the first DX12 capture after the visibility correction. The cause was traced using a separate tagged replay. Its sparse samples need not land on the same pixels as the screenshot.
+
+1. [Split RC tracing](../../../src/shaders/hybrid/split/trace.hlsli) launches a ray from the floor. The [optical transport loop](../../../src/shaders/hybrid/optical/transport.hlsli) also serves [camera reflections](../../../src/shaders/hybrid/optical/reflections.hlsli). This loop excludes direct escapes from the initial probe ray. The next hit can be a rough metal.
+2. At that hit, [secondary light sampling](../../../src/shaders/hybrid/direct/connection.hlsli) includes glossy reflection of a sampled sky direction. The loop also samples the reflective lobe and, if the ray escapes, adds the sky through the continuation throughput. Both techniques estimate an overlapping non-delta sky contribution with no complementary weights. This can bias energy upward. They need not choose the same direction. It does not imply a factor of two for the total floor brightness [H11, H22].
+3. In one replay of the ground crop, 3,591 rays had both tagged terms above zero. At the strongest explicit-light probe lookup (689, 909), the three luminances were 258.780, 0.273 and 0.250 for metal light sampling, metal escape and other paths respectively. Conversely, before deposit a ray at (660, 930) had escape luminance about 415,446 against 0.0044 from explicit light sampling. Large outliers can arise on either route before any interval merge. There are also paths via the matte sphere.
+4. The probe interpolation footprint spreads such values across neighboring pixels [H1, H13]. These observations identify a problem in shared secondary lighting and a source of high variance. They do not establish a fault in the Split RC merging equation or show how much a weighting correction alone would remove. No change to these sampling weights, cascade parameters or filtering is included in this visibility fix.

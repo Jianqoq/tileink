@@ -80,19 +80,78 @@ float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 directio
     return lerp(1,filter,opacity);
 }
 #endif
-float3 visibility_rgb(Patch s,Incident light){
+// H22, D85. For a smooth convex receiver the flat triangle can turn away
+// before the interpolated normal does. Estimate the missing height from
+// the posed vertex tangent planes, independently of any normal map.
+float3 smooth_shadow_offset(Patch s,float3 l){
+    [branch]if((s.m.flags&SURFACE_CURVED)==0 || s.m.back>0 || s.m.glass>0 ||
+               dot(s.ng,l)>=0 || dot(s.m.n,l)<=0)return 0;
+    float3 a,b,c;
+    uint3 ids;
+    float3x3 world=(float3x3)ti_indexed_triangle(s.primitive.x,s.primitive.y,a,b,c,ids);
+    float3x3 cof=float3x3(cross(world[1],world[2]),cross(world[2],world[0]),cross(world[0],world[1]));
+    float4 info=ti_table(objects,1u+5u*s.primitive.x);
+    bool posed=info.w<0;
+    uint stream=uint(info.x)*3u+(posed?2u:0u);
+    uint stride=posed?(info.w<-255?48u:32u):uint(info.w);
+    float3 e=mul(world,b-a),f=mul(world,c-a);
+    float3 local[3]={float3(0,0,0),e,f};
+    float3 w=float3(1-s.bary.x-s.bary.y,s.bary);
+    float3 p=w.y*e+w.z*f;
+    float3 lift=0,smooth_n=0;
+    [unroll]for(uint i=0;i<3u;++i){
+        float3 raw=asfloat(TI_MESH(stream).Load3(stride*ids[i]+(posed?16u:12u)));
+        if(!any(raw))return 0;
+        float3 n=unit_h(mul(cof,raw),s.ng);
+        if(dot(n,s.ng)<0)n=-n;
+        smooth_n+=w[i]*n;
+        lift+=w[i]*dot(local[i]-p,n)*n;
+    }
+    // Constant normals cancel. Reject inward and roundoff-sized shifts.
+    // On a short arc the tangent projection is twice the sagitta.
+    float tolerance=4.76837158203125e-7f*max(length(e),length(f));
+    if(dot(smooth_n,l)<=0 || dot(lift,s.ng)<=tolerance)return 0;
+    return 0.5*lift;
+}
+
+struct ShadowSegment {
+    float3 origin,dir;
+    float distance;
+};
+// Keep the BSDF, reservoir weight and finite light endpoint fixed. Use
+// the same segment for transmission and any blocker-distance query.
+float3 visibility_rgb(Patch s,Incident light,out ShadowSegment ray){
+    ray.origin=s.x;
+    ray.dir=light.dir;
+    ray.distance=light.distance;
     if(light.distance<=0)return 0;
+    float3 offset=smooth_shadow_offset(s,light.dir);
+    if(any(offset!=0)){
+        ray.origin+=offset;
+        if(light.distance<INF_H){
+            float3 delta=light.distance*light.dir-offset;
+            ray.distance=length(delta);
+            if(ray.distance<=0)return 0;
+            ray.dir=delta/ray.distance;
+        }
+    }
 #if HY_SHEET_GUIDES
     TiShadowSheet sheets=ti_shadow_sheet(true);
-    float coverage=ti_trace_transmittance(s.x,light.dir,0,light.distance,s.primitive,light.end,255u,s.ng,false,true,sheets);
+    float coverage=ti_trace_transmittance(ray.origin,ray.dir,0,ray.distance,s.primitive,light.end,255u,s.ng,false,true,sheets);
     return sheets.tint*coverage;
 #else
-    return ti_transmittance(s.x,light.dir,0,light.distance,s.primitive,light.end,255u,s.ng,false,true);
+    return ti_transmittance(ray.origin,ray.dir,0,ray.distance,s.primitive,light.end,255u,s.ng,false,true);
 #endif
 }
-float visibility_h(Patch s,Incident light){
-    if(light.distance<=0)return 0;
-    return ti_transmittance(s.x,light.dir,0,light.distance,s.primitive,light.end,255u,s.ng,false,true);
+float3 visibility_rgb(Patch s,Incident light){
+    ShadowSegment unused;
+    return visibility_rgb(s,light,unused);
+}
+float blocker_distance(Patch s,ShadowSegment ray,float miss){
+    if(ray.distance<=0)return miss;
+    TiHit hit;
+    if(ti_closest_from(ray.origin,ray.dir,0,ray.distance,255u,s.primitive,hit))return hit.t;
+    return miss;
 }
 Incident key_connection(Patch s,float2 u){
     if(KEY_COLOR.w==0)return (Incident)0;

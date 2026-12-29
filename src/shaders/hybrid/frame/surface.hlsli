@@ -5,6 +5,7 @@ struct Patch {
     SurfaceH m;
     float3 x,ng,v;
     uint2 primitive;
+    float2 bary;
 };
 struct Boundary {
     float dispersion;
@@ -28,6 +29,7 @@ Patch decode_hit(TiHit h,float3 v,float diameter,bool camera,out Boundary glass)
     Patch s=(Patch)0;
     s.x=h.position;s.ng=h.normal;s.v=v;
     s.primitive=uint2(h.obj,h.prim);
+    s.bary=h.uv;
     glass=(Boundary)0;
     TiFootprint fp=(TiFootprint)0;
     if(camera)fp=ti_camera_frame(h.position,v,h.normal);
@@ -76,7 +78,9 @@ Patch from_screen(uint2 p){
     s.x=position_h(p).xyz;
     s.ng=geom_h(p);
     s.v=toward_eye(s.x);
-    s.primitive=uint2(receiver(p,1).xy);
+    float4 id=receiver(p,1);
+    s.primitive=uint2(id.xy);
+    s.bary=id.zw;
     return s;
 }
 #endif
