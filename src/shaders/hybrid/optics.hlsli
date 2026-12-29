@@ -121,7 +121,15 @@ float hy_survival(HySurface next,float3 beta) {
     return clamp(max(bound.r,max(bound.g,bound.b))*16,0.125f,1);
 }
 float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,
-                 inout uint seed,out float distance,out float source,out float2 link,out float2 reflectedResponse) {
+                 inout uint seed,out float distance,out float source,out float2 link,out float2 reflectedResponse
+#if HY_DISPERSION
+                 ,uint band,out bool dispersed,out float3 exactLight
+#endif
+                 ) {
+#if HY_DISPERSION
+    dispersed=false;
+    exactLight=0;
+#endif
     link=0;
     reflectedResponse=0;
     bool mirrorResponse=!transmit && !joint && hy_mirror_demodulation(m);
@@ -137,6 +145,14 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
     float3 beta=1,result=0;
 #if HY_ENCLOSED
     TiMedia media=hy_camera_volumes();
+#if HY_DISPERSION
+    [loop]for(uint i=0u;i<media.depth;i++){
+        uint row=objects.Load(88u+80u*media.ids[i]);
+        float spread=read_image(0,int2(3,row)).w;
+        media.indices[i]=ti_band_ior(media.indices[i],spread,band);
+        dispersed=dispersed || spread>0;
+    }
+#endif
 #else
     TiMedia media=ti_media(1);
 #endif
@@ -177,6 +193,16 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 #endif
         float nv=saturate(dot(m.n,v)),vh=saturate(dot(v,micro));
         bool front=(m.boundary&1u)!=0u,volume=(m.boundary&2u)!=0u;
+#if HY_DISPERSION
+        if(volume){
+            float spread=read_image(0,int2(3,uint(m.row))).w;
+            m.eta=ti_band_ior(m.eta,spread,band);
+            dispersed=dispersed || spread>0;
+        }
+        // A shared cell and response would conflate distinct receiver
+        // points. Retain those terms in the current band's estimate.
+        if(dispersed){reuse=false;straight=false;mirrorResponse=false;}
+#endif
         TiInterface edge=hy_boundary(media,h.obj,m);
         float eta=edge.from_ior/edge.to_ior;
         float cosT;
@@ -299,10 +325,18 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // has no competing response. Keep stochastic light in the filter.
         bool emitter=!any(hy_diffuse(m)+m.f0>0) && m.transmit==0;
         if((local || (exact && emitter)) && any(emission>0)) {
-            float2 packed=hy_link(HY_IR_BASE,emission);
-            if(packed.x>0) {
-                link=float2(-float(uint(packed.x)>>17u),packed.y);
+#if HY_DISPERSION
+            if(dispersed){
+                exactLight+=emission;
                 emission=0;
+            }else
+#endif
+            {
+                float2 packed=hy_link(HY_IR_BASE,emission);
+                if(packed.x>0) {
+                    link=float2(-float(uint(packed.x)>>17u),packed.y);
+                    emission=0;
+                }
             }
         }
         result+=emission;
@@ -492,7 +526,39 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     [loop]for(uint branch=first;branch<=last;++branch){
         float len,kind;
         float2 link,response;
+#if HY_DISPERSION
+        // D97. Follow the central ray first. Only split where an actual
+        // interface changes the optical paths. Replay the same microfacet
+        // and light variates so sampling noise stays correlated.
+        uint initial=seed;
+        float3 value=0,sharp=0;
+        uint bands=1u;
+        len=kind=0;link=response=0;
+        [loop]for(uint i=0u;i<bands;i++){
+            uint band=i==0u?1u:(i==1u?0u:2u);
+            uint rng=initial;
+            float depth,endpoint;
+            float2 record,factor;
+            bool dispersed;
+            float3 exact;
+            float3 rgb=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,rng,
+                                 depth,endpoint,record,factor,band,dispersed,exact);
+            if(i==0u){
+                seed=rng;len=depth;kind=endpoint;link=record;response=factor;
+                if(!dispersed){value=rgb;break;}
+                bands=3u;
+            }
+            value[band]=rgb[band];
+            sharp[band]=exact[band];
+        }
+        if(any(sharp>0)) {
+            float2 packed=hy_link(HY_IR_BASE,sharp);
+            if(packed.x>0)link=float2(-float(uint(packed.x)>>17u),packed.y);
+            else value+=sharp;
+        }
+#else
         float3 value=hy_follow(p,h,m,v,micro,branch==1u,joint,sampledSheet,seed,len,kind,link,response);
+#endif
         if(branch==0u) {
             r=value;hit=len;source=kind;links.xy=link;
             // Opaque mirrors have no transmission record.

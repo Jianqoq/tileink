@@ -109,7 +109,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 
 玻璃与水体的基准使用 Blender Glass BSDF，测试从同一材质定义选择相对界面折射率。带阿贝数的棱镜使用 Principled BSDF。保留原始折射率和相机位置，分别检查箱外、箱壁内部和水下的方向与通光量。见[折射率约定](../../docs/native/reference-transport.md#材质与介质)。
 
-当前 Tileink 3D 可设置色散材质参数，着色器尚未按波长改变折射率。Vulkan 的 `glass_prism` 和 `glass_dispersion` 在混合、路径 1 SPP 和路径 4 SPP 中对应 PNG 的哈希相同。这些场景保留此差异用于后续检查。测试运行成功只表示完成出图。
+混合光追对启用了色散的透射材质分别追踪 RGB。检查 `glass_dispersion` 的彩色边缘和 `glass_prism` 的白线，并检查 `glass_dispersion_caustic` 地面的投影。后者包含漫反射接收面，单独修复观察方向的折射不能恢复彩色焦散。全路径的分色仍需处理。测试运行成功只表示完成出图。
 
 ## 来源与实现
 

@@ -522,6 +522,7 @@ impl Lighting {
             },
             directional: lights.directional_analytics(),
             scattering: !palette.no_scattering,
+            dispersive: palette.has_dispersion,
             enclosed: palette.has_closed_volumes
                 && settings
                     .reflections
@@ -614,7 +615,10 @@ impl Lighting {
         let work = super::probes::Work::acquire(&mut self.queue, device, size, reuse)?;
         // The two producers and the optical dispatch must agree on which
         // end owns glass. Only split if the media walker will actually run.
-        let split_optics = !layout.software
+        // The continuation queue has a single slot per lobe. Complete
+        // the correlated bands on one invocation in dispersive materials.
+        let split_optics = !palette.has_dispersion
+            && !layout.software
             && palette.has_glass
             && !palette.point_color
             && palette.program.is_none()

@@ -172,6 +172,10 @@ void hy_rear_probe(uint2 p,HySurface pane) {
             if((m.boundary&2u)!=0u) {
 #if HY_ENCLOSED
                 if(mirror)return;
+#if HY_DISPERSION
+                // A single rear guide cannot represent separated endpoints.
+                if(read_image(0,int2(3,uint(m.row))).w>0)return;
+#endif
                 bent=true;
                 TiInterface edge=hy_boundary(media,id.x,m);
                 // The exit belongs to a layer already paid for (D90).

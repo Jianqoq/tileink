@@ -3683,6 +3683,18 @@ fn interface_box(ctx: &NativeContext) -> Result<Mesh> {
 /// leave on -Z. Only this path reaches the small emitter at (-.3,-.08).
 #[test]
 fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
+    check_internal_turns(0.)
+}
+
+/// All bands see the same two total reflections. At the emitter plane
+/// IOR 1.3, 1.5 and 1.7 land at x ≈ -0.386, -0.301 and -0.233.
+/// Only green falls inside the white emitter's x range [-0.33, -0.27].
+#[test]
+fn hybrid_glass_dispersion_preserves_band_through_internal_turns() -> Result<()> {
+    check_internal_turns(0.2)
+}
+
+fn check_internal_turns(dispersion: f32) -> Result<()> {
     let ctx = graphics::context()?;
     let dev = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -3698,6 +3710,7 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
             transmission: 1.,
             thickness: 2.,
             ior: 1.5,
+            dispersion,
             ..matte()
         },
         pbr::Material {
@@ -3707,6 +3720,8 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
             ..matte()
         },
     ];
+    // vertices() spans -4..4. Leave the original depth test unchanged.
+    let extent = if dispersion > 0. { 0.0075 } else { 0.03 };
     let instances = [
         pbr::Instance {
             material: 0,
@@ -3719,7 +3734,7 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
             motion_id: 2,
             geometry: &quad,
             model: Mat4::from_translation(Vec3::new(-0.30, -0.08, -2.))
-                * Mat4::from_scale(Vec3::new(0.03, 0.03, 1.)),
+                * Mat4::from_scale(Vec3::new(extent, extent, 1.)),
         },
     ];
     let scene = pbr::Scene {
@@ -3742,7 +3757,12 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
     };
     for intersection in modes(&dev) {
         // Four interactions are needed despite entering just one layer.
-        for (layers, limit) in [(0, None), (1, None), (4, None), (4, Some(3)), (1, Some(4))] {
+        let depths = if dispersion > 0. {
+            &[(1, Some(4))][..]
+        } else {
+            &[(0, None), (1, None), (4, None), (4, Some(3)), (1, Some(4))][..]
+        };
+        for &(layers, limit) in depths {
             let cfg = Settings {
                 intersection,
                 view: ViewMode::Transmission,
@@ -3757,15 +3777,18 @@ fn hybrid_internal_turns_do_not_spend_transmission_layers() -> Result<()> {
             let mut renderer = Renderer::new(&ctx);
             renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
             let values = dev.read_f32(renderer.linear().unwrap())?;
-            let mean = values.iter().map(|p| p[0]).sum::<f32>() / values.len() as f32;
+            let mean =
+                values.iter().map(|p| Vec3::from_slice(p)).sum::<Vec3>() / values.len() as f32;
             // Two air/glass transmissions and two lossless internal turns.
             let expected = if layers == 0 || limit == Some(3) {
-                0.
+                Vec3::ZERO
+            } else if dispersion > 0. {
+                Vec3::Y * 0.92
             } else {
-                0.92
+                Vec3::splat(0.92)
             };
             assert!(
-                (mean - expected).abs() < 0.01,
+                (mean - expected).abs().max_element() < 0.01,
                 "{intersection:?} layers={layers}, transmission={mean}"
             );
         }

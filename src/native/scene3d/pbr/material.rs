@@ -172,6 +172,9 @@ pub struct Material {
     pub open_interface: bool,
     pub attenuation_color: [f32; 3],
     pub attenuation_distance: f32,
+    /// Half the blue-to-red refractive index difference for solid
+    /// transmission. Red, green and blue use IOR - spread, IOR, IOR + spread.
+    /// For an Abbe number V this is (IOR - 1) / (2 V). Zero disables splitting.
     pub dispersion: f32,
     pub retroreflection: f32,
     pub diffuse_transmission: f32,

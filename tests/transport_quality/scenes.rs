@@ -1081,7 +1081,6 @@ fn glass_optics(out: &mut Vec<Case>) {
     }
     s.add(prism, [1.; 3], Solid, 0.);
     if let Some(glass) = s.objects.last_mut() {
-        glass.dispersion = 0.08;
         glass.abbe = Some(12.);
     }
     // A slit between two opaque baffles limits light incident on the prism.

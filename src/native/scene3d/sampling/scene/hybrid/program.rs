@@ -87,6 +87,7 @@ pub(super) struct LightingTypes {
     pub cutouts: Cutouts,
     pub directional: bool,
     pub scattering: bool,
+    pub dispersive: bool,
     pub enclosed: bool,
     pub basic_vertices: bool,
     pub ray_generation: bool,
@@ -101,6 +102,7 @@ impl LightingTypes {
         };
         let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe(_) | Pass::Optics(..));
         types.enclosed &= surfaces;
+        types.dispersive &= matches!(pass, Pass::Probe(true) | Pass::Optics(..));
         types.scattering &= matches!(
             pass,
             Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
@@ -142,6 +144,9 @@ impl LightingTypes {
     }
 
     fn define(self, header: &mut String) {
+        if self.dispersive {
+            header.push_str("#define HY_DISPERSION 1\n");
+        }
         if self.enclosed {
             header.push_str("#define HY_ENCLOSED 1\n");
         }

@@ -4,6 +4,12 @@ static const uint ti_reflected=1u<<14;
 static const uint ti_indirect=1u<<15;
 static const uint ti_image_mask=ti_reflected|ti_indirect;
 #endif
+// RGB approximation of wavelength-dependent refraction (D97).
+// Always evaluate the same band on entry and exit. Green is the
+// reference direction used by single-valued reconstruction guides.
+float ti_band_ior(float eta,float spread,uint band) {
+    return max(1.f,eta+(float(band)-1.f)*spread);
+}
 // Nested closed volumes are identified by the live instance, never by
 // material ID (two nested shells may share a material). No mutation at TIR.
 struct TiMedia {
