@@ -105,17 +105,16 @@ float3 hy_previous_point(TiHit h,out bool valid) {
 #endif
 }
 
-// Reflect the old receiver in the old plane. For changing instances
-// map two independent tangents back to the previous frame as well.
-float3 hy_old_mirror_image(float3 pointNow,float3 n,float3 oldPoint,float4 face,inout bool valid) {
+// For changing instances map two independent tangents back as well.
+float3 hy_old_plane(float3 pointNow,float3 n,float4 face,out float3 anchor,inout bool valid) {
 #if !HY_SOFTWARE
-    if(TI_RAW(40u).w<=1u)return pointNow+reflect(oldPoint-pointNow,n);
+    if(TI_RAW(40u).w<=1u){anchor=pointNow;return n;}
 #endif
     TiHit mirror=(TiHit)0;
     mirror.obj=uint(face.x);mirror.prim=uint(face.y);
     mirror.position=pointNow;mirror.uv=face.zw;
     bool a,b,c;
-    float3 anchor=hy_previous_point(mirror,a);
+    anchor=hy_previous_point(mirror,a);
 #if HY_SOFTWARE
     float3 axis=hy_axis(n);
     mirror.position=pointNow+axis;
@@ -130,8 +129,18 @@ float3 hy_old_mirror_image(float3 pointNow,float3 n,float3 oldPoint,float4 face,
 #endif
     float3 normal=cross(du,dv);
     valid=valid && a && b && c && dot(normal,normal)>1e-20f;
-    return anchor+reflect(oldPoint-anchor,hy_unit(normal,n));
+    return hy_unit(normal,n);
 }
+#if HY_ENCLOSED
+// Unfold in reverse optical order (D104). Append x - 2*n*(dot(x,n)-d)
+// on the right, leaving the product of earlier turns on the left.
+void hy_append_mirror(inout float3x3 r,inout float3 offset,float4 plane) {
+    offset+=mul(r,2*plane.xyz*plane.w);
+    r[0]=reflect(r[0],plane.xyz);
+    r[1]=reflect(r[1],plane.xyz);
+    r[2]=reflect(r[2],plane.xyz);
+}
+#endif
 void hy_rear_probe(uint2 p,HySurface pane) {
     TI_STORE(p,float4(0,0,0,0));
     float3 start=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
@@ -159,6 +168,9 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     from.normal=m.g;from.position=start;
     from.t=length(start-HY_CAMERA);
     uint glossSeed=hy_seed(p,0xa1c569afu);
+    float3x3 rotation=float3x3(1,0,0,0,1,0,0,0,1),priorRotation=rotation;
+    float3 offset=0,priorOffset=0;
+    bool planesValid=true,turned=false;
 #endif
     [loop]for(uint event=0u;;event++) {
         if(event>=HY_OPTICAL_BOUNCES || dot(v,m.g)<=0)return;
@@ -178,20 +190,35 @@ void hy_rear_probe(uint2 p,HySurface pane) {
 #endif
                 bent=true;
                 TiInterface edge=hy_boundary(media,id.x,m);
-                // The exit belongs to a layer already paid for (D90).
-                uint charge=edge.op==2u?0u:1u;
-                if(charge>remaining)return;
-                remaining-=charge;
                 eta=edge.from_ior/edge.to_ior;
                 float3 micro=hy_micro(m,v,hy_draw(glossSeed));
                 float cosT;
                 float f=ti_glass_fresnel(saturate(dot(v,micro)),eta,cosT);
-                float3 outDir=refract(-v,micro,eta);
-                if(f>=1 || dot(outDir,m.g)>=0)return;
-                start=ti_scatter_origin(from,true,true,v,media.depth>0u);
-                if(!ti_cross(media,edge,id.x))return;
-                beta*=m.color*(1-f);
-                v=-normalize(outDir);
+                if(eta>1 && cosT==0){
+                    // Primary TIR belongs to the reflection branch. A
+                    // later delta turn keeps the current medium and layer.
+                    if(event==0u || !hy_delta(m))return;
+                    float3 outDir=reflect(-v,micro);
+                    if(dot(outDir,m.g)<=0)return;
+                    float3 oldAnchor;
+                    float3 oldN=hy_old_plane(start,micro,float4(id,from.uv),oldAnchor,planesValid);
+                    hy_append_mirror(priorRotation,priorOffset,float4(oldN,dot(oldN,oldAnchor)));
+                    hy_append_mirror(rotation,offset,float4(micro,dot(micro,start)));
+                    turned=true;
+                    start=ti_scatter_origin(from,false,true,v,media.depth>0u);
+                    eta=1;
+                    v=-normalize(outDir);
+                }else{
+                    uint charge=edge.op==2u?0u:1u;
+                    if(charge>remaining)return;
+                    remaining-=charge;
+                    float3 outDir=refract(-v,micro,eta);
+                    if(f>=1 || dot(outDir,m.g)>=0)return;
+                    start=ti_scatter_origin(from,true,true,v,media.depth>0u);
+                    if(!ti_cross(media,edge,id.x))return;
+                    beta*=m.color*(1-f);
+                    v=-normalize(outDir);
+                }
 #else
                 return;
 #endif
@@ -265,9 +292,19 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     }
     bool valid;
     float3 previous=hy_previous_point(hit,valid);
+#if HY_ENCLOSED
+    if(turned){
+        float3 motion=(mul(priorRotation,previous)+priorOffset)-(mul(rotation,hit.position)+offset);
+        previous=anchor+ray*apparent+motion;
+        m.n=mul(rotation,m.n);
+        valid=valid && planesValid;
+    }else
+#endif
     if(bent)previous+=anchor+ray*apparent-hit.position;
     if(mirror){
-        previous=hy_old_mirror_image(anchor,pane.n,previous,face,valid);
+        float3 oldAnchor;
+        float3 oldN=hy_old_plane(anchor,pane.n,face,oldAnchor,valid);
+        previous=oldAnchor+reflect(previous-oldAnchor,oldN);
         m.n=reflect(m.n,pane.n);
     }
     float4 clip=hy_project(16u,previous);

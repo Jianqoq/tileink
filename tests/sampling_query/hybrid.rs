@@ -4119,6 +4119,73 @@ fn check_internal_turns(dispersion: f32, path: bool) -> Result<()> {
             );
         }
     }
+    if dispersion == 0. {
+        // D104. The same two internal turns now end at a matte card.
+        // A small offset area light produces a spatially smooth signal.
+        let materials = [materials[0].clone(), matte(), materials[1].clone()];
+        let instances = [
+            pbr::Instance { ..instances[0] },
+            pbr::Instance { ..instances[1] },
+            pbr::Instance {
+                material: 2,
+                motion_id: 3,
+                geometry: &quad,
+                model: Mat4::from_translation(Vec3::new(0.42, -0.08, -1.45))
+                    * Mat4::from_scale(Vec3::new(0.075, 0.075, 1.)),
+            },
+        ];
+        let scene = pbr::Scene {
+            materials: &materials,
+            instances: &instances,
+            ..scene
+        };
+        let target = ctx.create_texture(96, 64)?;
+        for intersection in modes(&dev) {
+            let mut renderer = Renderer::new(&ctx);
+            let settings = Settings {
+                intersection,
+                diffuse: Denoiser::Nrd,
+                specular: Denoiser::Nrd,
+                indirect: Cascades {
+                    levels: 1,
+                    ..Default::default()
+                },
+                reflections: Some(Reflections {
+                    screen_steps: 0,
+                    transmission_layers: 1,
+                    max_optical_bounces: std::num::NonZeroU32::new(4),
+                    ..Default::default()
+                }),
+                environment: [0.; 3],
+                ..direct_only()
+            };
+            for _ in 0..6 {
+                renderer
+                    .render(&scene, &target, view, settings, &[])?
+                    .wait()?;
+            }
+            let pixels = dev.read_f32(renderer.linear().unwrap())?;
+            let mut signal = 0.;
+            let mut difference = 0.;
+            for row in pixels.chunks_exact(96).skip(8).take(48) {
+                for pair in row[12..84].windows(2) {
+                    signal += pair[0][0];
+                    difference += (pair[0][0] - pair[1][0]).abs();
+                }
+            }
+            let mean = signal / (48. * 71.);
+            assert!((0.04..0.07).contains(&mean), "{intersection:?} mean {mean}");
+            if renderer.report().unwrap().diffuse == Denoiser::Nrd {
+                // The card spans only a few centimetres. On this arc,
+                // adjacent samples should resolve the same smooth field.
+                assert!(
+                    difference < 0.01 * signal,
+                    "{intersection:?} neighbor difference {}",
+                    difference / signal
+                );
+            }
+        }
+    }
     ctx.check_validation()?;
     Ok(())
 }
