@@ -6047,3 +6047,127 @@ fn hybrid_frosted_diffuse_receiver_keeps_smooth_indirect_light() -> Result<()> {
     ctx.check_validation()?;
     Ok(())
 }
+
+/// A coplanar receiver and source have no direct form factor. A perfect
+/// mirror makes the source visible to the receiver at twice the separation.
+/// Check both legs and the finite mirror, without final anti-aliasing.
+#[test]
+fn hybrid_mirror_lights_a_diffuse_receiver_from_a_small_mesh() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            roughness: 0.,
+            metallic: 1.,
+            ..matte()
+        },
+        matte(),
+        pbr::Material {
+            emissive: [1., 0., 0.],
+            emissive_strength: 500.,
+            color: [0., 0., 0., 1.],
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            ..matte()
+        },
+    ];
+    let target = ctx.create_texture(128, 96)?;
+    let panel = |material, y, z, size: f32| pbr::Instance {
+        geometry: &chain,
+        material,
+        motion_id: 1 + material as u64,
+        model: Mat4::from_translation(Vec3::new(0., y, z))
+            * Mat4::from_scale(Vec3::splat(size / 8.)),
+    };
+    for intersection in modes(&dev) {
+        let mut cfg = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                capacity: 1024,
+                ..Default::default()
+            },
+            specular: Denoiser::Nrd,
+            diffuse: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            ..direct_only()
+        };
+        cfg.filters.nrd.common.split_screen = 1.;
+        for (mirror, blocked) in [(8., false), (8., true), (0.8, false), (24., false)] {
+            let mut renderer = Renderer::new(&ctx);
+            let large = mirror > 20.;
+            let instances = [
+                panel(0, 0., 0., mirror),
+                panel(1, 0., 9., 2.7),
+                if large {
+                    panel(2, 7.8, 9., 12.)
+                } else {
+                    panel(2, 1.8, 9., 0.6)
+                },
+                panel(3, if blocked { 1.5 } else { 30. }, 6., 1.),
+            ];
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &materials,
+                instances: &instances,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 1,
+            };
+            renderer
+                .render(&scene, &target, View::default(), cfg, &[])?
+                .wait()?;
+            if renderer.report().unwrap().diffuse != Denoiser::Nrd {
+                assert!(std::env::var_os("TILEINK_REQUIRE_NRD_CONTROLS").is_none());
+                continue;
+            }
+            let img = dev.read_f32(renderer.linear().unwrap())?;
+            let h = if large { 6 } else { 2 };
+            let integral = img.as_chunks::<128>().0[48 - h..48 + h]
+                .iter()
+                .flat_map(|row| &row[64 - h..64 + h])
+                .map(|p| p[0])
+                .sum::<f32>();
+            let mean = integral / (4 * h * h) as f32;
+            if blocked || mirror < 1. {
+                assert!(mean < 0.002, "{intersection:?} {mirror} {blocked}: {mean}");
+            } else if large {
+                // Projected solid angle integral of the unfolded rectangle,
+                // x in [-6, 6], y in [1.8, 13.8]. Enough area for the
+                // ordinary cosine walk to double count a missing partition.
+                let mut reference = 0.;
+                for y in 0..48 {
+                    for x in 0..48 {
+                        let u = (x as f32 + 0.5) * 0.25 - 6.;
+                        let v = (y as f32 + 0.5) * 0.25 + 1.8;
+                        reference += 500. * 0.25 * 0.25 * 324.
+                            / (std::f32::consts::PI * (324. + u * u + v * v).powi(2));
+                    }
+                }
+                assert!(
+                    (mean - reference).abs() < 0.15 * reference,
+                    "{intersection:?}: {mean} vs {reference}"
+                );
+            } else {
+                // Near-axis projected solid angle of the unfolded emitter.
+                let expected =
+                    500. * 0.36 / (std::f32::consts::PI * 18f32.powi(2) * 1.01f32.powi(2));
+                assert!(
+                    (mean - expected).abs() < 0.1 * expected,
+                    "{intersection:?} {mean} vs {expected}"
+                );
+            }
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

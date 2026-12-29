@@ -171,9 +171,9 @@ impl Frame<'_> {
         } else {
             self.size
         };
-        // The generic software walker inlines a full BVH traversal at
-        // each query. Compiling both sides together overflows DXC on
-        // masked geometry (D94). Process the existing front first, sharing
+        // Inlining both sides can exhaust DXC's stack on software
+        // queries or opacity-mapped geometry (D94, D108).
+        // Process the existing front first, sharing
         // the output and all scene bindings with the rear receiver pass.
         if pass.split_probes(self.scene) {
             let front = Pass::Probe(false);
@@ -183,7 +183,7 @@ impl Frame<'_> {
                 self.programs.get(front, extent, self.scene, self.point)?,
                 &ordinary,
             )?;
-            args.splice(2..2 + inputs.len(), pass.rear_inputs(inputs));
+            args.splice(2..2 + inputs.len(), pass.rear_inputs(inputs, self.scene));
         }
         b.record(
             self.programs.get(pass, extent, self.scene, self.point)?,
@@ -213,11 +213,12 @@ impl Input<'_> {
         active: [Denoiser; 3],
         reuse_slots: u32,
         split_optics: bool,
-        sheet_guides: bool,
+        guide_lights: Option<&super::super::light::LightSet>,
         local_emitters: (&[[u32; 4]], u32),
     ) -> Result<Vec<u8>> {
         let mut raw = vec![[0u32; 4]; super::filters::TABLE_START];
         raw[super::filters::FILTER_START..].copy_from_slice(&self.settings.filters.rows());
+        let sheet_guides = guide_lights.is_some();
         raw[super::filters::TABLE_START - 1][3] = u32::from(sheet_guides);
         let s = self.settings;
         let d = s.direct;
@@ -358,6 +359,23 @@ impl Input<'_> {
                 0,
             ]);
             raw.extend_from_slice(local_emitters);
+        }
+        // D108. Surface replacement and point programs are exclusive.
+        // Reuse a point-parameter row to index registered triangle emitters
+        // for reflected next-event estimation and the complementary BSDF hit.
+        if let Some(set) = guide_lights
+            && hits.palette()?.may_have_mirror
+            && let Some((_, last)) = set.keys.meshes.last()
+        {
+            raw[25] = [
+                raw.len() as u32,
+                set.mesh_pages,
+                set.keys.analytic,
+                last.end,
+            ];
+            // Each registered instance contributes every indexed triangle.
+            // Only the page membership masks are needed at a BSDF hit.
+            raw.extend_from_slice(&set.mesh_ranges[..set.mesh_pages as usize]);
         }
         // Row 40.w is zero when disabled, one for static or software
         // geometry, or the absolute pose-range table offset (M1, D81).
@@ -641,7 +659,7 @@ impl Lighting {
             self.active,
             work.slots,
             split_optics,
-            sheet_guides,
+            sheet_guides.then_some(&set),
             (local_emitters, primary_emitters),
         )?)?;
         let mut geometry = scene.bind(&mut b)?;

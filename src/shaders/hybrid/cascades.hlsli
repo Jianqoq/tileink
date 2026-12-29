@@ -156,6 +156,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     HySurface m=pane;
     TiHit hit;
     bool bounce=mirror;
+    float4 plane=0;
     float3 ray=-v;
     float apparent=0;
     bool bent=false;
@@ -174,6 +175,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
         if(event>=HY_OPTICAL_BOUNCES || dot(v,m.g)<=0)return;
         float eta=1;
         if(bounce) {
+            plane=float4(m.g,dot(m.g,start));
             if(event>0u){
                 float3 oldAnchor;
                 float3 oldN=hy_old_plane(start,m.n,float4(id,hit.uv),oldAnchor,planesValid);
@@ -297,7 +299,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     {
         float3 next=hy_extend(hit,m,v,hy_seed(p,0x936a870cu),
                               visible?HY_VISIBLE_EMITTERS:HY_TRANSMITTED_MATTE,
-                              remaining,diffuse,indirect,distance,p);
+                              remaining,diffuse,indirect,distance,p,plane);
         if(diffuse)irr+=next/max(albedo,1.e-6f);
         else highlight+=next;
     }

@@ -268,17 +268,22 @@ impl Programs {
 
 impl Pass {
     pub(super) fn split_probes(self, layout: Layout) -> bool {
-        self == Self::Probe(true) && layout.software
+        self == Self::Probe(true) && (layout.software || layout.opacity || layout.masks != 0)
     }
 
-    // The rear half never deposits into the grid. Its previous pose is
-    // already available from the software acceleration structure.
-    pub(super) fn rear_inputs<T: Copy>(self, values: &[T]) -> impl Iterator<Item = T> {
+    // The rear half never deposits into the grid. Software traversal
+    // already has the prior pose, but hardware still needs this input.
+    pub(super) fn rear_inputs<T: Copy>(
+        self,
+        values: &[T],
+        layout: Layout,
+    ) -> impl Iterator<Item = T> {
         self.inputs()
             .iter()
             .zip(values.iter().copied())
-            .filter_map(|(&name, value)| {
-                (!matches!(name, "frame_grid" | "prior_pose")).then_some(value)
+            .filter_map(move |(&name, value)| {
+                (name != "frame_grid" && (!layout.software || name != "prior_pose"))
+                    .then_some(value)
             })
     }
 
@@ -478,7 +483,7 @@ fn build(
     };
     let point = point.filter(|_| pass.geometry());
     if pass.split_probes(layout) {
-        inputs.extend(pass.rear_inputs(pass.inputs()));
+        inputs.extend(pass.rear_inputs(pass.inputs(), layout));
     } else {
         inputs.extend_from_slice(pass.inputs());
     }
@@ -529,7 +534,7 @@ fn build(
     }
     if pass == Pass::Probe(true) {
         header.push_str("#define HY_SHEET_GUIDES 1\n");
-        if layout.software {
+        if pass.split_probes(layout) {
             header.push_str("#define HY_REAR_ONLY 1\n");
         }
     }
@@ -626,9 +631,10 @@ fn build(
         header.push_str(light_distribution::ADDRESS);
         header.push_str(LIGHTS);
         header.push_str(shader!("samples"));
-        if matches!(pass, Pass::Optics(..) | Pass::Probe(_))
-            && types.proposals == Proposals::Pool
-            && types.local_lighting == LocalLighting::CompactEmitters
+        if pass == Pass::Probe(true)
+            || (matches!(pass, Pass::Optics(..) | Pass::Probe(_))
+                && types.proposals == Proposals::Pool
+                && types.local_lighting == LocalLighting::CompactEmitters)
         {
             header.push_str(shader!("optical_lights"));
         }
