@@ -646,6 +646,26 @@ fn mirrors(out: &mut Vec<Case>) {
     out.push(s);
 }
 
+// H26. A downward view across several world-space probe scales. Sunlight
+// arrives from below. It lights the two distant ceiling panels equally
+// through the camera-only floor. Their green reflectance is identical.
+fn distant_diffuse(out: &mut Vec<Case>) {
+    let mut s = Case::new("indirect_far_field");
+    s.pitch = -0.36;
+    s.add(quad(-1.15 * Y, 300. * X, -300. * Z), WHITE, Matte, 0.);
+    s.objects[0].camera_only = true;
+    for (side, rgb) in [(-1., [0.79, 0.50, 0.21]), (1., [0.21, 0.50, 0.79])] {
+        s.add(
+            quad(512. * side * X + 32. * Y, 1024. * X, 2048. * Z),
+            rgb,
+            Matte,
+            0.,
+        );
+    }
+    s.sun(Y.to_array(), [PI; 3]);
+    out.push(s);
+}
+
 fn indirect(out: &mut Vec<Case>) {
     for name in ["room", "bounce"] {
         let mut s = Case::new(name);
@@ -1327,6 +1347,7 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
         indirect(out);
         mesh_lights(out);
         indirect_leak(out);
+        distant_diffuse(out);
     }),
     ("materials", normal_mapping),
     ("environment", environment_lighting),

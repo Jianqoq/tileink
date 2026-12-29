@@ -48,7 +48,7 @@ void seed_cache(uint2 p){
             uint rank;
             ticket.x=reserve_h(0u,uid,1u,rank);
             ticket.y=rank;
-            if(scales_h(pos.xyz).blend>0){
+            if(scales_h(pos.xyz,geom_h(p)).blend>0){
                 // Reuse the same traced ray across the overlap, without
                 // counting the sample twice in the ray sequence.
                 reserve_h(0u,uid|0x80000000u,0u,rank);
@@ -86,7 +86,9 @@ void prefix_rays(uint2 p){
     if(parent==NO_PROBE)path_state.InterlockedAdd(0u,probe.y,first);
     else frame_grid.InterlockedAdd(descriptor_at(level+1u,parent)+8u,probe.y,first);
     // Separate the mutable child cursor from the start of this interval.
-    frame_grid.Store2(loc+8u,uint2(first,first));
+    // After allocation the per-probe count is dead. Retain the actual
+    // parent link for deposit, including a missing parent at capacity.
+    frame_grid.Store3(loc+4u,uint3(parent,first,first));
 }
 #endif
 #endif

@@ -78,7 +78,7 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | [3D visual review](docs/native/snapshot-review.md) | M1, M5, S3, S5, H1, H3, G1, G2, A7, A18, L6, D1, D2, D5, D27, D35, D57, D59, D76–D113 |
 | BRDFs, sampling and path weights | S1–S5 |
 | Direct lighting and resampling | L1–L6 |
-| Indirect illumination, screen tracing, occlusion, backend selection and [hybrid rebuild](docs/native/hybrid-rebuild.md) with [3D pipeline diagrams](src/native/scene3d/README.md) | H1–H25 |
+| Indirect illumination, screen tracing, occlusion, backend selection and [hybrid rebuild](docs/native/hybrid-rebuild.md) with [3D pipeline diagrams](src/native/scene3d/README.md) | H1–H26 |
 | Shared lighting at secondary hits and sampling multiple lobes | G1–G3 |
 | Earlier experiments, including antialiasing, atmospheric and surface transport, path reuse, and GPU execution | [A1–A26](docs/native/research-credits.md#旧实验和技术报告的文献索引) |
 | Receiver-local light sampling for hybrid reflections | [Bistro receiver experiment](docs/native/experiments/bistro-hybrid-receiver-lighting.md#研究与署名) |

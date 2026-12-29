@@ -108,6 +108,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | glass_prism、glass_dispersion、glass_absorption_depth | 无色散时白线的折射位移，开启色散时 RGB 的相对位置，以及相同材质在三种厚度下的吸收。Cycles 色散参考采用三个独立折射率的 RGB 近似 |
 | glass_dispersion_caustic | 从侧上方斜俯看。白光经狭缝照进透明三棱镜，在漫反射地面形成色散焦散。参考图使用 Cycles 5.3 Principled BSDF 的透射色散 |
 | indirect_wall_leak | 分隔墙两侧的间接照明，检查不透光隔板的漏光 |
+| indirect_far_field | 相机斜看只接收间接光的平面。两块远处反光板的绿色分量相同，地面颜色应当平滑过渡。留意探针容量不足时的横向亮线和黑带 |
 
 玻璃与水体的基准使用 Blender Glass BSDF，测试从同一材质定义选择相对界面折射率。带阿贝数的棱镜使用 Principled BSDF。保留原始折射率和相机位置，分别检查箱外、箱壁内部和水下的方向与通光量。见[折射率约定](../../docs/native/reference-transport.md#材质与介质)。
 

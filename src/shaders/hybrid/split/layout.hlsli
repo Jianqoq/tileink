@@ -23,9 +23,14 @@ uint field_at(uint probe,uint2 texel){
 }
 uint task_h(uint2 p){return p.x+256u*p.y;}
 struct ScaleH { uint lod; float blend; };
-ScaleH scales_h(float3 pos){
-    float3 delta=abs(pos-EYE.xyz);
-    float size=EYE.w>0?max(delta.x,max(delta.y,delta.z)):1;
+ScaleH scales_h(float3 pos,float3 face){
+    // H26. Projected area of one pixel on the receiver's tangent plane.
+    // Oblique surfaces need more world area per pixel. Keep the same
+    // angular/distance hierarchy and the same blend between spatial LODs.
+    float depth=EYE.w>0?depth_at(pos):1;
+    float3 delta=EYE.w>0?EYE.xyz-pos:EYE.xyz;
+    float projected=abs(dot(face,delta));
+    float size=depth*sqrt(depth/max(projected,1.e-12));
     float t=log2(max(1.e-20,size*RC_METRIC.y/RC_METRIC.x));
     ScaleH s;
     s.lod=uint(clamp(ceil(t),0,30));
@@ -69,7 +74,7 @@ uint quantize_h(float3 d,uint layer){
 uint2 owner_pixel(uint tag){return pixel_at((tag&0x7fffffffu)-1u);}
 void owner_key(uint tag,uint layer,out int3 cell,out uint lod){
     float3 world=position_h(owner_pixel(tag)).xyz;
-    lod=scales_h(world).lod+(tag>>31u);
+    lod=scales_h(world,geom_h(owner_pixel(tag))).lod+(tag>>31u);
     cell=locate_cell(world,lod,layer);
 }
 bool same_cell(uint tag,int3 xyz,uint lod,uint layer){

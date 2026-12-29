@@ -39,3 +39,27 @@ The focused furnace check failed before the change. With it, seven checks on eac
 | vitrine_liquid_glass | 26.7546 → 26.7623 | 26.7937 → 26.7690 |
 
 Retain the energy correction. Bright patches remain and some single-frame errors increase. In a separate MIS-only capture the maximum ground display luma for day / horizon was 245.86 / 195.28 on DX12 and 214.36 / 224.56 on Vulkan. A new thin horizontal feature in the Vulkan horizon snapshot runs from the right sphere toward x=1696 near y=755. The DX12 HDR image also has a bright patch near (671,818). The next check must inspect the probe signal over multiple frames and preserve the visible highlight on the conductor. Neither a single clean frame nor the furnace mean establishes convergence of indirect lighting.
+
+## Bounded probe storage
+
+### Evidence and correction
+
+With MIS fixed at `a8f89807`, the low-sun image still produced a one-row bright feature, and an HDR test produced a different bright patch under the metal sphere. In an instrumented Vulkan horizon frame 34, direct light across the feature and its two adjacent strips was 6.24 / 6.11 / 6.36 before material weighting. The corresponding diffuse probe signal was 0.402 / 2.856 / 0.350. In another large horizon feature, the top level was missing and the center's effective sample support was 0.448, versus 5.846 and 4.090 on either side. On DX12 the HDR patch at (664,801) in frame 59 had 0.5008 indirect light versus the local median 0.0541. Its direct component was 0.2215 versus 0.2185. These are linear readbacks at particular frames, with separate units for each view.
+
+The sparse intervals in H1 and Chandra assume a valid parent represents the untraced far portion of a clear interval. Once Tileink filled a layer's fixed storage, a child could still write clear transmittance for an interval with no parent. Integration then discarded its far hit or miss, including the sample's weight. Local probes with different support reconstructed different radiance. The fix writes the resolved parent index into a descriptor word whose count is dead, and deposits the complete ray at the last live node. Misses retain their zero-radiance sample weight. No ray is retraced.
+
+This change alone left the finest pool vulnerable to many cells created by foreshortened views. In the new `indirect_far_field` regression, with a 64-probe base budget and 4 levels, 5,544 software-rendered Vulkan pixels could not allocate their own finest probe. Of these, 879 had zero reconstructed support. The screen-space projection onto a plane yields an area proportional to depth cubed divided by the absolute dot product of the view-to-point vector and the geometric normal [H26]. The square root gives a length for the existing spatial level selector. For orthographic projection the area scales inversely with the absolute incidence cosine. Allocation, deposit and lookup use the same projected footprint and overlap. With both changes the diagnostic counted zero unsupported pixels, using the original pool size.
+
+### Validation
+
+RTX 4090, driver 621.47. 1080p fixed poses, the default hybrid reconstruction with NRD and DLAA, six events, except the focused raw linear checks. PNGs use DX12 Agility 620 and Vulkan. Instrumented DX12 reads used runtime 616. The Cycles images use 8192 SPP with OIDN. No throughput comparison.
+
+| Test | Before | Both changes |
+| --- | --- | --- |
+| Linear row error, 160 × 90 far field, expected green 0.5 | Vulkan software 0.5. Parent linking alone left Vulkan error 0.334 and DX12 error 0.5 | DX12 SW / HW 0.00879 / 0.00822. Vulkan SW / HW 0.00854 / 0.00857 |
+| Rows with mean display green below 90, 1080p far field | Vulkan 681 of 1080 | Zero on both APIs. Cycles zero |
+| Horizon excess over adjacent rows, P95 over 96 frames | DX12 0.1474. Vulkan 0.1621 | DX12 0.0193. Vulkan 0.0043 |
+
+The horizontal metric uses the largest positive excess above both neighboring rows, averaged over a span of 104 pixels. It is a diagnostic, not a rule that horizontal highlights are wrong. The low-level far-field assertion compares to a known diffuse solution. It exercises hardware and software queries, deliberately fills the coarsest level, and retains all existing limits. Four other focused checks for occlusion, split continuity, changing surfaces and parallel planes pass on both APIs. A diagnostic typo was corrected before sampling. Two older one-level mirror lighting checks have failures predating this change. They remain visible with their original limits.
+
+The isolated views and 11 affected production scenes were reviewed across both APIs. Single-frame RGB MAE moved from 1.228 to 1.221 on DX12 and 1.176 to 1.226 on Vulkan for the horizon. For `glass_caustic` it rose from 0.680 to 0.816 and 0.663 to 0.837 respectively. The ground caustic in that test remains visible. Continue evaluating the estimator separately from allocation. With the allocation correction alone the horizon still occasionally reached 37.38 DX12 and 16.94 Vulkan in ground linear luma, so those white patches cannot be considered resolved at this stage.

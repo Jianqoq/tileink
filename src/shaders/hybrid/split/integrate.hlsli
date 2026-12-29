@@ -138,7 +138,7 @@ void read_irradiance(uint2 p){
         dst[p]=0;
         return;
     }
-    ScaleH scale=scales_h(pos.xyz);
+    ScaleH scale=scales_h(pos.xyz,geom_h(p));
     float2 uv=oct_encode(n)*6+.5;
     float footprint=max(1.e-6,min(pixel_width(tag_h(p).w),.25*cell_width(scale.lod,0u)));
     float3 face=geom_h(p);

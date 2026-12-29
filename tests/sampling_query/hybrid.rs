@@ -1048,6 +1048,103 @@ fn hybrid_split_intervals_keep_indirect_energy_and_forget_disappearing_surfaces(
     Ok(())
 }
 
+/// Linear green channel of the `indirect_far_field` snapshot [H26]. Both
+/// halves of its ceiling return 0.5. With four levels and 64 base slots
+/// only one coarsest probe fits, while the floor spans several LODs.
+#[test]
+fn hybrid_split_keeps_far_rays_when_parent_storage_fills() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let target = ctx.create_texture(160, 90)?;
+    let view = View {
+        camera: Mat4::from_rotation_x(0.36) * Mat4::from_translation(Vec3::NEG_Z * 5.),
+        vertical_fov: 2. * 0.36_f32.atan(),
+        ..View::default()
+    };
+    let materials = [
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0.5, 0.5, 0.5, 1.],
+            ..matte()
+        },
+    ];
+    let plane = |material, height, side: f32| pbr::Instance {
+        geometry: &chain,
+        motion_id: material as u64 + 1,
+        material,
+        model: Mat4::from_translation(Vec3::Y * height)
+            * Mat4::from_rotation_x(if material == 0 {
+                -std::f32::consts::FRAC_PI_2
+            } else {
+                std::f32::consts::FRAC_PI_2
+            })
+            * Mat4::from_scale(Vec3::splat(side / 8.)),
+    };
+    let instances = [plane(0, -1.15, 300.), plane(1, 32., 2048.)];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let sun = Light::new(
+        LightKind::Directional {
+            direction: Vec3::Y.to_array(),
+        },
+        [std::f32::consts::PI; 3],
+    );
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let settings = Settings {
+            intersection,
+            view: ViewMode::Indirect,
+            indirect: Cascades {
+                capacity: 64,
+                ..Default::default()
+            },
+            ..direct_only()
+        };
+        renderer
+            .render(&scene, &target, view, settings, &[sun])?
+            .wait()?;
+        let data = dev.read_f32(renderer.linear().unwrap())?;
+        // Average along a row to separate an interval lost across its
+        // entire width from the few grazing rays that miss the finite panel.
+        let green = data
+            .as_chunks::<160>()
+            .0
+            .iter()
+            .map(|row| row[40..120].iter().map(|p| p[1]).sum::<f32>() / 80.);
+        let worst = green
+            .enumerate()
+            .skip(10)
+            .take(70)
+            .map(|(y, g)| (y, (g - 0.5).abs()))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        eprintln!(
+            "{intersection:?} worst far interval row {} error {}",
+            worst.0, worst.1
+        );
+        assert!(
+            worst.1 < 0.025,
+            "{intersection:?} lost distant indirect light at row {}",
+            worst.0
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A Lambertian plane lit by two half-planes has a continuous red/blue
 /// transition. Sampling a single world cell produces a false hard edge
 /// exactly where the camera crosses the x=0 probe boundary.
