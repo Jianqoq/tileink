@@ -1,7 +1,6 @@
 //! Hybrid lighting for the same PBR meshes and emitters as Path.
 use super::{Light, LightKind, Result, invalid};
 use crate::scene3d::pbr;
-mod program;
 pub(super) mod software;
 mod tree;
 pub(in crate::native::scene3d) use software::Source;
@@ -11,18 +10,10 @@ pub use crate::native::runtime::reconstruction::nrd_sdk::tuning::*;
 pub use filters::*;
 pub use settings::*;
 
-use super::{
-    GpuEnvironment, GpuLights, GpuVisibility, MeshLight, PaletteChange, PrimaryCamera, QueryCache,
-    SamplingDevice, raster::Raster,
-};
-use crate::scene3d::{Mat4, SceneFrame, SceneStats, View, aa, pbr::rays::output, record_passes};
-use crate::{NativeContext, NativeTexture, ShaderTextureFormat};
-use std::rc::{Rc, Weak};
-mod denoise;
-mod emitters;
-mod frame;
-mod probes;
-mod reconstruction;
+use super::{GpuEnvironment, SamplingDevice};
+use crate::scene3d::{Mat4, SceneFrame, View};
+use crate::{NativeContext, NativeTexture};
+use std::rc::Weak;
 
 /// What actually ran. A surface that cannot be rasterized with exact primitive
 /// ownership can use a camera query while retaining hybrid lighting.
@@ -50,17 +41,11 @@ pub struct Report {
     pub fsr_version: Option<[u32; 3]>,
 }
 
-/// One renderer per independent camera.
-///
-/// It does not allocate a Path film, ray
-/// reconstruction guides or a second device. Dropping the renderer retires
-/// only its own caches. Existing frame tickets own their outstanding leases.
+/// Public entry point at the empty hybrid checkpoint. See
+/// docs/native/hybrid-rebuild.md for the scope of this branch.
 pub struct Renderer {
     device: SamplingDevice,
     environment: Option<GpuEnvironment>,
-    state: Option<Viewport>,
-    report: Option<Report>,
-    resolution: crate::scene3d::resolution::Resolution,
 }
 
 #[derive(Clone, Copy)]
@@ -89,44 +74,17 @@ impl<'a> World<'a> {
     }
 }
 
-struct Viewport {
-    software: Option<software::Scene>,
-    key: Option<Light>,
-    size: [u32; 2],
-    shading_size: [u32; 2],
-    settings: Settings,
-    index: u32,
-    previous: Option<Previous>,
-    queries: QueryCache,
-    raster: Option<Raster>,
-    hits: GpuVisibility,
-    lights: GpuLights,
-    emitters: Vec<MeshLight>,
-    display: output::Display,
-    render: frame::Lighting,
-}
-
-struct Previous {
-    matrix: Mat4,
-    jitter: [f32; 2],
-    scene: Weak<()>,
-}
-
 impl Renderer {
     #[must_use]
     pub fn new(ctx: &NativeContext) -> Self {
         Self {
             device: SamplingDevice::new(ctx),
             environment: None,
-            state: None,
-            report: None,
-            resolution: crate::scene3d::resolution::Resolution::default(),
         }
     }
-    /// Set a scene-linear world on the renderer device. None restores the
-    /// constant environment in the frame settings.
+
     /// # Errors
-    /// A texture cannot cross devices.
+    /// Reject environments owned by another device.
     pub fn set_environment(&mut self, environment: Option<GpuEnvironment>) -> Result<()> {
         if environment
             .as_ref()
@@ -134,305 +92,34 @@ impl Renderer {
         {
             return Err(invalid("foreign hybrid environment"));
         }
-        if let Some(state) = &mut self.state {
-            state
-                .lights
-                .set_viewport_environment(environment.clone(), state.settings.environment)?;
-        }
         self.environment = environment;
-        self.reset();
         Ok(())
     }
-    /// Invalidate temporal state without freeing meshes or compiled shaders.
-    pub fn reset(&mut self) {
-        if let Some(state) = &mut self.state {
-            state.previous = None;
-            state.index = 0;
-            state.display.reset_exposure();
-        }
-        self.report = None;
-    }
+
+    pub fn reset(&mut self) {}
 
     #[must_use]
     pub const fn report(&self) -> Option<Report> {
-        self.report
+        None
     }
 
-    /// Scene-linear result before exposure and the display transform.
     #[must_use]
     pub fn linear(&self) -> Option<&NativeTexture> {
-        self.report?;
-        self.state.as_ref().map(|v| v.render.output())
+        None
     }
 
-    /// Record the frame on the target's queue. No shared frame history
-    /// survives a failed submission, including partially recorded frames.
     /// # Errors
-    /// Invalid settings, incompatible devices, unsupported geometry, or GPU errors.
+    /// This checkpoint deliberately contains no hybrid rendering path.
     pub fn render(
         &mut self,
-        scene: &pbr::Scene<'_>,
-        target: &NativeTexture,
-        view: View,
-        settings: impl std::borrow::Borrow<Settings>,
-        lamps: &[Light],
+        _scene: &pbr::Scene<'_>,
+        _target: &NativeTexture,
+        _view: View,
+        _settings: impl std::borrow::Borrow<Settings>,
+        _lamps: &[Light],
     ) -> Result<SceneFrame> {
-        let result = self.draw(scene, target, view, settings.borrow(), lamps);
-        if result.is_err() {
-            self.reset();
-        }
-        result
-    }
-    fn draw(
-        &mut self,
-        scene: &pbr::Scene<'_>,
-        target: &NativeTexture,
-        view: View,
-        settings: &Settings,
-        lamps: &[Light],
-    ) -> Result<SceneFrame> {
-        settings.validate()?;
-        let size = target.size;
-        if target.array
-            || target.format != ShaderTextureFormat::Rgba8Unorm
-            || !self.device.context.shares_device(&target.context)
-            || size.contains(&0)
-        {
-            return Err(invalid("invalid hybrid destination"));
-        }
-        let requested = settings
-            .intersection
-            .resolve(self.device.supports_ray_queries())?;
-        // Empty acceleration structures are not portable. The empty
-        // software tree only executes the sky path.
-        let backend = if scene.instances.is_empty() {
-            Intersection::Software
-        } else {
-            requested
-        };
-        let (key, rest) = settings.direct.key.split(lamps)?;
-        let vp = view.matrices(size)?;
-        // Keep the user's choice in the history key. Different presets can
-        // resolve to the same native TSR frame when an SDK is unavailable.
-        let mut effective = *settings;
-        let shading_size = match settings.anti_aliasing {
-            AntiAliasing::SuperResolution(request) if settings.temporal() => {
-                self.resolution.select(request);
-                let plan = self.resolution.plan(&self.device.context, size, true);
-                if !plan.active() {
-                    // Never inherit a custom TSR percentage when a vendor
-                    // feature is missing. Keep the native image in that case.
-                    effective.anti_aliasing = AntiAliasing::Tsr;
-                    effective.tsr_scale = 1.;
-                }
-                plan.input
-            }
-            _ => settings.input_size(size),
-        };
-        if self
-            .state
-            .as_ref()
-            .is_none_or(|state| state.size != size || state.shading_size != shading_size)
-        {
-            self.state = Some(Viewport::new(
-                &self.device,
-                size,
-                shading_size,
-                settings,
-                self.environment.clone(),
-            )?);
-        }
-        let state = self
-            .state
-            .as_mut()
-            .ok_or_else(|| invalid("missing hybrid viewport"))?;
-        let ctx = &self.device.context;
-        if settings.environment != state.settings.environment && self.environment.is_none() {
-            state
-                .lights
-                .set_viewport_environment(None, settings.environment)?;
-        }
-        let palette = state.hits.sync_palette(scene, false)?;
-        let world = if backend == Intersection::Software {
-            World::Compute(software::Scene::prepare(&mut state.software, ctx, scene)?)
-        } else {
-            state.software = None;
-            World::Device(scene.transport_queries(&mut state.queries)?)
-        };
-        let query = world.bound();
-        let material = state.hits.hybrid_palette()?;
-        // Slot and material numbers in compact G-buffers are always lossless.
-        // An authored point program can change a lobe even with the same atlas.
-        let storage = program::SurfaceLayout::select(
-            query.instances().len(),
-            scene.materials.len(),
-            material.standard && material.point_dielectric && material.program.is_none(),
-        );
-        let replace_primary = material.program.is_none()
-            && (material.may_have_mirror || material.has_thin_glass || material.has_closed_volumes)
-            && settings.view == ViewMode::Beauty
-            && settings.reflections.is_some()
-            && settings.indirect.levels > 0
-            && settings.diffuse == Denoiser::Nrd
-            && settings.specular == Denoiser::Nrd;
-        state
-            .hits
-            .set_pose_retention(replace_primary && matches!(world, World::Device(_)));
-        let layout_changed =
-            state
-                .render
-                .configure_surfaces(&self.device, shading_size, storage)?;
-        let changed = state.lights.update(&rest)?;
-        state
-            .lights
-            .sync_material_lights(scene, &mut state.emitters)?;
-        state
-            .display
-            .update(ctx, size, settings.display, settings.metering)?;
-        // The directional key is evaluated again at every receiver and is
-        // never part of the reservoir's emitter ID space. Animating the sun
-        // must not keep restarting all temporal filters on their first frame.
-        if layout_changed
-            || changed
-            || state.key.is_some() != key.is_some()
-            || palette != PaletteChange::Unchanged
-            || !settings.shares_history(&state.settings)
-        {
-            state.previous = None;
-            state.index = 0;
-        }
-        state.settings = *settings;
-        state.key = key;
-        let projection = vp * view.camera.inverse();
-        let (vp, jitter) = if settings.temporal() {
-            aa::film_jitter(
-                vp,
-                shading_size,
-                state.index,
-                aa::NATIVE_PHASES * if shading_size == size { 1 } else { 4 },
-            )
-        } else {
-            (vp, [0.; 2])
-        };
-        let camera = PrimaryCamera {
-            view_projection: vp,
-            mask: super::CAMERA_MASK,
-            generation: settings.generation,
-            ..Default::default()
-        };
-        let mut rasterized = false;
-        let previous = state.previous.as_ref().filter(|prev| {
-            prev.scene.ptr_eq(&Rc::downgrade(query.identity()))
-                || world
-                    .parent()
-                    .is_some_and(|parent| prev.scene.ptr_eq(parent))
-        });
-        let input = frame::Input {
-            world,
-            basic_vertices: matches!(world, World::Device(q) if q.stream_slots == 0 && q.vertex_fetch != super::VertexFetch::General),
-            properties: (storage == program::SurfaceLayout::Constant).then_some(scene.materials),
-            view,
-            projection,
-            primary: camera,
-            jitter,
-            previous,
-            key,
-            output_size: size,
-            settings: &effective,
-            index: state.index,
-            lights: &state.lights,
-        };
-        let submissions = record_passes(|jobs| {
-            rasterized = state.hits.hybrid_primary(
-                world,
-                camera,
-                previous.map(|p| p.matrix),
-                &mut state.raster,
-                jobs,
-            )?;
-            state.render.run(&input, &state.hits, jobs)?;
-            output::submit(
-                &state.display,
-                ctx,
-                state.render.output(),
-                settings.exposure,
-                target,
-                jobs,
-                true,
-            )
-        })?;
-        let stats = SceneStats {
-            triangles: world.triangles(),
-            gpu_visibility: rasterized,
-            surface_bytes: state.render.bytes()
-                + match world {
-                    World::Compute(s) => s.bytes(),
-                    World::Device(_) => 0,
-                }
-                + u64::from(shading_size[0])
-                    * u64::from(shading_size[1])
-                    * (64 + if rasterized { 12 } else { 0 }),
-            ..Default::default()
-        };
-        self.report = Some(Report {
-            intersection: backend,
-            rasterized,
-            shading_size,
-            output_size: size,
-            history_valid: previous.is_some(),
-            frame: state.index,
-            opacity_micromaps_supported: self.device.supports_opacity_micromaps(),
-            opacity_mapped_triangles: match world {
-                World::Device(q) => q.opacity_mapped_triangles(),
-                World::Compute(_) => 0,
-            },
-            shadows: state.render.active[0],
-            specular: state.render.active[1],
-            diffuse: state.render.active[2],
-            anti_aliasing: state.render.anti_aliasing(),
-            fsr_version: state.render.fsr_version(),
-        });
-        state.previous = Some(Previous {
-            matrix: vp,
-            jitter: input.jitter,
-            scene: Rc::downgrade(query.identity()),
-        });
-        state.index = state.index.wrapping_add(1);
-        Ok(SceneFrame { submissions, stats })
-    }
-}
-impl Viewport {
-    fn new(
-        device: &SamplingDevice,
-        size: [u32; 2],
-        shading_size: [u32; 2],
-        settings: &Settings,
-        environment: Option<GpuEnvironment>,
-    ) -> Result<Self> {
-        let mut hits = GpuVisibility::for_hybrid(device, shading_size)?;
-        hits.enable_motion();
-        let mut lights = GpuLights::new(device, &[])?;
-        lights.set_viewport_environment(environment, settings.environment)?;
-        Ok(Self {
-            size,
-            shading_size,
-            settings: *settings,
-            index: 0,
-            previous: None,
-            software: None,
-            key: None,
-            queries: QueryCache::new(device),
-            raster: None,
-            hits,
-            lights,
-            emitters: Vec::new(),
-            display: output::Display::new(
-                &device.context,
-                size,
-                settings.display,
-                settings.metering,
-            )?,
-            render: frame::Lighting::new(device, shading_size)?,
-        })
+        Err(invalid(
+            "hybrid rendering is unavailable at the empty rebuild checkpoint",
+        ))
     }
 }
