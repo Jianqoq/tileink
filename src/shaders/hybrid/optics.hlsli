@@ -239,7 +239,13 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
 #endif
         ti_program_segment(media.region,false,origin,d,len,p,step,beta,result);
 #endif
-        if(media.depth>0u)beta*=ti_beer(ti_volume(media),len,true);
+        if(media.depth>0u){
+            TiVolume fog=ti_volume(media);
+#if HY_VOLUME
+            result+=beta*hy_scatter_segment(media,fog,origin,d,len,hy_hash(seed^0x17629ffbu));
+#endif
+            beta*=ti_beer(fog,len,true);
+        }
         if(screen){result+=beta*screenColor;break;}
         if(!found){result+=beta*hy_sky(d);break;}
         cone=ti_advance_cone(cone,len,m.rough*m.rough,through?eta:1);
@@ -343,7 +349,13 @@ float3 hy_follow(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit
         // A sharp reflection can reveal receivers absent from the primary
         // reservoir. Choose a proposal at this hit and keep the shadow budget.
         bool reflectedReceiver=!through && step==0u && sourceRoughness<0.08f;
-        float3 direct=hy_sample_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse,
+        float3 direct;
+#if HY_VOLUME
+        if(media.depth>0u && ti_volume(media).rate>0)
+            direct=hy_volume_surface(media,h,m,v,seed,glossy || solidReflection,irradiance);
+        else
+#endif
+            direct=hy_sample_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse,
                                      irradiance,glossy || solidReflection,traceEmitters,reflectedReceiver);
         uint address=0;
         if(reuse && !local && !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {

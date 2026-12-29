@@ -86,6 +86,7 @@ pub(super) struct LightingTypes {
     pub surface: Surface,
     pub cutouts: Cutouts,
     pub directional: bool,
+    pub scattering: bool,
     pub basic_vertices: bool,
     pub ray_generation: bool,
     pub local_lighting: LocalLighting,
@@ -98,6 +99,10 @@ impl LightingTypes {
             Self::default()
         };
         let surfaces = matches!(pass, Pass::GBuffer(_) | Pass::Probe(_) | Pass::Optics(..));
+        types.scattering &= matches!(
+            pass,
+            Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
+        );
         // Direct replays the selected light. Only fresh draws need the pool.
         if !surfaces && types.proposals == Proposals::Pool {
             types.proposals = Proposals::Direct;
@@ -135,6 +140,9 @@ impl LightingTypes {
     }
 
     fn define(self, header: &mut String) {
+        if self.scattering {
+            header.push_str("#define HY_VOLUME 1\n");
+        }
         if self.local_lighting == LocalLighting::CompactEmitters {
             let _ = writeln!(
                 header,
@@ -626,6 +634,9 @@ fn build(
             include_str!("../../../../../shaders/sampling/scene/media.hlsli"),
             include_str!("../../../../../shaders/sampling/scene/medium_transport.hlsli"),
         ));
+        if types.scattering {
+            header.push_str(shader!("volume"));
+        }
         header.push_str(shader!("optics"));
     }
     if matches!(pass, Pass::Compose(_)) {
@@ -716,6 +727,43 @@ mod tests {
         };
         assert!(flat.for_pass(Pass::Direct(false)).proposals == Proposals::ConstantSky);
         assert!(flat.for_pass(Pass::Merge).proposals == Proposals::Direct);
+    }
+
+    #[test]
+    fn hybrid_volume_compiles_for_global_and_pooled_selection() {
+        for software in [true, false] {
+            let layout = Layout {
+                meshes: 2,
+                software,
+                ..Layout::default()
+            };
+            let mut types = LightingTypes {
+                scattering: true,
+                ray_generation: !software,
+                ..Default::default()
+            };
+            if !software {
+                types.proposals = Proposals::Pool;
+            }
+            assert!(!types.for_pass(Pass::Probe(true)).scattering);
+            assert!(
+                !types
+                    .for_pass(Pass::Optics(true, OpticalPass::Reflect))
+                    .scattering
+            );
+            let stage = Pass::Optics(
+                true,
+                if software {
+                    OpticalPass::Unified
+                } else {
+                    OpticalPass::Continue
+                },
+            );
+            let variant = types.for_pass(stage);
+            assert!(variant.scattering);
+            let kernel = build(stage, [24, 16], layout, None, variant).unwrap();
+            check(&kernel, stage.function().1);
+        }
     }
 
     #[test]
@@ -828,19 +876,20 @@ mod tests {
                 check(&kernel, stage.function().1);
             }
         }
-        fn check(kernel: &ShaderPipeline, stage: &str) {
-            let mut batch = crate::native::runtime::compute::ComputeBatch::new();
-            pipeline::prewarm(&mut batch, kernel, false);
-            let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
-                &kernel.passes()[0].kernel.code
-            else {
-                unreachable!()
-            };
-            let source = native.get().unwrap();
-            for target in ["dxil", "spirv"] {
-                dxc::compile_batch(&[source], target)
-                    .unwrap_or_else(|e| panic!("{stage:?} on {target}: {e}"));
-            }
+    }
+
+    fn check(kernel: &ShaderPipeline, stage: &str) {
+        let mut batch = crate::native::runtime::compute::ComputeBatch::new();
+        pipeline::prewarm(&mut batch, kernel, false);
+        let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+            &kernel.passes()[0].kernel.code
+        else {
+            unreachable!()
+        };
+        let source = native.get().unwrap();
+        for target in ["dxil", "spirv"] {
+            dxc::compile_batch(&[source], target)
+                .unwrap_or_else(|e| panic!("{stage:?} on {target}: {e}"));
         }
     }
 }

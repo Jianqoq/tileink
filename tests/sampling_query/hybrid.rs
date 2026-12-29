@@ -1862,6 +1862,113 @@ fn hybrid_straight_sheet_keeps_adjacent_diffuse_colors_separate() -> Result<()> 
     Ok(())
 }
 
+/// Parallel planes filled with a unit-extinction fog. At normal incidence
+/// each scatter point has a total light + camera distance of one metre.
+/// This gives L = albedo * exp(-1) / 4 for the back light of intensity pi
+/// (PBRT, D82). Check before all denoisers and reconstruction.
+#[test]
+fn hybrid_volume_receives_direct_light_between_interfaces() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mut box_vertices = vertices().to_vec();
+    box_vertices.extend(vertices().map(|mut v| {
+        v.position[2] = -1.;
+        v.normal[2] = -1.;
+        v
+    }));
+    let slab = Mesh::with_software_queries(
+        &ctx,
+        &box_vertices,
+        &[0, 1, 2, 2, 3, 0, 4, 6, 5, 6, 4, 7],
+        None,
+    )?;
+    let wall = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let a = LodChain::new(&slab);
+    let b = LodChain::new(&wall);
+    let objects = [
+        pbr::Instance {
+            geometry: &a,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        },
+        pbr::Instance {
+            geometry: &b,
+            motion_id: 2,
+            material: 1,
+            model: Mat4::from_translation(-Vec3::Z * 1.5),
+        },
+    ];
+    let light = Light::new(
+        LightKind::Directional {
+            direction: [0., 0., 1.],
+        },
+        [std::f32::consts::PI; 3],
+    );
+    let target = ctx.create_texture(25, 25)?;
+    let albedo = [0.8, 0.4, 0.2];
+    for mode in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let cfg = Settings {
+            intersection: mode,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            environment: [0.; 3],
+            ..direct_only()
+        };
+        let mut sample = |color, blocked| -> Result<[f32; 4]> {
+            let materials = [
+                pbr::Material {
+                    roughness: 0.,
+                    transmission: 1.,
+                    ior: 1.,
+                    thickness: 1.,
+                    scatter_distance: 1.,
+                    scatter_color: color,
+                    ..matte()
+                },
+                pbr::Material {
+                    color: [0., 0., 0., 1.],
+                    ..matte()
+                },
+            ];
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &materials,
+                instances: &objects[..if blocked { 2 } else { 1 }],
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 4,
+            };
+            renderer
+                .render(&scene, &target, View::default(), cfg, &[light])?
+                .wait()?;
+            let image = dev.read_f32(renderer.linear().unwrap())?;
+            Ok(image[12 * 25 + 12])
+        };
+        let lit = sample(albedo, false)?;
+        let occluded = sample(albedo, true)?;
+        let dark = sample([0.; 3], false)?;
+        for c in 0..3 {
+            let expected = 0.25 * albedo[c] * (-1.0f32).exp();
+            assert!(
+                (lit[c] - expected).abs() < 0.001,
+                "{mode:?} {lit:?} vs {expected}"
+            );
+            assert!(
+                occluded[c].abs() < 1e-5 && dark[c].abs() < 1e-5,
+                "{mode:?} {occluded:?} {dark:?}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// Light can reach the diffuse panel from the sky only after crossing
 /// the same thin pane in both directions. The primary reflection is white,
 /// so subtracting red isolates the green light seen through the pane.

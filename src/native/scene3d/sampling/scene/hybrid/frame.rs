@@ -501,6 +501,7 @@ impl Lighting {
                 _ => Cutouts::General,
             },
             directional: lights.directional_analytics(),
+            scattering: !palette.no_scattering,
         };
         let mut cfg = lights.lighting_params(size);
         cfg[0][2] = set.active;
