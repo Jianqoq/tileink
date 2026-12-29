@@ -149,19 +149,19 @@ void hy_diffuse_signal(uint2 p) {
             }
         }
         float firstHit;
-        float4 gi=hy_gather(p,m,firstHit);
+        float3 gi=hy_gather(p,m,ao,firstHit);
         // RELAX scales its prepass with the distance in the diffuse signal.
         // Mix the two distances by energy (NRD integration guide, D1/D35).
         // Interpolate inverse distance so a sky sample cannot force a full
         // blur radius over a nearby blocker. Zero and sheet tags are not hits.
         if(firstHit>0 && light.w>0) {
             float directY=ti_luma(light.xyz);
-            float w=min(0.5f,directY/(directY+ti_luma(gi.xyz)+1e-10f));
+            float w=min(0.5f,directY/(directY+ti_luma(gi)+1e-10f));
             float a=clamp(firstHit,1e-5f,65504.f);
             float b=clamp(light.w,1e-5f,65504.f);
             light.w=a*b/(b*(1-w)+a*w);
         }
-        light.xyz+=gi.rgb*lerp(1,saturate(ao),gi.w);
+        light.xyz+=gi;
     }
     hy_signal_out[p]=float4(min(light.xyz,65504),clamp(light.w,1.e-5f,65504));
 }
@@ -276,8 +276,8 @@ void hy_base(uint2 p) {
     float3 indirect=0;
 #if HY_GATHER
     float firstHit;
-    float4 gi=hy_gather(p,m,firstHit);
-    indirect=hy_diffuse(m)*gi.rgb*lerp(1,saturate(ao),gi.w);
+    float3 gi=hy_gather(p,m,ao,firstHit);
+    indirect=hy_diffuse(m)*gi;
 #endif
     color=TI_RAW(0u).z==11u?indirect:color+indirect;
     TI_STORE(p,float4(hy_clean(color),ao));

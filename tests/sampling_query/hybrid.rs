@@ -1040,6 +1040,103 @@ fn hybrid_split_parallel_surfaces_keep_their_own_irradiance() -> Result<()> {
 
 /// A plate over one quadrant must only darken the receiver. The visible
 /// floor beyond the corner should approach open sky without radial spikes.
+/// A camera-only foreground step changes screen-space visibility but
+/// never hides the secondary reflector. The local diffuse measurements
+/// should stay constant even near that step when AO is enabled.
+#[test]
+fn hybrid_diffuse_probe_does_not_count_occlusion_twice() -> Result<()> {
+    let Some((ctx, dev)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let target = ctx.create_texture(192, 144)?;
+    let materials = [
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+    ];
+    let instances = [
+        Mat4::IDENTITY,
+        Mat4::from_translation(Vec3::new(-4., 4., 0.28)),
+        Mat4::from_translation(Vec3::Z * 0.9) * Mat4::from_scale(Vec3::splat(100.)),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, model)| pbr::Instance {
+        motion_id: 1 + i as u64,
+        model,
+        material: usize::from(i == 2),
+        geometry: &chain,
+    })
+    .collect::<Vec<_>>();
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let light = Light::new(
+        LightKind::Directional {
+            direction: [0., 0., 1.],
+        },
+        [std::f32::consts::PI; 3],
+    );
+    let mut options = Settings {
+        indirect: Cascades {
+            levels: 1,
+            directions: 4,
+            capacity: 1024,
+            spacing: 1.,
+        },
+        intersection: Intersection::Hardware,
+        // Include a sampled sky so the frame exercises RELAX even with
+        // an exact directional light.
+        environment: [0.01; 3],
+        diffuse: Denoiser::Nrd,
+        ..direct_only()
+    };
+    options.filters.nrd.common.split_screen = 1.;
+    let mut energy = [0.; 2];
+    for (i, radius) in [0., 0.84].into_iter().enumerate() {
+        let mut renderer = Renderer::new(&ctx);
+        options.occlusion.radius = radius;
+        renderer
+            .render(&scene, &target, View::default(), options, &[light])?
+            .wait()?;
+        if renderer.report().unwrap().diffuse != Denoiser::Nrd {
+            assert_ne!(
+                std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
+                Ok("1")
+            );
+            return Ok(());
+        }
+        let samples = dev.read_f32(renderer.linear().unwrap())?;
+        let mut sum = 0.;
+        for y in 20..54 {
+            for x in 97..100 {
+                sum += samples[y * 192 + x][0];
+            }
+        }
+        energy[i] = sum / (34. * 3.);
+    }
+    assert!(
+        energy[0] > 0.1 && energy[1] > 0.9 * energy[0],
+        "local energy {energy:?}"
+    );
+    ctx.check_validation()?;
+    Ok(())
+}
+
 #[test]
 fn hybrid_gtao_avoids_corner_spokes_and_screen_edge_bleeding() -> Result<()> {
     let ctx = graphics::context()?;

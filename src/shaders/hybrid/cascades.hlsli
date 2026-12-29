@@ -488,7 +488,7 @@ float3 hy_local_probes(uint2 p,HySurface m,float3 pos,float3 central) {
     }
     return sum/total;
 }
-float4 hy_gather(uint2 p, HySurface m, out float firstHit) {
+float3 hy_gather(uint2 p, HySurface m, float ao, out float firstHit) {
     firstHit=0;
     float4 total=0;
     float support=0;
@@ -508,6 +508,9 @@ float4 hy_gather(uint2 p, HySurface m, out float firstHit) {
     }
     float confidence=saturate(total.w/max(support*float(HY_DIRS),1e-8f));
     float3 light=total.w>0?total.xyz/total.w:0;
+    // The individual receiver path already includes the near geometry.
+    // Only the interpolated field can lose the contact shadow (H3).
+    light*=lerp(1,saturate(ao),confidence);
     // Angular coverage above controls occlusion. For the NRD input we
     // also need absolute spatial support. A lone trilinear corner can
     // cover every direction but contribute almost no weight here.
@@ -529,6 +532,6 @@ float4 hy_gather(uint2 p, HySurface m, out float firstHit) {
     // A broad lobe averages over visible facets instead of inheriting
     // the grazing extinction of a perfectly smooth interface.
     float3 weight=hy_matte_weight(m,dot(m.n,v));
-    return float4(hy_clean(light*weight),confidence);
+    return hy_clean(light*weight);
 }
 #endif
