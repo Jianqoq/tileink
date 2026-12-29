@@ -214,6 +214,8 @@ pub(super) fn compile<'a>(
             build.meshes.push(MeshInput {
                 local_bounds: mesh.bounds.extents().map(glam::Vec3::from),
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                emitter_bounds: mesh.emitter_bounds.clone(),
+                #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 cutout,
                 geometry: Rc::clone(&geometry),
                 vertices: mesh.vertices as u32,

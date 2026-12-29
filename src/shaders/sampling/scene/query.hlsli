@@ -418,6 +418,20 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
     float slope=dot(area,d);
     return slope<0 && -slope*t<=dot(abs(area),abs(o))*2.38418579e-7f;
 }
+#if HY_SHEET_GUIDES
+struct TiShadowSheet {
+    uint instance;
+    float3 tint;
+};
+TiShadowSheet ti_shadow_sheet(uint instance) {
+    TiShadowSheet sheet;
+    sheet.instance=instance;
+    sheet.tint=1;
+    return sheet;
+}
+// The hybrid rear probe supplies the material evaluation for this hit.
+float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 direction,float distance);
+#endif
 #if !HY_SOFTWARE
 // Tileink builds triangle BLASes, including for posed cutouts. The flag
 // only skips procedural AABBs. Proceed still exposes every non-opaque
@@ -524,7 +538,13 @@ bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
 }
 // The endpoints are known triangles. Discard only those primitives instead of
 // shortening the segment by a distance that can also discard thin blockers.
-float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,float3 departure=0,bool scattering=false,bool direct_light=false){
+#if HY_SHEET_GUIDES
+float ti_trace_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,
+                             float3 departure,bool scattering,bool direct_light,inout TiShadowSheet sheet){
+#else
+float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,
+                       float3 departure=0,bool scattering=false,bool direct_light=false){
+#endif
     if(!(dot(v,v)>0.0f))return 0.0f;
     RayDesc ray;
     ray.Origin=a;ray.Direction=v;
@@ -557,6 +577,13 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #endif
             float2 uv=q.CandidateTriangleBarycentrics();
             if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
+#if HY_SHEET_GUIDES
+            if(id.x==sheet.instance){
+                sheet.tint*=ti_shadow_sheet_filter(id,uv,a+t*v,v,t);
+                if(!any(sheet.tint>0))return 0;
+                continue;
+            }
+#endif
 #if TI_BINARY_SEGMENT
             return 0.0f;
 #elif TI_BLOCK_CUTOUTS
@@ -577,6 +604,13 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #endif
 #undef TI_BINARY_SEGMENT
 }
+#if HY_SHEET_GUIDES
+float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,
+                       float3 departure=0,bool scattering=false,bool direct_light=false){
+    TiShadowSheet sheet=ti_shadow_sheet(~0u);
+    return ti_trace_transmittance(a,v,lo,hi,from_id,to_id,mask,departure,scattering,direct_light,sheet);
+}
+#endif
 #if !TI_HIT_DRIVEN
 #undef TI_PRIMITIVE_FLAGS
 #undef TI_TRIANGLE_QUERY

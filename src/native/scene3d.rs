@@ -79,6 +79,8 @@ pub struct Mesh {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     software: Option<Rc<hybrid::Source>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    emitter_bounds: Option<Rc<[[Vec3; 2]]>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pages: Option<pbr::virtual_geometry::Tree>,
     geometry: Geometry,
     context: NativeContext,
@@ -106,6 +108,33 @@ pub struct Mesh {
     // when its draw references a small subset of the animated stream.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pose_levels: Option<Rc<deform::MeshLevels>>,
+}
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+pub(super) const EMITTER_BLOCK_TRIANGLES: usize = 128;
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn emitter_bounds(vertices: &[Vertex], indices: &[u32]) -> Option<Rc<[[Vec3; 2]]>> {
+    // Only retain a bounded table for meshes too large for one local
+    // quadrature group. Larger assets keep the ordinary global proposal.
+    let faces = indices.len() / 3;
+    if !(1025..=64 * EMITTER_BLOCK_TRIANGLES).contains(&faces) {
+        return None;
+    }
+    Some(
+        indices
+            .chunks(3 * EMITTER_BLOCK_TRIANGLES)
+            .map(|block| {
+                block.iter().fold(
+                    [Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)],
+                    |[lo, hi], &i| {
+                        let position = Vec3::from(vertices[i as usize].position);
+                        [lo.min(position), hi.max(position)]
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    )
 }
 fn triangle_numbers(indices: &[u32]) -> graphics::PrimitiveId {
     use graphics::PrimitiveId;
@@ -406,6 +435,9 @@ impl Mesh {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         let mesh = {
             let mut mesh = mesh;
+            if matches!(&mesh.geometry, Geometry::Fixed(_)) {
+                mesh.emitter_bounds = emitter_bounds(vertices, indices);
+            }
             if !context.adapter.ray_queries() {
                 mesh.software = Some(Rc::new(hybrid::Source::new(vertices, stored, attributes)?));
             }

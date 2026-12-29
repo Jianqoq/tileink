@@ -199,7 +199,7 @@ impl Input<'_> {
         reuse_slots: u32,
         split_optics: bool,
         sheet_guides: bool,
-        local_emitters: &[[u32; 4]],
+        local_emitters: (&[[u32; 4]], u32),
     ) -> Result<Vec<u8>> {
         let mut raw = vec![[0u32; 4]; super::filters::TABLE_START];
         raw[super::filters::FILTER_START..].copy_from_slice(&self.settings.filters.rows());
@@ -316,6 +316,7 @@ impl Input<'_> {
                     .map(|m| [m.roughness, m.ior, m.specular, m.transmission].map(f32::to_bits)),
             );
         }
+        let (local_emitters, primary_emitters) = local_emitters;
         if !local_emitters.is_empty() {
             // Append after the variable length material table. The camera
             // uses xyz only. Keep this offset out of the material address space.
@@ -323,7 +324,12 @@ impl Input<'_> {
             // A reconstruction can combine complementary subpixel phases.
             // Keep raw, unaccumulated output free of intentional flicker.
             let rotation = if s.temporal() { self.index & 7 } else { 0 };
-            raw.push([(local_emitters.len() / 2) as u32, rotation, 0, 0]);
+            raw.push([
+                primary_emitters,
+                rotation,
+                (local_emitters.len() / 2) as u32,
+                0,
+            ]);
             raw.extend_from_slice(local_emitters);
         }
         Ok(bytemuck::cast_slice(&raw).to_vec())
@@ -510,7 +516,7 @@ impl Lighting {
         self.active =
             self.filters
                 .configure(device, size, input, set.active != 0 && !single_delta)?;
-        let local_emitters = if self.active[1] == Denoiser::Nrd
+        let (local_emitters, primary_emitters) = if self.active[1] == Denoiser::Nrd
             && self.active[2] == Denoiser::Nrd
             && settings.view == super::ViewMode::Beauty
             && settings.indirect.levels > 0
@@ -521,7 +527,7 @@ impl Lighting {
         {
             self.local_emitters.prepare(input.scene, lights, &set)
         } else {
-            &[]
+            (&[][..], 0)
         };
         self.programs.types.local_lighting = if local_emitters.is_empty() {
             LocalLighting::Off
@@ -576,7 +582,7 @@ impl Lighting {
             work.slots,
             split_optics,
             sheet_guides,
-            local_emitters,
+            (local_emitters, primary_emitters),
         )?)?;
         let mut geometry = input.scene.bind(&mut b)?;
         palette.append(&mut b, &mut geometry)?;

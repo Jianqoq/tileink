@@ -123,6 +123,7 @@ impl Mesh {
             ray_partition: Some(partition),
             lod: self.lod.clone(),
             pose_levels: self.pose_levels.clone(),
+            emitter_bounds: self.emitter_bounds.clone(),
             software: self
                 .software
                 .as_ref()

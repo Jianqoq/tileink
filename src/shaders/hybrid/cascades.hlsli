@@ -111,7 +111,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     visible=settings.region.z>settings.features.w;
 #endif
     float3 irr;
-    float3 direct=hy_sample_light(m,hit.position,v,uint2(hit.obj,hit.prim),seed,false,irr,false,visible);
+    float3 direct=hy_sample_light(m,hit.position,v,uint2(hit.obj,hit.prim),seed,false,irr,false,visible,true,id.x);
     float3 highlight=max(0,direct-albedo*irr);
     float3 indirect;
     bool diffuse;
@@ -192,7 +192,7 @@ void hy_probe(uint2 launch) {
             float3 direct=0;
             bool connect=bounce.transmit==0 && hy_connect_glossy(bounce);
             if(bounce.live>0)
-                value=hy_sample_light(bounce,hit.position,-d,uint2(hit.obj,hit.prim),seed,false,direct,connect);
+                value=hy_sample_light(bounce,hit.position,-d,uint2(hit.obj,hit.prim),seed,false,direct,connect,false,moreBounces);
             firstLight=value;
             if(moreBounces && bounce.live>0){
                 bool diffuse;

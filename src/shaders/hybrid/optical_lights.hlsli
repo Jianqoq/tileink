@@ -1,4 +1,4 @@
-#if HY_OPTICS && HY_SAMPLES && HY_LOCAL_SAMPLES
+#if (HY_OPTICS || HY_PROBE) && HY_SAMPLES && HY_LOCAL_SAMPLES
 // The light table stores each page's local CDF and a prefix over pages.
 // An emissive instance occupies consecutive keys, possibly across pages.
 uint hy_light_prefix(uint end) {
@@ -23,12 +23,12 @@ uint hy_sample_light_range(uint2 range,uint before,uint mass,float u) {
 // Single-sample MIS (Veach and Guibas, S4 in the research credits).
 // Use the static power PDF to partition the integral. The original proposal
 // still carries the correction for directional resampling in its weight.
-float4 hy_optical_light(float3 position,float4 global,uint seed) {
+float4 hy_optical_light(float3 position,float4 global,uint seed,uint count) {
     uint globalKey=uint(max(1.f,global.x))-1u;
     uint2 localRange=0,globalRange=0;
     float localWeight=0,globalWeight=0,total=0;
     uint coin=hy_hash(seed^0x7b4ac9f1u);
-    [loop]for(uint i=0u,count=hy_local_count();i<count;++i) {
+    [loop]for(uint i=0u;i<count;++i) {
         float4 sphere=asfloat(TI_RAW(hy_local_table()+1u+2u*i));
         float3 delta=position-sphere.xyz;
         float distanceInRadiusSquared=dot(delta,delta)*sphere.w;

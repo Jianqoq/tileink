@@ -71,7 +71,7 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Denoising, thin shadows and reconstruction | D1–D60 |
 | [Snapshot scenes, Cycles references, local PNG gallery and Git filters](tests/transport_quality/README.md) | D1, D59–D75 |
 | BRDFs, sampling and path weights | S1–S5 |
-| Direct lighting and resampling | L1–L5 |
+| Direct lighting and resampling | L1–L6 |
 | Indirect illumination, screen tracing, occlusion and backend selection | H1–H5 |
 | Shared lighting at secondary hits and sampling multiple lobes | G1–G3 |
 | Earlier experiments, including antialiasing, atmospheric and surface transport, path reuse, and GPU execution | [A1–A26](docs/native/research-credits.md#旧实验和技术报告的文献索引) |

@@ -205,6 +205,7 @@ impl Mesh {
             lod: None,
             pose_levels: None,
             software: None,
+            emitter_bounds: None,
             uv_pattern: 0,
             opacity_faces: None,
             opacity_charts: None,

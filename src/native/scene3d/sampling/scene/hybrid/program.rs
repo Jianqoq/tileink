@@ -472,6 +472,9 @@ fn build(
     if filtered {
         header.push_str("#define HY_FILTERED 1\n");
     }
+    if pass == Pass::Probe(true) {
+        header.push_str("#define HY_SHEET_GUIDES 1\n");
+    }
     if pass.geometry() {
         // Probe rays need only distance before decoding the hit material.
         // Optical rays can project the hit into the screen before shading.
@@ -537,9 +540,6 @@ fn build(
     if pass == Pass::Resolve(true) {
         header.push_str("#define HY_PACK_SIGNAL 1\n");
     }
-    if pass == Pass::Probe(true) {
-        header.push_str("#define HY_SHEET_GUIDES 1\n");
-    }
     if matches!(
         pass,
         Pass::GBuffer(true) | Pass::Probe(true) | Pass::Resolve(true)
@@ -554,7 +554,7 @@ fn build(
         header.push_str(light_distribution::ADDRESS);
         header.push_str(LIGHTS);
         header.push_str(shader!("samples"));
-        if matches!(pass, Pass::Optics(..))
+        if matches!(pass, Pass::Optics(..) | Pass::Probe(_))
             && types.proposals == Proposals::Pool
             && types.local_lighting == LocalLighting::CompactEmitters
         {

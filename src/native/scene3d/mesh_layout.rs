@@ -184,6 +184,8 @@ impl MeshLayout {
             pose_levels: None,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             software: None,
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            emitter_bounds: None,
             primitive_id: self.primitive_id,
             uv_pattern: self.uv_pattern,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]

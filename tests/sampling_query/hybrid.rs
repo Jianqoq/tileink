@@ -1819,6 +1819,262 @@ fn hybrid_window_lights_hidden_receivers_within_the_layer_budget() -> Result<()>
     Ok(())
 }
 
+/// A direct-light connection from the rear panel crosses the camera pane.
+/// Both crossings must tint the light, and an unrelated blocker still casts
+/// a shadow. Compare with the same receiver seen without glass.
+#[test]
+fn hybrid_rear_direct_light_crosses_the_same_thin_sheet() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            color: [1., 0.5, 1., 1.],
+            transmission: 1.,
+            roughness: 0.,
+            ior: 1.5,
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 1., 0., 1.],
+            ..matte()
+        },
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            ..matte()
+        },
+    ];
+    let place = |material, translation, width: f32| pbr::Instance {
+        geometry: &chain,
+        motion_id: material as u64 + 1,
+        material,
+        model: Mat4::from_translation(translation) * Mat4::from_scale(Vec3::splat(width / 8.)),
+    };
+    let pane = place(0, Vec3::ZERO, 16.);
+    let panel = place(1, Vec3::new(0., 0., -0.6), 16.);
+    let blocker = place(2, Vec3::new(0.31, 0., 0.35), 0.22);
+    let instances = [panel, pane, blocker];
+    let light = Light::new(
+        LightKind::Point {
+            position: [0.45, 0., 0.8],
+        },
+        [0.5; 3],
+    );
+    // Two identical half-power sources make the result deterministic while
+    // keeping the denoisers active. A lone delta turns them off.
+    let lights = [light, light];
+    let mut renderer = Renderer::new(&ctx);
+    let target = ctx.create_texture(96, 64)?;
+    let mut settings = Settings {
+        specular: Denoiser::Nrd,
+        diffuse: Denoiser::Nrd,
+        environment: [0.; 3],
+        indirect: Cascades {
+            levels: 1,
+            ..Default::default()
+        },
+        reflections: Some(Reflections {
+            screen_steps: 0,
+            min_rate: 1.,
+            transmission_layers: 2,
+            ..Default::default()
+        }),
+        ..direct_only()
+    };
+    settings.direct.key = KeyLight::None;
+    settings.filters.nrd.common.split_screen = 1.;
+    for intersection in [Intersection::Software, Intersection::Hardware] {
+        if intersection == Intersection::Hardware && !dev.supports_ray_queries() {
+            continue;
+        }
+        settings.intersection = intersection;
+        let mut sample = |items: &[pbr::Instance<'_>]| -> Result<Option<f32>> {
+            let scene = pbr::Scene {
+                atlas: &atlas,
+                materials: &materials,
+                instances: items,
+                msaa: Msaa::Off,
+                max_error_pixels: 0.,
+                max_transparent_layers: 2,
+            };
+            renderer.reset();
+            renderer
+                .render(&scene, &target, View::default(), settings, &lights)?
+                .wait()?;
+            let report = renderer.report().unwrap();
+            if report.diffuse != Denoiser::Nrd || report.specular != Denoiser::Nrd {
+                assert_ne!(
+                    std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
+                    Ok("1")
+                );
+                return Ok(None);
+            }
+            let image = dev.read_f32(renderer.linear().unwrap())?;
+            let green = image[32 * 96 + 48];
+            Ok(Some(green[1] - green[0]))
+        };
+        let Some(uncovered) = sample(&instances[..1])? else {
+            continue;
+        };
+        let transmitted = sample(&instances[..2])?.unwrap();
+        let occluded = sample(&instances)?.unwrap();
+        // At normal incidence (0.5 * (1 - 0.04) / (1 + 0.04))^2 ≈ 0.213.
+        let ratio = transmitted / uncovered;
+        assert!(
+            uncovered > 0.05 && (0.17..0.25).contains(&ratio) && occluded.abs() < 0.03 * uncovered,
+            "{intersection:?}: uncovered {uncovered}, through {transmitted}, blocked {occluded}, ratio {ratio}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// Combining disjoint fixtures into one material mesh must not starve the
+/// nearest fixture at a receiver visible through glass.
+#[test]
+fn hybrid_rear_receiver_samples_a_compact_part_of_a_mesh_light() -> Result<()> {
+    let Some((ctx, dev)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let quad = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let panel_geometry = LodChain::new(&quad);
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for block in 0..9 {
+        let (center, width) = if block == 0 {
+            (Vec3::new(0.38, 0., -0.2), 0.12)
+        } else {
+            (Vec3::new(12. * block as f32, 8., -0.2), 0.8)
+        };
+        let step = width / 8.;
+        for j in 0..8 {
+            for i in 0..8 {
+                let corner = center
+                    + Vec3::new(
+                        step * i as f32 - width * 0.5,
+                        step * j as f32 - width * 0.5,
+                        0.,
+                    );
+                let first = vertices.len() as u32;
+                for offset in [Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::Y] {
+                    vertices.push(Vertex {
+                        position: (corner + step * offset).to_array(),
+                        normal: [0., 0., -1.],
+                        uv: [0.; 2],
+                    });
+                }
+                indices.extend([0, 2, 1, 2, 0, 3].map(|i| i + first));
+            }
+        }
+    }
+    let mesh = Mesh::new(&ctx, &vertices, &indices)?;
+    let lights = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            transmission: 1.,
+            roughness: 0.,
+            ior: 1.5,
+            ..matte()
+        },
+        matte(),
+        pbr::Material {
+            color: [0., 0., 0., 1.],
+            emissive: [0., 0., 1.],
+            emissive_strength: 16.,
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+    ];
+    let instances = [
+        pbr::Instance {
+            geometry: &panel_geometry,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        },
+        pbr::Instance {
+            geometry: &panel_geometry,
+            motion_id: 2,
+            material: 1,
+            model: Mat4::from_translation(Vec3::new(0., 0., -0.6)),
+        },
+        pbr::Instance {
+            geometry: &lights,
+            motion_id: 3,
+            material: 2,
+            model: Mat4::IDENTITY,
+        },
+    ];
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 2,
+    };
+    let mut renderer = Renderer::new(&ctx);
+    let sky = std::array::from_fn::<_, 32, _>(|i| [0.0001 + 0.0001 * (i % 2) as f32; 3]);
+    renderer.set_environment(Some(GpuEnvironment::from_latlong(&dev, [8, 4], &sky)?))?;
+    let target = ctx.create_texture(256, 256)?;
+    let mut settings = Settings {
+        intersection: Intersection::Hardware,
+        indirect: Cascades {
+            levels: 1,
+            ..Default::default()
+        },
+        reflections: Some(Reflections {
+            screen_steps: 0,
+            min_rate: 1.,
+            ..Default::default()
+        }),
+        specular: Denoiser::Nrd,
+        diffuse: Denoiser::Nrd,
+        ..direct_only()
+    };
+    settings.direct.key = KeyLight::None;
+    settings.filters.nrd.common.split_screen = 1.;
+    let expected = 16. * 0.12_f64.powi(2) * 0.4_f64.powi(2) * (0.96 / 1.04)
+        / (std::f64::consts::PI * (0.38_f64.powi(2) + 0.4_f64.powi(2)).powi(2));
+    let mut sum = 0.;
+    let mut sum_sq = 0.;
+    for _ in 0..12 {
+        renderer
+            .render(&scene, &target, View::default(), settings, &[])?
+            .wait()?;
+        let report = renderer.report().unwrap();
+        if report.specular != Denoiser::Nrd || report.diffuse != Denoiser::Nrd {
+            assert_ne!(
+                std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
+                Ok("1")
+            );
+            return Ok(());
+        }
+        let pixels = dev.read_f32(renderer.linear().unwrap())?;
+        for row in &pixels.as_chunks::<256>().0[124..132] {
+            for p in &row[124..132] {
+                let blue = f64::from(p[2] - p[0]);
+                sum += blue;
+                sum_sq += blue * blue;
+            }
+        }
+    }
+    let samples = 12. * 64.;
+    let mean = sum / samples;
+    let rms = (sum_sq / samples).sqrt();
+    assert!(
+        (0.65 * expected..1.35 * expected).contains(&mean) && rms < 2.5 * expected,
+        "merged emitter mean {mean}, RMS {rms}, estimated analytic response {expected}"
+    );
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A small dark dielectric is seen only in a tinted mirror. The sun
 /// illuminates the white wall behind the mirror, not the dielectric.
 /// The specular path is achromatic before the mirror tint. Green excess

@@ -65,8 +65,14 @@ struct HyTrace {
 };
 // A visibility query keeps cumulative coverage independent of the closest
 // blocker. A camera/reflection query instead contracts the working interval.
+#if HY_SHEET_GUIDES
+HyTrace hy_walk_sheet(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2 target,
+                      uint enclosing,float3 departure,bool shadow,bool scattering,bool nearest,
+                      inout TiShadowSheet sheet) {
+#else
 HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2 target,
                 uint enclosing,float3 departure,bool shadow,bool scattering,bool nearest) {
+#endif
     HyTrace q=(HyTrace)0;
     q.tr=1;
     q.blocker=3.402823466e38f;
@@ -111,6 +117,13 @@ HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2
                     float alpha=saturate(ti_coverage(obj,id.y,uv,!shadow||scattering));
                     if(alpha<=0)continue;
                     if(shadow){
+#if HY_SHEET_GUIDES
+                        if(obj==sheet.instance){
+                            sheet.tint*=ti_shadow_sheet_filter(id,uv,o+t*d,d,t);
+                            if(!any(sheet.tint>0) && !nearest){q.tr=0;return q;}
+                            continue;
+                        }
+#endif
                         if(alpha==1 && q.tr>0) q.blocker=t;
                         else if(q.tr>0 || alpha==1) q.blocker=min(q.blocker,t);
                         q.tr*=1-alpha;
@@ -127,6 +140,21 @@ HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2
     }
     return q;
 }
+#if HY_SHEET_GUIDES
+HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2 target,
+                uint enclosing,float3 departure,bool shadow,bool scattering,bool nearest) {
+    TiShadowSheet sheet=ti_shadow_sheet(~0u);
+    return hy_walk_sheet(o,d,lo,hi,mask,source,target,enclosing,departure,shadow,scattering,nearest,sheet);
+}
+float ti_trace_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,
+                             float3 departure,bool scattering,bool direct_light,inout TiShadowSheet sheet){
+    if(!(dot(v,v)>0))return 0;
+#ifdef TI_DIRECT_MASK
+    mask=mask==0u?0u:(direct_light?TI_DIRECT_MASK:TI_SECONDARY_MASK);
+#endif
+    return hy_walk_sheet(a,v,lo,hi,mask,from_id,to_id,~0u,departure,true,scattering,false,sheet).tr;
+}
+#endif
 bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,
                    out TiHit h,float3 departure=0,bool any_blocker=false,bool lens=false) {
 #ifdef TI_DIRECT_MASK
