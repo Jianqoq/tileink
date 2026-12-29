@@ -1345,3 +1345,45 @@ fn distant_object_keeps_local_gradient_and_normal() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rotating_pose_reprojects_previous_vertices() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let mut streams = Vec::new();
+    for shear in [0., 0.25, -0.4] {
+        let v = vertices().map(|mut p| {
+            p.position[0] += shear * p.position[1];
+            p
+        });
+        let (pose, upload) = Stream::from_evaluated_vertices(&ctx, &v)?;
+        upload.wait()?;
+        streams.push(pose);
+    }
+    let chains = streams
+        .iter()
+        .enumerate()
+        .map(|(i, s)| LodChain::new(&mesh).with_stream(s, i.checked_sub(1).map(|n| &streams[n])))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let tex = ctx.create_texture(1, 1)?;
+    let mut source = Scene3D::new(&ctx);
+    let mut cache = QueryCache::new(&d);
+    let mut visibility = GpuVisibility::new(&d, [8, 2])?;
+    visibility.enable_secondary_motion();
+    for (chain, delta) in chains.iter().zip([0., -0.25, 0.65]) {
+        source.set(0, layer(chain, &tex, 0.5))?;
+        let query = source.queries(&mut cache, |_| QueryFlags::default())?;
+        visibility.run(query, PrimaryCamera::default())?.wait()?;
+        let values = d.read_f32(visibility.hits())?;
+        for (pixel, y) in [(3, 0.5), (11, -0.5)] {
+            let x = values[32 + pixel][0];
+            let expected = 4. * delta * y;
+            assert!((x - expected).abs() < 1e-4, "{x} expected {expected}");
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

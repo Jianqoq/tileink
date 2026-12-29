@@ -6369,3 +6369,213 @@ fn hybrid_terminal_delta_has_finite_energy_and_keeps_the_lamp() -> Result<()> {
     ctx.check_validation()?;
     Ok(())
 }
+
+#[test]
+fn hybrid_rotating_pose_retains_verified_receivers() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let other = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let make = |x: f32| -> Result<_> {
+        let v = vertices().map(|mut a| {
+            a.position[0] += x * a.position[1];
+            a
+        });
+        let (s, r) = Stream::from_evaluated_vertices(&ctx, &v)?;
+        r.wait()?;
+        Ok(s)
+    };
+    let poses = [make(0.)?, make(0.2)?, make(0.4)?];
+    let target = ctx.create_texture(48, 32)?;
+    let materials = [matte()];
+    let mut renderer = Renderer::new(&ctx);
+    let mut cfg = Settings {
+        intersection: Intersection::Hardware,
+        ..direct_only()
+    };
+    for (i, old, replace, cut, id, valid) in [
+        (0, None, false, false, 1, false),
+        (1, Some(0), false, false, 1, true),
+        (2, Some(1), false, false, 1, true),
+        (0, Some(1), false, false, 1, false),
+        (2, None, false, false, 1, false),
+        (1, Some(2), false, true, 1, false),
+        (0, Some(1), false, false, 1, true),
+        (2, Some(0), false, false, 1, false),
+        (0, Some(2), true, false, 1, false),
+        (2, Some(0), true, false, 2, false),
+    ] {
+        if i == 2 && old == Some(0) && !replace {
+            poses[0].update_vertices(&vertices())?.wait()?;
+        }
+        cfg.generation += u64::from(cut);
+        let chain = LodChain::new(if replace { &other } else { &mesh })
+            .with_stream(&poses[i], old.map(|k| &poses[k]))?;
+        let instances = [pbr::Instance {
+            material: 0,
+            motion_id: id,
+            geometry: &chain,
+            model: Mat4::IDENTITY,
+        }];
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        renderer
+            .render(&scene, &target, View::default(), cfg, &[sun()])?
+            .wait()?;
+        let report = renderer.report().unwrap();
+        assert_eq!(
+            report.history_valid, valid,
+            "pose {old:?} -> {i}, mesh changed {replace}, cut {cut}, id {id}, {report:?}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// Splitting or merging a shared pose invalidates packed vertex offsets
+/// even if each draw names the right previous stream.
+#[test]
+fn hybrid_rotating_pose_checks_packed_aliases() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, _)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let mut streams = Vec::new();
+    for _ in 0..3 {
+        let (pose, upload) = Stream::from_evaluated_vertices(&ctx, &vertices())?;
+        upload.wait()?;
+        streams.push(pose);
+    }
+    let target = ctx.create_texture(32, 24)?;
+    let materials = [matte()];
+    let mut renderer = Renderer::new(&ctx);
+    let settings = Settings {
+        intersection: Intersection::Hardware,
+        ..direct_only()
+    };
+    let mut last: Option<[usize; 2]> = None;
+    for (pair, valid) in [
+        ([0, 0], false),
+        ([1, 1], true),
+        ([2, 0], false),
+        ([1, 2], true),
+        ([0, 0], false),
+    ] {
+        let chain = |i: usize| {
+            LodChain::new(&mesh).with_stream(&streams[pair[i]], last.map(|p| &streams[p[i]]))
+        };
+        let chains = [chain(0)?, chain(1)?];
+        let instances = [0, 1].map(|i| pbr::Instance {
+            motion_id: i as u64 + 1,
+            material: 0,
+            geometry: &chains[i],
+            model: Mat4::from_translation(Vec3::X * (i as f32 - 0.5))
+                * Mat4::from_scale(Vec3::splat(0.1)),
+        });
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        renderer
+            .render(&scene, &target, View::default(), settings, &[sun()])?
+            .wait()?;
+        assert_eq!(
+            renderer.report().unwrap().history_valid,
+            valid,
+            "{last:?} -> {pair:?}"
+        );
+        last = Some(pair);
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// A flat receiver slides in its plane and then turns by less than the
+/// broad DI surface match. Only the turn invalidates its old shading.
+#[test]
+fn hybrid_rotating_pose_rejects_stale_lighting() -> Result<()> {
+    use tileink::scene3d::deform::Stream;
+    let Some((ctx, d)) = device()? else {
+        return Ok(());
+    };
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let materials = [matte()];
+    let mesh = Mesh::new(&ctx, &vertices(), QUAD)?;
+    let target = ctx.create_texture(64, 48)?;
+    let mut poses = Vec::new();
+    let mut renderer = Renderer::new(&ctx);
+    let settings = Settings {
+        intersection: Intersection::Hardware,
+        environment: [0.3; 3],
+        view: ViewMode::Reuse,
+        direct: Direct {
+            neighbors: 0,
+            ..Default::default()
+        },
+        ..direct_only()
+    };
+    for (index, (x, angle, accept)) in [
+        (0., 0., false),
+        (0.25, 0., true),
+        (0., 0.15, false),
+        (-0.25, 0.15, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = Mat4::from_rotation_y(angle);
+        let v = vertices().map(|mut a| {
+            a.position = (r.transform_point3(a.position.into()) + x * Vec3::X).to_array();
+            a.normal = r.transform_vector3(Vec3::Z).to_array();
+            a
+        });
+        let (stream, upload) = Stream::from_evaluated_vertices(&ctx, &v)?;
+        upload.wait()?;
+        poses.push(stream);
+        let chain = LodChain::new(&mesh)
+            .with_stream(&poses[index], index.checked_sub(1).map(|i| &poses[i]))?;
+        let instances = [pbr::Instance {
+            geometry: &chain,
+            material: 0,
+            motion_id: 1,
+            model: Mat4::IDENTITY,
+        }];
+        let scene = pbr::Scene {
+            atlas: &atlas,
+            materials: &materials,
+            instances: &instances,
+            msaa: Msaa::Off,
+            max_error_pixels: 0.,
+            max_transparent_layers: 1,
+        };
+        renderer
+            .render(&scene, &target, View::default(), settings, &[])?
+            .wait()?;
+        assert_eq!(renderer.report().unwrap().history_valid, index > 0);
+        let usage = d.read_f32(renderer.linear().unwrap())?[24 * 64 + 32];
+        assert!(
+            usage[2] > 0. && (usage[0] > 0.) == accept,
+            "frame {index}: {usage:?}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}

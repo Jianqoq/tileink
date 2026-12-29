@@ -35,7 +35,34 @@ HySurface hy_decode(inout TiHit hit,float3 v,bool primary,float diameter) {
     return m;
 }
 #if HY_GBUFFER
-HySurface hy_gbuffer(uint2 p) {
+// D111. An object can stay in view while rotating through a different
+// lighting lobe. Test its normal against the previous pixel footprint,
+// not against a fixed angular speed or total camera velocity.
+bool hy_changed_orientation(uint2 p,HySurface m,float3 pos,float2 v) {
+    float2 q=float2(p)+v;
+    if(!HY_HISTORY || m.live<=0 || !hy_inside(q))return false;
+    float4 clip=hy_project(16u,pos);
+    if(clip.w<=0)return true;
+    if(all(abs(hy_pixel(clip)-q)<=0.5f))return false;
+
+    uint2 at=uint2(floor(q+0.5f));
+    HySurface old=hy_load(previous_g,at);
+    if(m.slot!=old.slot || m.row!=old.row || old.live<=0)return true;
+    float3 delta=m.n-old.n;
+    // Ignore normal roundoff on flat surfaces. Limit the footprint to
+    // the same depth/normal neighborhood as spatial direct reuse.
+    float spread2=1e-10f;
+    [unroll]for(int i=0;i<4;i++){
+        int2 tap=int2(at)+(i<2?int2(i==0?1:-1,0):int2(0,i==2?1:-1));
+        if(any(tap<0) || any(tap>=int2(HY_SIZE)))continue;
+        float4 n=TI_LOAD(previous_g,uint2(tap));
+        float3 diff=n.xyz-old.n;
+        if(n.w>0 && abs(n.w-old.depth)<max(0.001f,0.02f*old.depth) && dot(n.xyz,old.n)>0.94f)
+            spread2=max(spread2,dot(diff,diff));
+    }
+    return dot(delta,delta)>spread2;
+}
+HySurface hy_gbuffer(uint2 p,out bool relit) {
 #if HY_ENCLOSED
     if(!any(p))hy_store_sensor_volumes();
 #endif
@@ -50,8 +77,12 @@ HySurface hy_gbuffer(uint2 p) {
         h.obj=uint(face.x); h.prim=uint(face.y); h.uv=face.zw;
         m=hy_decode(h,normalize(HY_CAMERA-h.position),true,ti_camera_cone(h.position).x);
     }
+    float2 motion=TI_LOAD(receivers,hy_plane(p,2u)).xy;
+    relit=hy_changed_orientation(p,m,position.xyz,motion);
 #if HY_NRD_GUIDES
-    hy_denoise_guides(p,m);
+    // The five-image bridge has no confidence texture. Signal an invalid
+    // radiance correspondence only to NRD. Keep true motion for AA.
+    hy_write_guides(p,m,relit?-2.f*float2(HY_SIZE):motion);
 #endif
     TI_STORE(p,float4(m.n,m.depth));
 #if HY_COMPACT || HY_TAGGED

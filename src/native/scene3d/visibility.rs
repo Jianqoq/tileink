@@ -207,6 +207,10 @@ impl<'a> LodChain<'a> {
     /// Bind the same GPU pose to every PBR stage. Rigid levels cannot
     /// describe moving joints. Only pose-specific levels with a known
     /// motion envelope can be selected for this stream.
+    ///
+    /// If the GPU stream rotates, supply the last submitted stream as
+    /// `previous` before writing to it again. Ray queries verify the
+    /// previous source and packed layout before reprojecting a pose.
     /// # Errors
     /// The stream must match the mesh's vertex count and device.
     pub fn with_stream(

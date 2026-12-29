@@ -123,7 +123,8 @@ void hy_init(uint2 p){
     }
     HyPool pool=(HyPool)0;
     uint seed=hy_seed(p,0xf1e4b7u);
-    HySurface m=hy_gbuffer(p);
+    bool relit;
+    HySurface m=hy_gbuffer(p,relit);
     float prevCount=0;
     if(m.live>0 && proposals>0u) {
         float3 pos=TI_LOAD(receivers,hy_plane(p,3)).xyz;
@@ -150,7 +151,7 @@ void hy_init(uint2 p){
             hy_merge(pool,m,pos,eye,draw,1,seed);
         }
         float2 prevPixel=float2(p)+TI_LOAD(receivers,hy_plane(p,2)).xy;
-        if(HY_HISTORY && settings.features.y>0u && hy_inside(prevPixel)) {
+        if(HY_HISTORY && !relit && settings.features.y>0u && hy_inside(prevPixel)) {
             uint2 at=uint2(floor(prevPixel+0.5f));
             HySurface old=hy_load(previous_g,at);
             float expected=hy_project(16u,pos).w;

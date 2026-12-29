@@ -97,6 +97,8 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 **相机光学深度**　可选的 `Reflections::max_optical_bounces` 按连续光学事件计数，包括第一次反射或透射、配对出射和全反射。最后一次仍可看到终点的发光面。未设置时保留原来的有限步数，设置时最多可缩短到一步。透射层数独立约束进入的材料数，漫射探针也有自己的预算。见[资料 D95](research-credits.md)及[光路核对](snapshot-review.md#matched-optical-depth-at-grazing-angles)。
 
+`with_stream` 的前一帧参数可用于轮换的姿态缓冲。兼容布局下保留运动重投影，转动超过局部法线变化范围时拒绝该像素的旧选灯和降噪数据。见 [D111](research-credits.md) 和[运动测试](snapshot-review.md)。
+
 间接光最后一次命中理想镜面时，允许沿精确反射方向再检查一次发光面或天空。不会继续计算散射。见 [D110](research-credits.md) 和[三次镜面反射测试](snapshot-review.md#d110--end-a-delta-chain-with-an-emission-query)。
 
 [D109](research-credits.md) 在有二值裁切材质的场景中沿用通用的出发面与端点检查，保留真实遮挡面。软件求交用重心坐标重建主命中位置。详见[暗点诊断](snapshot-review.md#d109--binary-visibility-and-shared-edges)。

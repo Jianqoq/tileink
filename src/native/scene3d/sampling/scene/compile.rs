@@ -57,6 +57,8 @@ pub(super) fn compile<'a>(
     let group_cuts = cache.group_poses && reuse.is_none() && !clustered && opacity.rows.is_empty();
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let mut lead = None;
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    let mut motion_history = history;
     let mut has_pose = false;
     let mut tangent_pose = false;
     let mut keys = Vec::with_capacity(active);
@@ -102,6 +104,24 @@ pub(super) fn compile<'a>(
             || (policy.endpoints && mesh.usable_faces != mesh.count as usize / 3)
         {
             return Err(invalid("degenerate query triangles"));
+        }
+        // A caller may rotate GPU streams while keeping one bind mesh.
+        // Validate the declared predecessor against the last submission,
+        // independently of BLAS reuse. Never infer continuity from count
+        // or version alone. D111 in docs/native/research-credits.md.
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if let Some(current) = chain.stream {
+            motion_history = motion_history.filter(|old| {
+                old.keys
+                    .get(keys.len())
+                    .and_then(|k| old.inputs[k.slot].pose.as_ref())
+                    .is_some_and(|p| {
+                        Rc::ptr_eq(&p.source, &current.storage)
+                            || chain.previous.is_some_and(|prior| {
+                                Rc::ptr_eq(&p.source, &prior.storage) && !p.changed()
+                            })
+                    })
+            });
         }
         let pose = chain.stream.map(|s| PoseInput {
             source: Rc::clone(&s.storage),
@@ -417,7 +437,7 @@ pub(super) fn compile<'a>(
     let linear = order.iter().copied().eq(0..active);
     // Reprojection reads previous local positions, not old triangle IDs.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
-    let geometry_parent = history
+    let geometry_parent = motion_history
         .filter(|old| old.opacity == opacity && same_sources(old, &keys, &build.meshes))
         .map(|old| Rc::downgrade(&old.identity));
     #[cfg(feature = "metal")]
@@ -496,21 +516,29 @@ pub(super) fn compile<'a>(
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> bool {
     let keys = &keys[..keys.partition_point(|k| k.anchor.is_none())];
-    if old.transform_count() != keys.len() || !meshes.iter().any(|m| m.lod.is_some()) {
+    if old.transform_count() != keys.len()
+        || !meshes.iter().any(|m| m.lod.is_some() || m.pose.is_some())
+    {
         return false;
     }
+    // pose_ranges deduplicates streams. A shared stream splitting into
+    // two destinations (or vice versa) changes offsets even with a valid
+    // predecessor for each instance. Validate every address before reuse.
     let pose_key = |m: &MeshInput| m.pose.as_ref().map(|p| (Rc::as_ptr(&p.source), m.vertices));
     let packed = |inputs: &[MeshInput]| {
-        let mut seen = rustc_hash::FxHashSet::default();
-        inputs
-            .iter()
-            .filter_map(pose_key)
-            .filter(|&id| seen.insert(id))
-            .collect::<Vec<_>>()
+        let mut starts = FxHashMap::default();
+        let mut end = 0u64;
+        for key in inputs.iter().filter_map(pose_key) {
+            starts.entry(key).or_insert_with(|| {
+                let begin = end;
+                end += u64::from(key.1);
+                begin
+            });
+        }
+        starts
     };
-    if packed(&old.inputs) != packed(meshes) {
-        return false;
-    }
+    let before = packed(&old.inputs);
+    let after = packed(meshes);
     old.keys.iter().zip(keys).all(|(a, b)| {
         let prev = &old.inputs[a.slot];
         let next = &meshes[b.slot];
@@ -518,7 +546,7 @@ fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> 
             && a.policy == b.policy
             && a.material == b.material
             && a.alpha == b.alpha
-            && pose_key(prev) == pose_key(next)
+            && pose_key(prev).map(|k| (before[&k], k.1)) == pose_key(next).map(|k| (after[&k], k.1))
             && (Rc::ptr_eq(&prev.geometry, &next.geometry)
                 || prev
                     .lod
