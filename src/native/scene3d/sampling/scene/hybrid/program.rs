@@ -829,6 +829,29 @@ mod tests {
     }
 
     #[test]
+    fn hybrid_pooled_mirror_fits_full_texture_tables() {
+        let stage = Pass::Probe(true);
+        for software in [false, true] {
+            let layout = Layout {
+                meshes: 2,
+                software,
+                opacity: true,
+                masks: 1,
+                pages: 13,
+                ..Layout::default()
+            };
+            let types = LightingTypes {
+                proposals: Proposals::Pool,
+                ray_generation: !software,
+                ..LightingTypes::default()
+            }
+            .for_pass(stage);
+            let kernel = build(stage, [24, 16], layout, None, types).unwrap();
+            check(&kernel, stage.function().1);
+        }
+    }
+
+    #[test]
     fn hybrid_native_stages_compile_without_a_gpu() {
         for scene in [
             Layout {

@@ -66,7 +66,7 @@ pub(super) fn lighting_kernel<'a>(
 
 // Arrays occupy contiguous registers on DX12. Vulkan also requires
 // unique binding numbers across resource types. Never reuse the geometry
-// table at 30, the material buffer at 15, or a member of either image array.
+// table at 30, the material buffer at 15, or an image array's t-registers.
 fn free_registers(masks: u32, pages: u32) -> impl Iterator<Item = u32> {
     (1..15).chain(16 + (masks + pages).max(1)..30)
 }
@@ -133,6 +133,19 @@ pub(super) fn configured_kernel<'a>(
     let mut array_uavs = (17..16 + descriptors.masks)
         .chain(17 + descriptors.masks..16 + descriptors.masks + descriptors.pages);
     let local = inputs.contains(&"local_counts");
+    // D111a. A pooled rear probe can have more inputs than scalar
+    // registers. Leave the normal ABI unchanged when they all fit.
+    // Only UAVs may use an interior slot (never an array's base).
+    let crowded = inputs
+        .iter()
+        .filter(|&&name| {
+            !matches!(
+                name,
+                "opacity_maps" | "path_maps" | "path_table" | "mesh_buffers"
+            )
+        })
+        .count()
+        > free_registers(descriptors.masks, descriptors.pages).count();
     let exhausted = || invalid("scene shader exceeds the binding range");
     for &name in inputs {
         let (kind, binding) = match name {
@@ -176,6 +189,17 @@ pub(super) fn configured_kernel<'a>(
                 "path_table" => 15,
                 "mesh_buffers" => 30,
                 "path_state" | "local_counts" | "nrc_records" | "path_layers" if local => {
+                    array_uavs
+                        .next()
+                        .or_else(|| free.next())
+                        .ok_or_else(exhausted)?
+                }
+                _ if crowded
+                    && matches!(
+                        binding,
+                        B::ReadWriteBuffer | B::WriteTexture(_) | B::ReadWriteTexture(_)
+                    ) =>
+                {
                     array_uavs
                         .next()
                         .or_else(|| free.next())
