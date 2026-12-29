@@ -133,6 +133,9 @@ impl Object {
             double_sided: true,
             ..Default::default()
         };
+        if self.camera_only {
+            mat.ray_visibility = pbr::RayVisibility::CameraOnly;
+        }
         match self.kind {
             Kind::Emit => {
                 mat.emissive_strength = r.max(g).max(b).max(1.);

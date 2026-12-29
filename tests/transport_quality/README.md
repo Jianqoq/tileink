@@ -53,7 +53,7 @@ Remove-Item Env:TILEINK_QUALITY_GROUP
 
 ## 新场景与固定参考
 
-出现新画面问题或未覆盖的光路，先用尽可能少的几何和光源复现。把场景追加到 `scenes::list()`，用唯一目录名。改变几何、材质、光照或目标机位时另建场景。已有参考图不随渲染器变化。保留能复现问题的原图和修复后的 Git 差异。
+每个新建的 3D 复现或验证场景都要进入正式测试清单，包括先用于临时诊断的场景。用尽可能少的几何和光源复现问题。把场景放进 `scenes::list()` 对应的分类，用唯一目录名。改变几何、材质、光照或目标机位时另建场景。已有参考图不随渲染器变化。保留能复现问题的原图和修复后的 Git 差异。
 
 新增场景时才指定本地 Blender 可执行文件。此命令只补缺失的参考图，已有文件不会被覆盖。然后清除环境变量，按上面的命令生成受影响的 Tileink PNG。将新增或更新的 PNG 逐张纳入 Git。
 
@@ -76,12 +76,14 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 
 | 场景 | 只改变少量条件来检查 |
 | --- | --- |
+| grazing_sun、grazing_point | 两片平滑三角形和同一网格中的独立挡片。掠射光不应被相邻面误挡，挡片的真实投影仍须保留 |
 | albedo、falloff、colored | 灰阶与颜色、点光距离衰减、双色遮挡 |
 | hard、soft、slits、seal、sky | 硬阴影与半影、细杆、隔墙漏光、环境光接触阴影 |
 | paper、pane、tint、blocked、layers | 从裸纸到单层、染色、额外遮挡以及双层玻璃，区分透射与受光 |
 | coated、stripes、slide | 同时观察前表面反光和背后条纹，检查细线和运动 |
 | solid、frost、rough | 实体玻璃球、磨砂薄板、五档金属粗糙度 |
 | diodes、mirror、double | 直接看灯、一次和两次镜面反射，保持 2、6、18 像素三档角尺寸 |
+| furnace_sky、furnace_mesh | 镜中左板为理想镜面，右板为粗糙金属。两者分别受均匀天空或大块发光面照亮，检查右板有没有重复反光。两块板之间露出的黑色背板用于区分边界 |
 | shell、mirror_shell、double_shell | 同样三条路径看小网格灯照亮漫反射球体，区分可见发光和接收到的光 |
 | pan、cut | 同一目标机位，比较连续移动和切镜 |
 | room、bounce | 室内反弹、彩色墙和直接光受遮挡时的间接光 |
@@ -113,4 +115,4 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 
 ## 来源与实现
 
-参见[研究与署名](../../docs/native/research-credits.md) D1、D59–D75、[日光测量 D96](../../docs/native/snapshot-review.md#lighting-from-a-physical-sky)。NVIDIA NRD 的稀疏信号说明与 PBRT 的镜面发光路径用于设计小灯对照。Mitsuba 的平行薄片模型和 Cycles 的背面折射率约定用于参考材质，PBRT 的点光通量关系用于换算光源。显示转换参考 three.js 与 W3C。离线浏览和变更组筛选依据 WHATWG 与 Git 文档独立实现。独立编写场景、导出与图像转换，使用本机 Blender 和已接入的渲染库。
+参见[研究与署名](../../docs/native/research-credits.md) H11、H22、H24、D1、D59–D75、[日光测量 D96](../../docs/native/snapshot-review.md#lighting-from-a-physical-sky)。NVIDIA NRD 的稀疏信号说明与 PBRT 的镜面发光路径用于设计小灯对照。Mitsuba 的平行薄片模型和 Cycles 的背面折射率约定用于参考材质，PBRT 的点光通量关系用于换算光源。显示转换参考 three.js 与 W3C。离线浏览和变更组筛选依据 WHATWG 与 Git 文档独立实现。独立编写场景、导出与图像转换，使用本机 Blender 和已接入的渲染库。

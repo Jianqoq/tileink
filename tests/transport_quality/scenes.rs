@@ -166,6 +166,7 @@ pub struct Object {
     pub rgb: Color,
     pub kind: Kind,
     pub rough: f32,
+    pub camera_only: bool,
     pub motion: Color,
     pub dispersion: f32,
     pub abbe: Option<f32>,
@@ -303,6 +304,7 @@ impl Case {
             rgb,
             kind,
             rough,
+            camera_only: false,
             motion: [0.; 3],
             dispersion: 0.,
             abbe: None,
@@ -341,7 +343,40 @@ impl Case {
     }
 }
 
+// H22. The same two facets and small independent blocker as in the
+// grazing visibility check. The side light clears the arc except where
+// the fin intercepts it. Keep the blocker in the receiver's mesh.
+fn grazing_arc(out: &mut Vec<Case>) {
+    let axis = vec3(1., 0., 0.04).normalize();
+    for (name, local) in [("grazing_sun", false), ("grazing_point", true)] {
+        let mut s = Case::new(name);
+        s.fov = 2. * 0.14_f32.atan();
+        let mut arc = Geometry::default();
+        for (p, tilt) in [
+            (vec3(-0.9, 0., -0.09), -0.35),
+            (vec3(0.1, -0.6, 0.01), 0.15),
+            (vec3(0.1, 0.6, 0.01), 0.15),
+            (vec3(1.1, 0., -0.39), 0.65),
+        ] {
+            arc.vertex(p, vec3(tilt, 0., 1.).normalize());
+        }
+        for (y, z) in [(-0.2, -0.04), (0.2, -0.04), (0., 0.14)] {
+            arc.vertex(vec3(0.2, y, z), X);
+        }
+        arc.indices.extend([0, 1, 2, 1, 3, 2, 4, 5, 6]);
+        arc.texcoords.resize(arc.vertices.len(), [0.; 2]);
+        s.add(arc, WHITE, Matte, 0.);
+        if local {
+            s.point(axis.to_array(), [PI; 3]);
+        } else {
+            s.sun((-axis).to_array(), [PI; 3]);
+        }
+        out.push(s);
+    }
+}
+
 fn lighting(out: &mut Vec<Case>) {
+    grazing_arc(out);
     let mut s = Case::new("albedo");
     s.sun([0., 0., -1.], [PI; 3]);
     for (i, rgb) in [RED, GREEN, BLUE, WHITE, [0.25; 3], BLACK]
@@ -550,6 +585,32 @@ fn chart(s: &mut Case, depth: usize, diffuse: bool) {
                 s.add(rect(x, y, 0.008, w, w), rgb, Emit, 0.);
             }
         }
+    }
+}
+
+// H24. A camera-only mirror turns the primary ray around. The two plates
+// behind the camera see the same field without reflecting the mirror again.
+// The polished plate is a radiometric control for the rough one.
+fn white_furnaces(out: &mut Vec<Case>) {
+    for (name, sky) in [("furnace_sky", true), ("furnace_mesh", false)] {
+        let mut s = Case::new(name);
+        s.panel([0.; 3], 7., 4., [1.; 3], Metal);
+        s.objects[0].camera_only = true;
+        for (x, roughness) in [(-3.1, 0.), (3.1, 0.35)] {
+            s.add(
+                quad(vec3(x, 0., 5.5), 5.45 * X, -5.45 * Y),
+                [1.; 3],
+                Metal,
+                roughness,
+            );
+        }
+        s.add(quad(5.6 * Z, 15. * X, -9. * Y), [0.; 3], Matte, 0.);
+        if sky {
+            s.sky = [1.; 3];
+        } else {
+            s.panel([0., 0., -0.5], 160., 160., [1.; 3], Emit);
+        }
+        out.push(s);
     }
 }
 
@@ -1260,6 +1321,7 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
     ("mirrors", |out| {
         mirrors(out);
         moving_mirror(out);
+        white_furnaces(out);
     }),
     ("indirect", |out| {
         indirect(out);

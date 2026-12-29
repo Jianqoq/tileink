@@ -262,7 +262,12 @@ def populate(scene, data):
                 textures[key] = texture
             texture = textures[key]
         mesh.materials.append(material(item, texture))
-        place(mesh).location = Vector(item.get("motion", (0,0,0))) * phase
+        obj = place(mesh)
+        obj.location = Vector(item.get("motion", (0,0,0))) * phase
+        if item.get("camera_only"):
+            # H24. Match Tileink's CameraOnly visibility, including shadow rays.
+            obj.visible_diffuse = obj.visible_glossy = obj.visible_transmission = False
+            obj.visible_shadow = obj.visible_volume_scatter = False
     for lamp in data["lights"]:
         light = bpy.data.lights.new("Light", lamp["kind"].upper())
         power = max(lamp["rgb"])

@@ -19,6 +19,7 @@ Deliver the requested behavior against the project's contracts. Choose the imple
 ## Acceptance criteria
 
 - Cover a bug with a regression test that detects the original symptom. Cover a feature's semantics and edge cases. Never special-case fixtures.
+- Register every new 3D reproduction or validation scene in the grouped [transport snapshot list](tests/transport_quality/scenes.rs), including scenes first built for diagnosis. Use the single snapshot loop, bake a fixed 1080p denoised Cycles 8192 SPP reference once and track the affected render PNGs. Keep numeric assertions in the separate low-level tests. See [the scene workflow](tests/transport_quality/README.md).
 - Run only tests that exercise behavior affected by the current change. Never run unrelated regression tests. Select the smallest set of cases, examples and backends that covers the changed behavior and its concrete risks. A shared dependency alone does not justify a full suite. Expand only for a demonstrated impact or an explicit user request.
 - Run affected tests in release mode, one test thread at a time. For Rust use `cargo test --release <filter> -- --test-threads=1`. Run `cargo fmt` and `cargo clippy --release` for Rust changes. Check the final diff.
 - For rendering changes, inspect the affected output. Skip 2D and SVG checks for 3D-only work and skip 3D checks for 2D-only work. Do not run the full SVG corpus or build all examples by default. Investigate relevant image differences and provide before/after evidence for unresolved visual judgments.
