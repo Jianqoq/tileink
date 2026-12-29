@@ -18,7 +18,7 @@ use tileink::{
         hybrid, pbr,
         sampling::{
             SamplingDevice,
-            scene::{GpuEnvironment, Light, LightKind, RayFilter, RayModel},
+            scene::{Daylight, GpuEnvironment, Light, LightKind, RayFilter, RayModel},
         },
     },
 };
@@ -471,9 +471,10 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
         max_transparent_layers: 4,
     };
     let target = ctx.create_texture(SIZE[0], SIZE[1])?;
-    if let Some(scenery) = case.scenery {
+    if let Some(scenery) = case.scenery
+        && let Some(direction) = scenery.backdrop
+    {
         let mut renderer = Renderer3D::new(ctx);
-        let low = scenery == "atmosphere_haze";
         let view = case.views().last().ok_or("Missing atmosphere view")?.1;
         scene
             .render(
@@ -483,11 +484,10 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
                 view,
                 pbr::Scenery {
                     atmosphere: Some(pbr::Atmosphere {
-                        haze: if low { 4. } else { 1. },
+                        haze: scenery.aerosols,
                         ..Default::default()
                     }),
-                    sky_direction: Vec3::new(0.23, if low { 0.06 } else { 0.29 }, -0.94)
-                        .normalize(),
+                    sky_direction: Vec3::from(direction).normalize(),
                     ..Default::default()
                 },
             )?
@@ -496,13 +496,25 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
             .readback()?
             .readback()?
             .save(dir.join(format!("{API}.atmosphere.png")))?;
-        return Ok(());
     }
-    let environment = case
-        .hdr
-        .as_ref()
-        .map(|sky| GpuEnvironment::from_latlong(dev, sky.size, &sky.pixels(case.sky)))
-        .transpose()?;
+    let environment = if let Some(sky) = case.scenery {
+        let env = Daylight {
+            toward_sun: Vec3::from(sky.sun).normalize(),
+            aerosols: sky.aerosols,
+            ..Default::default()
+        }
+        .bake(dev)?;
+        Some(if sky.z_up {
+            env.rotated(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).to_array())?
+        } else {
+            env
+        })
+    } else {
+        case.hdr
+            .as_ref()
+            .map(|sky| GpuEnvironment::from_latlong(dev, sky.size, &sky.pixels(case.sky)))
+            .transpose()?
+    };
     let geometry_error = |frame| {
         case.lod_switch
             .as_ref()

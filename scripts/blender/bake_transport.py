@@ -201,21 +201,14 @@ def populate(scene, data):
     if data.get("scenery"):
         nodes = world.node_tree.nodes
         sky = nodes.new("ShaderNodeTexSky")
-        rotation = nodes.new("ShaderNodeVectorRotate")
-        rotation.rotation_type = "X_AXIS"
-        rotation.inputs["Angle"].default_value = math.pi / 2
-        world.node_tree.links.new(nodes.new("ShaderNodeTexCoord").outputs["Object"],
-                                  rotation.inputs["Vector"])
-        world.node_tree.links.new(rotation.outputs[0], sky.inputs[0])
-        identifiers = sky.bl_rna.properties["sky_type"].enum_items.keys()
-        sky.sky_type = "NISHITA" if "NISHITA" in identifiers else "MULTIPLE_SCATTERING"
-        low = data["scenery"] == "atmosphere_haze"
-        sky.sun_elevation = math.atan2(.06 if low else .29, math.hypot(.23, .94))
-        sky.sun_rotation = math.atan2(.94, .23)
-        if hasattr(sky, "aerosol_density"):
-            sky.aerosol_density = 4 if low else 1
-        else:
-            sky.dust_density = 4 if low else 1
+        # A visible solar disc disables the Vector socket in 5.3.1 (D96).
+        # Use the same physical sky as the original references.
+        sky.sky_type = "MULTIPLE_SCATTERING"
+        earth = data["scenery"]
+        x, y, z = earth["sun"]
+        sky.sun_elevation = math.atan2(y, math.hypot(x, z))
+        sky.sun_rotation = math.atan2(x, -z)
+        sky.aerosol_density = earth["aerosols"]
         world.node_tree.links.new(sky.outputs[0], nodes.get("Background").inputs["Color"])
     camera = bpy.data.cameras.new("Camera")
     camera.sensor_fit = "VERTICAL"
@@ -287,6 +280,13 @@ def populate(scene, data):
             obj.rotation_euler = Vector(lamp["vector"]).to_track_quat("-Z", "Y").to_euler()
             light.angle = 0.
             light.energy = power
+
+    if data.get("scenery") and not data["scenery"]["z_up"]:
+        # Rotate the world geometry and camera together so Y is zenith.
+        bpy.context.view_layer.update()
+        rotation = Matrix.Rotation(math.pi / 2, 4, "X")
+        for obj in scene.objects:
+            obj.matrix_world = rotation @ obj.matrix_world
 
 
 def bake(source):

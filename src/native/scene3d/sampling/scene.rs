@@ -15,7 +15,7 @@ mod light;
 mod photometry;
 pub use photometry::IesProfile;
 mod light_distribution;
-pub use environment::GpuEnvironment;
+pub use environment::{Daylight, GpuEnvironment};
 mod mesh_light;
 pub use light::{GpuLights, Light, LightKind};
 pub use mesh_light::MeshLight;

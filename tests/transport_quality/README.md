@@ -94,7 +94,8 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | omm_leaf_shadow、omm_leaf_reflection | 块压缩裁切叶片的孔隙、遮挡与倒影，与普通 Alpha 裁切对照 |
 | leaf_front_light、leaf_back_light | 同组漫反射叶片对照，分别从正面和背面照亮薄叶 |
 | vitrine_open、vitrine_clear、vitrine_frosted、vitrine_water、vitrine_liquid_glass | 比较裸露物体、清玻璃、毛玻璃、水及弯曲的玻璃表面。观察内部物体、表面倒影和透射形变 |
-| atmosphere_day、atmosphere_haze | 默认大气与低太阳高气溶胶的天空变化 |
+| atmosphere_day、atmosphere_haze | 日间和低太阳高气溶胶。原始参考的天空沿 Z 轴向上。保留独立的 PBR 天空背景图，仅光追输出包含环境照明 |
+| atmosphere_horizon | Y 轴向上的物理天空，检查地平线、太阳位置、地面阴影和球面倒影 |
 | fog_clear、fog_beams | 无雾对照和均匀介质散射，观察遮挡与体积光束 |
 | fog_soft_shadow | 面积光照亮均匀介质，观察遮挡物产生的软阴影 |
 | omm_sweep_start、omm_sweep_mid、omm_sweep_end | 相机和裁切叶片同时移动。保留三个时点，检查叶片孔隙、阴影和历史重建 |
@@ -112,4 +113,4 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 
 ## 来源与实现
 
-参见[研究与署名](../../docs/native/research-credits.md) D1、D59–D75。NVIDIA NRD 的稀疏信号说明与 PBRT 的镜面发光路径用于设计小灯对照。Mitsuba 的平行薄片模型和 Cycles 的背面折射率约定用于参考材质，PBRT 的点光通量关系用于换算光源。显示转换参考 three.js 与 W3C。离线浏览和变更组筛选依据 WHATWG 与 Git 文档独立实现。独立编写场景、导出与图像转换，使用本机 Blender 和已接入的渲染库。
+参见[研究与署名](../../docs/native/research-credits.md) D1、D59–D75、[日光测量 D96](../../docs/native/snapshot-review.md#lighting-from-a-physical-sky)。NVIDIA NRD 的稀疏信号说明与 PBRT 的镜面发光路径用于设计小灯对照。Mitsuba 的平行薄片模型和 Cycles 的背面折射率约定用于参考材质，PBRT 的点光通量关系用于换算光源。显示转换参考 three.js 与 W3C。离线浏览和变更组筛选依据 WHATWG 与 Git 文档独立实现。独立编写场景、导出与图像转换，使用本机 Blender 和已接入的渲染库。

@@ -9,6 +9,8 @@ use std::{
     rc::Rc,
 };
 
+mod daylight;
+pub use daylight::Daylight;
 mod quadrants;
 pub(super) use quadrants::{PATCH_COUNT, PATCH_DEFINES};
 

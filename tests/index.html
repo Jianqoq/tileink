@@ -130,6 +130,7 @@
     glass_absorption_depth: ["玻璃吸收随厚度变化", "玻璃与透射"],
     atmosphere_day: ["日间大气", "大气"],
     atmosphere_haze: ["低太阳与霾", "大气"],
+    atmosphere_horizon: ["地平线与日光投影", "大气"],
     fog_clear: ["无雾光照", "体积光"],
     fog_beams: ["雾中光束", "体积光"],
     fog_soft_shadow: ["雾中面积光和软阴影", "体积光"],
@@ -168,7 +169,7 @@
   const $ = selector => document.querySelector(selector);
   const dialog = $("dialog"), stage = $(".stage"), slider = $("input");
   const category = $("#category"), variant = $("#variant"), scope = $("#scope"), compare = $("#compare");
-  const modes = { hybrid: "混合光追 DLAA", "hybrid-alpha": "常规 Alpha 裁切", atmosphere: "PBR 大气", "path-1": "全路径 1 SPP", "path-4": "全路径 4 SPP" };
+  const modes = { hybrid: "混合光追 DLAA", "hybrid-alpha": "常规 Alpha 裁切", atmosphere: "PBR 仅天空背景", "path-1": "全路径 1 SPP", "path-4": "全路径 4 SPP" };
   const lodStages = { before: "切换前", switch: "切换当帧", after: "切换后" };
   const lodSuffix = /-(before|switch|after)(?=\.png$)/;
   const order = Object.keys(descriptions);

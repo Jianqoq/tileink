@@ -63,6 +63,8 @@ These are the specific contracts cited by the linked 2D or shared reports. Links
 
 ## 3D rendering and shared reconstruction
 
+The [Earth sky model](src/native/scene3d/sampling/scene/environment/daylight.rs) adapts [Blender 5.3.1 sky integration](https://github.com/blender/blender/blob/6dba84d904e6/intern/sky/source/sky_multiple_scattering.cpp) by Fernando García Liñán and Blender Authors. See the [MIT notice](src/native/scene3d/sampling/scene/environment/sky-LICENSE-MIT.txt) and D96 below.
+
 See the [3D research credits](docs/native/research-credits.md) for the full author lists, primary sources, scope of use, and comparisons that did not ship. The [experiment index](docs/native/experiments/README.md) separates Tileink measurements from research results. The same attribution rules apply to shared 2D and 3D code.
 
 | Subject | Source pointers in the 3D bibliography |
@@ -70,7 +72,7 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Mirrors, glass and motion decomposition | M1–M5 |
 | Denoising, thin shadows and reconstruction | D1–D60 |
 | [Snapshot scenes, Cycles references, local PNG gallery and Git filters](tests/transport_quality/README.md) | D1, D59–D75 |
-| [3D visual review](docs/native/snapshot-review.md) | M1, M5, S3, S5, H1, H3, G1, G2, A7, A18, L6, D1, D2, D5, D27, D35, D57, D59, D76–D95 |
+| [3D visual review](docs/native/snapshot-review.md) | M1, M5, S3, S5, H1, H3, G1, G2, A7, A18, L6, D1, D2, D5, D27, D35, D57, D59, D76–D96 |
 | BRDFs, sampling and path weights | S1–S5 |
 | Direct lighting and resampling | L1–L6 |
 | Indirect illumination, screen tracing, occlusion and backend selection | H1–H5 |

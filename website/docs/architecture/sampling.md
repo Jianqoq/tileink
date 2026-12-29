@@ -113,6 +113,8 @@ Local 根据整个场景决定保存哪些路径状态。标准无贴图材质�
 
 点光、聚光和矩形支持 `Light::lumens`，方向光支持 `Light::lux`。点光可绑定 Type C、TILT=NONE 的 IES 文件。全景贴图可用 `GpuEnvironment::from_hdr` 读取 Radiance RGBE。
 
+使用 `scene3d::sampling::scene::Daylight::bake` 可生成光追使用的地球天空。Y 轴向上，太阳方向指向日盘。日盘已计入环境光。缓存烘焙结果，方位变化时用 `GpuEnvironment::rotated` 旋转。改变太阳高度、海拔或气溶胶浓度后重新烘焙。
+
 `PathSampling::Stratified` 对相机、选灯、散射分量和方向等用途分别扰动二维 Sobol 序列。固定种子、像素、帧号和路径配置时，从 128 增加到 144 SPP 会沿用前 128 个样本的取样值。每次渲染仍从头计算。单张图的误差可能因少数高亮路径而波动。
 
 路径传输选择 `PathSampling::Adaptive` 时，可在 `GpuTransport` 或 `pbr::RaySettings` 设置 `adaptive_target_error`。默认值 0.01 约束预计保留样本的 `log2(1 + Y)` 标准误差，Y 是线性亮度。0 禁用提前停止。1、2 SPP 固定使用完整分层预算，3 SPP 起只在历史可靠时减少路径。诊断纹理 `allocation_history()` 的第四分量记录实际配额，未启用分配时返回 `None`。历史预测可能遗漏罕见高光。

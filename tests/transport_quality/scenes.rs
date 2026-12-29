@@ -242,6 +242,18 @@ pub struct Lamp {
     pub axis: Option<Color>,
 }
 
+#[derive(Serialize, Clone, Copy)]
+pub struct Sky {
+    /// Direction in sky-local (+Y up) coordinates.
+    pub sun: Color,
+    pub aerosols: f32,
+    /// Blender's sky with a visible solar disc ignores the Vector socket.
+    /// Keep the orientation used when the original two references were baked.
+    pub z_up: bool,
+    /// Existing raster-only backdrop check, independent of environment lighting.
+    pub backdrop: Option<Color>,
+}
+
 #[derive(Serialize)]
 pub struct Case {
     pub name: &'static str,
@@ -253,7 +265,7 @@ pub struct Case {
     pub objects: Vec<Object>,
     pub textures: Vec<FixtureTexture>,
     pub lights: Vec<Lamp>,
-    pub scenery: Option<&'static str>,
+    pub scenery: Option<Sky>,
     pub eye: [f32; 3],
     pub travel: f32,
     pub pitch: f32,
@@ -1175,9 +1187,18 @@ fn indirect_leak(out: &mut Vec<Case>) {
 }
 
 fn atmosphere(out: &mut Vec<Case>) {
-    for name in ["atmosphere_day", "atmosphere_haze"] {
+    for (name, sun, aerosols, z_up) in [
+        ("atmosphere_day", [0.94, 0.29, -0.23], 1., true),
+        ("atmosphere_haze", [0.94, 0.06, -0.23], 4., true),
+        ("atmosphere_horizon", [0.23, 0.17, -0.94], 1., false),
+    ] {
         let mut s = Case::new(name);
-        s.scenery = Some(name);
+        s.scenery = Some(Sky {
+            sun,
+            aerosols,
+            z_up,
+            backdrop: z_up.then_some([0.23, sun[1], -0.94]),
+        });
         s.add(
             quad(-1.15 * Y, 300. * X, -300. * Z),
             [0.09, 0.12, 0.15],
