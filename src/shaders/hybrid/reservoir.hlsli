@@ -72,13 +72,19 @@ TiEmitterRay hy_replay(float3 draw,float3 pos,bool estimate) {
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
     return ti_light_ray(key,kind,pos,draw.yz-0.5f,true,estimate);
 }
+// Candidate scores must support the entire smooth front hemisphere.
+// Only the selected connection pays for the curvature test (D85).
+float hy_potential(HySurface m,float3 eye,TiEmitterRay r) {
+    if(m.back==0 && m.transmit==0)m.g=m.n;
+    return max(1e-8f,ti_luma(hy_evaluate(m,eye,r)));
+}
 float hy_target(HySurface m,float3 pos,float3 eye,float4 sample_data) {
     if(!hy_valid_draw(sample_data.x))return 0;
     TiEmitterRay r=hy_replay(sample_data.xyz,pos,true);
     // A light below this receiver's horizon can illuminate its neighbor.
     // Keep positive support for all canonical draws during resampling.
     // Only the final evaluated radiance, never this floor, reaches the film.
-    return max(1e-8f,ti_luma(hy_evaluate(m,eye,r)));
+    return hy_potential(m,eye,r);
 }
 void hy_merge(inout HyPool pool,HySurface m,float3 pos,float3 eye,float4 draw,float count,inout uint seed) {
     float target=hy_target(m,pos,eye,draw);
@@ -136,7 +142,7 @@ void hy_init(uint2 p){
 #if HY_SAMPLES
             if(blockProposals && draw.x<0) {
                 TiEmitterRay r=hy_sample_sky(hy_directions[slot],hy_emissions[slot]);
-                float target=max(1e-8f,ti_luma(hy_evaluate(m,eye,r)));
+                float target=hy_potential(m,eye,r);
                 hy_offer(pool,draw.xyz,target,draw.w,1,hy_next(seed));
                 continue;
             }
@@ -270,12 +276,15 @@ void hy_direct(uint2 p) {
     if(m.live>0) {
         float3 pos=TI_LOAD(receivers,hy_plane(p,3)).xyz;
         float3 eye=normalize(HY_CAMERA-pos);
-        uint2 id=uint2(TI_LOAD(receivers,hy_plane(p,1)).xy);
+        float4 face=TI_LOAD(receivers,hy_plane(p,1));
+        uint2 id=uint2(face.xy);
         if(any(HY_RADIANCE>0)) {
             uint seed=hy_seed(p,0xfd42a31u);
             float3 d=hy_sun_direction(hy_draw(seed));
-            key=hy_response(m,eye,d,!hy_delta(m) || HY_SUN.w>0)*HY_RADIANCE;
-            if(any(key>0))shadow=hy_shadow(pos,d,id,m.g);
+            HySurface curved=m;
+            float3 shift=hy_terminator(curved,id,face.zw,d);
+            key=hy_response(curved,eye,d,!hy_delta(m) || HY_SUN.w>0)*HY_RADIANCE;
+            if(any(key>0))shadow=hy_shadow(pos+shift,d,id,curved.g);
         }
 #if HY_LOCAL_SAMPLES
         // A receiver outside the traced specular range gets both lobes
@@ -293,12 +302,14 @@ void hy_direct(uint2 p) {
             if(separate && r.endpoint.x!=~0u)r.emission*=hy_residual(r.endpoint.x,pos);
 #endif
             float3 light;
-            float3 glossy=hy_emitter_lobes(m,eye,r,false,light);
+            HySurface curved=m;
+            float3 shift=hy_terminator(curved,id,face.zw,r.direction);
+            float3 glossy=hy_emitter_lobes(curved,eye,r,false,light);
             float3 albedo=hy_diffuse(m);
             float3 c=glossy+albedo*light;
             // Only the final reservoir connection queries visibility.
             if(any(c>0)) {
-                float weight=sample_data.w*hy_visible(pos,m.g,id,r);
+                float weight=sample_data.w*hy_visible(pos+shift,curved.g,id,hy_moved_segment(r,shift));
                 // Evaluate at unit diffuse reflectance. Even a zero channel in
                 // a colored texture must not contaminate its neighbors.
                 if(HY_FILTER_DIFFUSE && any(albedo>0)) {
@@ -312,7 +323,7 @@ void hy_direct(uint2 p) {
 #if HY_LOCAL_SAMPLES
         if(separate)extra=hy_local_connections(p,m,pos,eye,id);
 #endif
-        rgb+=hy_exact_lights(m,pos,eye,id,false);
+        rgb+=hy_exact_lights(m,pos,eye,id,false,face.zw);
     } else if(m.depth<=0) {
         float2 xy=(float2(p)+0.5f)/float2(HY_SIZE)*float2(2,-2)+float2(-1,1);
         float4 z=ti_unproject(float4(xy,1,0));

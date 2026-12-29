@@ -157,15 +157,62 @@ float3 hy_evaluate(HySurface m,float3 v,TiEmitterRay r) {
     return hy_clean(glossy+hy_diffuse(m)*unitLight);
 }
 
+// Shadow terminator for convex smooth triangles (D85). Project onto
+// each posed vertex tangent plane, then blend the displacement as in
+// Phong tessellation. Keep normal maps separate from true curvature.
+float3 hy_terminator(inout HySurface m,uint2 id,float2 uv,float3 l) {
+    [branch]if(m.back>0 || m.transmit>0 || dot(m.n,l)<=0 || dot(m.g,l)>=0)return 0;
+    float4 info=ti_table(objects,1u+id.x*5u);
+    uint slot=uint(info.x)*3u;
+    uint stream=info.w<0?slot+2u:slot;
+    uint stride=info.w<0?(info.w<-255?48u:32u):uint(info.w);
+    uint3 ids;
+    float3 a,b,c;
+    float3x3 world=(float3x3)ti_indexed_triangle(id.x,id.y,a,b,c,ids);
+    float3x3 cofactor=float3x3(cross(world[1],world[2]),cross(world[2],world[0]),cross(world[0],world[1]));
+    float3 e=mul(world,b-a),f=mul(world,c-a);
+    float3 edge[3]={float3(0,0,0),e,f};
+    float3 basePoint=uv.x*e+uv.y*f;
+    float3 w=float3(1-uv.x-uv.y,uv);
+    float3 shift=0,smoothN=0;
+    [unroll]for(uint k=0;k<3u;k++){
+        float3 raw=asfloat(TI_MESH(stream).Load3(stride*ids[k]+(info.w<0?16u:12u)));
+        if(!any(raw))return 0;
+        float3 n=hy_unit(mul(cofactor,raw),m.g);
+        if(dot(n,m.g)<0)n=-n;
+        smoothN+=w[k]*n;
+        shift+=w[k]*dot(n,edge[k]-basePoint)*n;
+    }
+    // A flat tilted normal field has zero displacement up to roundoff.
+    // At a short circular arc the weighted tangent planes overestimate
+    // the sagitta by a factor of two to second order.
+    float roundoff=4.76837158203125e-7f*max(length(e),length(f));
+    if(dot(smoothN,l)<=0 || dot(shift,m.g)<=roundoff)return 0;
+    m.g=m.n;
+    return 0.5f*shift;
+}
+// Only the occlusion segment moves. The response and the proposal PDF
+// are still evaluated from the original receiver to the sampled point.
+TiEmitterRay hy_moved_segment(TiEmitterRay r,float3 shift) {
+    if(any(shift!=0) && r.distance_to_light<HY_INF) {
+        float3 segment=r.direction*r.distance_to_light-shift;
+        r.distance_to_light=length(segment);
+        r.direction=hy_unit(segment,r.direction);
+    }
+    return r;
+}
+
 // Noise-free direct lighting should not share the history of a stochastic
 // irradiance estimate. The matching proposals below exclude these lights.
 // Each connection still traces the actual blockers (D84).
-float3 hy_exact_lights(HySurface m,float3 pos,float3 v,uint2 id,bool sheets) {
+float3 hy_exact_lights(HySurface m,float3 pos,float3 v,uint2 id,bool sheets,float2 uv) {
     float3 result=0;
     [loop]for(uint k=0u;k<settings.options.w;++k) {
         TiEmitterRay r=ti_replay(float4(float(k+1u),0.5f,0.5f,1),pos);
-        float3 c=hy_evaluate(m,v,r);
-        if(any(c>0))result+=c*hy_sample_visibility(pos,m.g,id,r,sheets);
+        HySurface curved=m;
+        float3 shift=hy_terminator(curved,id,uv,r.direction);
+        float3 c=hy_evaluate(curved,v,r);
+        if(any(c>0))result+=c*hy_sample_visibility(pos+shift,curved.g,id,hy_moved_segment(r,shift),sheets);
     }
     return result;
 }

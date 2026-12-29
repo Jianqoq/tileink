@@ -142,6 +142,97 @@ fn hybrid_delta_connections_do_not_compete_with_sky() -> Result<()> {
     Ok(())
 }
 
+/// The front-facing smooth patch bends toward a grazing light even when
+/// the triangle plane is facing away. An unrelated wall still occludes it.
+/// A constant tilted vertex normal does not justify bending a flat plane.
+#[test]
+fn hybrid_visibility_follows_convex_smooth_normals_at_the_terminator() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let target = ctx.create_texture(17, 17)?;
+    let patch = |curved: bool| {
+        vertices().map(|mut v| {
+            v.position = (Vec3::from_array(v.position) * 0.25).to_array();
+            let slope = if curved { 0.4 * v.position[0] } else { 0. };
+            v.normal = Vec3::new(0.24 + slope, 0., 1.).normalize().to_array();
+            v
+        })
+    };
+    let curved = Mesh::with_software_queries(&ctx, &patch(true), QUAD, None)?;
+    let flat = Mesh::with_software_queries(&ctx, &patch(false), QUAD, None)?;
+    let blocker = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let wall = Mat4::from_translation(Vec3::X * 0.55)
+        * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+        * Mat4::from_scale(Vec3::splat(0.1));
+    let direction = Vec3::new(-1., 0., 0.06).normalize().to_array();
+    let light = Light::new(
+        LightKind::Directional { direction },
+        [std::f32::consts::PI; 3],
+    );
+    let expected = -Vec3::from_array(direction).dot(
+        (Vec3::from_array(patch(true)[0].normal) + Vec3::from_array(patch(true)[2].normal))
+            .normalize(),
+    );
+    for intersection in modes(&device) {
+        let mut renderer = Renderer::new(&ctx);
+        for key in [KeyLight::None, KeyLight::FirstDirectional] {
+            let mut sample = |mesh: &Mesh, blocked: bool| -> Result<f32> {
+                let receiver = LodChain::new(mesh);
+                let obstacle = LodChain::new(&blocker);
+                let objects = [
+                    pbr::Instance {
+                        geometry: &receiver,
+                        motion_id: 1,
+                        material: 0,
+                        model: Mat4::IDENTITY,
+                    },
+                    pbr::Instance {
+                        geometry: &obstacle,
+                        motion_id: 2,
+                        material: 0,
+                        model: wall,
+                    },
+                ];
+                let scene = pbr::Scene {
+                    atlas: &atlas,
+                    materials: &[matte()],
+                    instances: &objects[..=usize::from(blocked)],
+                    msaa: Msaa::Off,
+                    max_error_pixels: 0.,
+                    max_transparent_layers: 1,
+                };
+                let cfg = Settings {
+                    intersection,
+                    environment: [0.; 3],
+                    direct: Direct {
+                        key,
+                        angular_radius: 0.,
+                        history: 0,
+                        neighbors: 0,
+                        ..Default::default()
+                    },
+                    ..direct_only()
+                };
+                renderer
+                    .render(&scene, &target, View::default(), cfg, &[light])?
+                    .wait()?;
+                Ok(device.read_f32(renderer.linear().unwrap())?[8 * 17 + 8][0])
+            };
+            let clear = sample(&curved, false)?;
+            let hidden = sample(&curved, true)?;
+            let planar = sample(&flat, false)?;
+            assert!(
+                (clear - expected).abs() < 0.002 && hidden < 1e-6 && planar < 1e-6,
+                "{intersection:?} {key:?} clear {clear}, expected {expected}, blocked {hidden}, flat {planar}"
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A point source has no projected area in a perfect mirror. In
 /// particular, the minimum width of a GGX lobe must not create one.
 #[test]

@@ -186,7 +186,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     // A moving blocker changes the shadow without moving the receiver.
     // Bypass RELAX only for deterministic lighting, once per optical pixel.
     if(settings.options.w>0u) {
-        float3 stable=hy_exact_lights(m,hit.position,v,receiver,true);
+        float3 stable=hy_exact_lights(m,hit.position,v,receiver,true,hit.uv);
         hy_direct_rw[p]+=float4(beta*stable,0);
     }
     float3 highlight=max(0,direct-albedo*irr);
