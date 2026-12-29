@@ -157,6 +157,28 @@ float3 hy_evaluate(HySurface m,float3 v,TiEmitterRay r) {
     return hy_clean(glossy+hy_diffuse(m)*unitLight);
 }
 
+// Noise-free direct lighting should not share the history of a stochastic
+// irradiance estimate. The matching proposals below exclude these lights.
+// Each connection still traces the actual blockers (D84).
+float3 hy_exact_lights(HySurface m,float3 pos,float3 v,uint2 id,bool sheets) {
+    float3 result=0;
+    [loop]for(uint k=0u;k<settings.options.w;++k) {
+        TiEmitterRay r=ti_replay(float4(float(k+1u),0.5f,0.5f,1),pos);
+        float3 c=hy_evaluate(m,v,r);
+        if(any(c>0))result+=c*hy_sample_visibility(pos,m.g,id,r,sheets);
+    }
+    return result;
+}
+
+uint hy_residual_light(float u,out float weight){
+    uint first=settings.options.w;
+    if(settings.region.z==first+1u){
+        weight=1;
+        return first;
+    }
+    return ti_static_draw(light_distribution,settings.region.z,u,weight,first);
+}
+
 // For a spherical source, 1 / density = 2 pi (1 - cos(theta)).
 // Resolve the cap when its angular radius exceeds twice the GGX median
 // slope angle atan(alpha) at normal incidence. Decide before considering
@@ -265,7 +287,7 @@ bool hy_sample_local_groups(HySurface m,float3 pos,float3 v,uint2 id,float3 albe
 // test. Emission and the angle-dependent specular response stay local.
 float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,bool knownDiffuse,
                        out float3 irradiance,bool reflectedConnection=false,bool traceEmitters=false,
-                       bool localReceiver=false,bool throughSheets=false) {
+                       bool localReceiver=false,bool throughSheets=false,bool residual=false) {
     irradiance=0;
     float3 albedo=knownDiffuse?0:hy_diffuse(m);
     float3 c=0;
@@ -323,7 +345,11 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
         float2 choice=hy_draw(seed);
         uint key;
         uint count=settings.region.z, fixtures=settings.features.w;
-        if(traceEmitters) {
+        if(residual && settings.options.w>0u) {
+            if(traceEmitters || settings.options.w==count)return hy_clean(c);
+            key=hy_residual_light(choice.y,weight);
+        }
+        else if(traceEmitters) {
             // The continuation samples mesh emission and the environment.
             // Analytic lights have no intersectable surface.
             if(fixtures==0u)return hy_clean(c);

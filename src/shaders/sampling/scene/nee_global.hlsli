@@ -6,9 +6,14 @@ uint ti_at_total(TI_IMAGE table,uint lights){
 float ti_static_mass(TI_IMAGE table,uint lights,uint key){
     return TI_LOAD(table,ti_power_at(key)).z/float(ti_at_total(table,lights));
 }
-uint ti_static_draw(TI_IMAGE table,uint lights,float xi,out float weight){
-    uint total=ti_at_total(table,lights);
-    uint ticket=min(total-1u,uint(xi*float(total)));
+// Hybrid can integrate a small prefix separately. Draw in the remaining
+// integer ticket range and normalize by its mass (D84). The prefix fits
+// in the first table row. Ordinary NEE uses the unchanged full range.
+uint ti_static_draw(TI_IMAGE table,uint lights,float xi,out float weight,uint skip=0u){
+    uint start=0u;
+    if(skip>0u)start=uint(TI_LOAD(table,ti_power_at(skip-1u)).w);
+    uint total=ti_at_total(table,lights)-start;
+    uint ticket=start+min(total-1u,uint(xi*float(total)));
     uint lo=0,hi=(lights-1u)/1024u;
     while(lo<hi){
         uint mid=(lo+hi)/2u;

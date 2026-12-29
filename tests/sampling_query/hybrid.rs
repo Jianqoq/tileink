@@ -62,6 +62,86 @@ fn modes(device: &SamplingDevice) -> Vec<Intersection> {
     v
 }
 
+/// A sampled sky must not make the visibility of a small deterministic
+/// light set stochastic. Test raw radiance and verify the residual sky.
+#[test]
+fn hybrid_delta_connections_do_not_compete_with_sky() -> Result<()> {
+    let ctx = graphics::context()?;
+    let device = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[matte()],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let target = ctx.create_texture(33, 33)?;
+    let pi = std::f32::consts::PI;
+    let lights = [
+        Light::new(
+            LightKind::Point {
+                position: [0., 0., 1.],
+            },
+            [pi, 0., 0.],
+        ),
+        Light::new(
+            LightKind::Point {
+                position: [0., 0., 2.],
+            },
+            [0., pi, 0.],
+        ),
+    ];
+    for intersection in modes(&device) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut blue = 0.;
+        for seed in 0..5 {
+            let cfg = Settings {
+                intersection,
+                seed,
+                environment: [0., 0., if seed == 4 { 0. } else { 0.5 }],
+                direct: Direct {
+                    candidates: 4,
+                    history: 0,
+                    neighbors: 0,
+                    key: KeyLight::None,
+                    ..Default::default()
+                },
+                ..direct_only()
+            };
+            renderer
+                .render(&scene, &target, View::default(), cfg, &lights)?
+                .wait()?;
+            let pixels = device.read_f32(renderer.linear().unwrap())?;
+            let [r, g, _, _] = pixels[16 * 33 + 16];
+            assert!(
+                (r - 1.).abs() < 0.002 && (g - 0.25).abs() < 0.002,
+                "{intersection:?}, seed {seed}: point lights {r} {g}"
+            );
+            if seed == 4 {
+                assert!(pixels[16 * 33 + 16][2] < 1e-6);
+            }
+            blue += pixels.iter().map(|p| p[2]).sum::<f32>() / pixels.len() as f32;
+        }
+        assert!(
+            (blue / 4. - 0.5).abs() < 0.05,
+            "{intersection:?}: sky {}",
+            blue / 4.
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
 /// A point source has no projected area in a perfect mirror. In
 /// particular, the minimum width of a GGX lobe must not create one.
 #[test]

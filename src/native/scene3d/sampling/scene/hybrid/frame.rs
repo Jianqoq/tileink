@@ -506,11 +506,29 @@ impl Lighting {
         let mut cfg = lights.lighting_params(size);
         cfg[0][2] = set.active;
         cfg[0][3] = input.index;
+        // Small delta sets can have exact visibility within the candidate
+        // budget (D84). Reserve at least one proposal for the residual
+        // distribution. Precomputed panorama pools use a different PDF.
+        let fixtures = set.keys.analytic;
+        let exact = if !samples
+            && fixtures > 0
+            && fixtures + u32::from(fixtures < set.active) <= settings.direct.candidates
+            && lights
+                .source
+                .iter()
+                .filter(|l| l.emission != [0.; 3])
+                .all(|light| {
+                    light.radius == 0. && !matches!(light.kind, LightKind::Rectangle { .. })
+                }) {
+            fixtures
+        } else {
+            0
+        };
         cfg[1] = [
             settings.seed,
             5,
             Sequences::uniform(Sequence::Pcg).packed(),
-            0,
+            exact,
         ];
         cfg[4] = [
             Domain::LightChoice as u32,
@@ -717,7 +735,7 @@ impl Lighting {
                 } else {
                     receivers
                 };
-                probe_args.push(pose);
+                probe_args.extend([pose, direct]);
                 probe_args.extend(
                     guides
                         .as_ref()

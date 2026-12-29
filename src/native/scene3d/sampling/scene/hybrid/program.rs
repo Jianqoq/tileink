@@ -293,6 +293,7 @@ impl Pass {
                 "next_queue",
                 "feedback_out",
                 "prior_pose",
+                "hy_direct_rw",
                 "hy_motion_out",
                 "hy_normal_out",
                 "hy_depth_out",

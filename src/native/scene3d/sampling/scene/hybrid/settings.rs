@@ -56,6 +56,10 @@ pub struct Direct {
     pub key: KeyLight,
     /// Angular radius in radians. Zero produces a hard directional shadow.
     pub angular_radius: f32,
+    /// Budget per primary receiver. In the unpooled sampler, when all
+    /// analytic lights have zero radius and fit alongside any residual
+    /// sources, each gets one exact shadow connection. The remaining
+    /// candidates resample mesh lights and the environment.
     pub candidates: u32,
     /// Maximum previous proposals in units of current frames. Zero disables temporal reuse.
     pub history: u32,

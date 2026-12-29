@@ -181,7 +181,14 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     visible=!mirror && settings.region.z>settings.features.w;
 #endif
     float3 irr;
-    float3 direct=hy_sample_light(m,hit.position,v,uint2(hit.obj,hit.prim),seed,false,irr,false,visible,true,true);
+    uint2 receiver=uint2(hit.obj,hit.prim);
+    float3 direct=hy_sample_light(m,hit.position,v,receiver,seed,false,irr,false,visible,true,true,true);
+    // A moving blocker changes the shadow without moving the receiver.
+    // Bypass RELAX only for deterministic lighting, once per optical pixel.
+    if(settings.options.w>0u) {
+        float3 stable=hy_exact_lights(m,hit.position,v,receiver,true);
+        hy_direct_rw[p]+=float4(beta*stable,0);
+    }
     float3 highlight=max(0,direct-albedo*irr);
     float3 indirect;
     bool diffuse;

@@ -2,6 +2,9 @@
 // Each draw keeps a canonical light key and a unit-square sample. Its
 // response includes the area-to-solid-angle change at its own receiver.
 // Never reuse direction, visibility, or a PDF from a neighboring surface.
+uint hy_reservoir_budget(){
+    return settings.region.z>settings.options.w ? settings.features.x-settings.options.w : 0u;
+}
 float hy_class(HySurface m) {
     uint3 q=uint3(round(float3(m.rough,m.metal,m.transmit)*127.0f));
     return float((q.x|(q.y<<7u)|(q.z<<14u))+1u)*m.live;
@@ -32,7 +35,13 @@ float4 hy_finish(HyPool pool) {
 // one-based, zero is empty and yz still hold the original unit-square pair.
 // No extra reservoir plane is needed. set_environment invalidates history.
 float4 hy_propose(uint2 p,float3 pos,float3 normal,uint sampleIndex) {
-    float4 draw=ti_propose(p,pos,normal,sampleIndex);
+    float4 draw;
+    if(settings.options.w>0u){
+        float weight;
+        float u=ti_light_random(p,settings.layout_info.x,sampleIndex).x;
+        uint key=hy_residual_light(u,weight);
+        draw=float4(float(key+1u),ti_light_random(p,settings.layout_info.y,sampleIndex),weight);
+    }else draw=ti_propose(p,pos,normal,sampleIndex);
 #if !TI_FLAT_SKY
     uint key=uint(draw.x)-1u;
     if(TI_LOAD(emitters,ti_emitter_at(key,0)).w==6 && all(settings.sky_extent.xy<=16384u)) {
@@ -86,7 +95,8 @@ void hy_init(uint2 p){
     // lane sees distinct, uniformly shifted entries of the same pool.
     // The two-light distribution depends on position. Tail groups cannot
     // use a barrier because their missing lanes never enter this function.
-    bool blockProposals=settings.region.z>=3u && settings.features.x<=8u && all((p&~7u)+7u<HY_SIZE);
+    uint proposals=hy_reservoir_budget();
+    bool blockProposals=proposals>0u && settings.region.z>=3u && proposals<=8u && all((p&~7u)+7u<HY_SIZE);
     uint lane=(p.x&7u)+8u*(p.y&7u);
     if(blockProposals) {
 #if HY_SAMPLES
@@ -109,10 +119,10 @@ void hy_init(uint2 p){
     uint seed=hy_seed(p,0xf1e4b7u);
     HySurface m=hy_gbuffer(p);
     float prevCount=0;
-    if(m.live>0 && settings.region.z>0u) {
+    if(m.live>0 && proposals>0u) {
         float3 pos=TI_LOAD(receivers,hy_plane(p,3)).xyz;
         float3 eye=normalize(HY_CAMERA-pos);
-        [loop]for(uint i=0;i<settings.features.x;i++) {
+        [loop]for(uint i=0;i<proposals;i++) {
             float4 draw;
 #if HY_SAMPLES
             // XOR within a 2x2 (then 4x2) footprint. Every lane gets
@@ -144,7 +154,7 @@ void hy_init(uint2 p){
                 abs(old.depth-expected)<max(0.001f,0.02f*expected)) {
                 float4 prior=TI_LOAD(previous_di,at);
                 float4 meta=TI_LOAD(previous_di,hy_plane(at,1));
-                prevCount=clamp(meta.x,0,float(settings.features.x*settings.features.y));
+                prevCount=clamp(meta.x,0,float(proposals*settings.features.y));
 #if HY_SAMPLES
                 // The prior score has positive support. As for spatial reuse,
                 // use the same score in selection and normalization, then
@@ -302,12 +312,13 @@ void hy_direct(uint2 p) {
 #if HY_LOCAL_SAMPLES
         if(separate)extra=hy_local_connections(p,m,pos,eye,id);
 #endif
+        rgb+=hy_exact_lights(m,pos,eye,id,false);
     } else if(m.depth<=0) {
         float2 xy=(float2(p)+0.5f)/float2(HY_SIZE)*float2(2,-2)+float2(-1,1);
         float4 z=ti_unproject(float4(xy,1,0));
         rgb=hy_sky(normalize(z.xyz-HY_CAMERA*z.w));
     }
-    if(TI_RAW(0u).z==10u) rgb=float3(stats.y/max(1,settings.features.x*settings.features.y),stats.z/max(1,settings.features.z),stats.x>0?0.25f:0);
+    if(TI_RAW(0u).z==10u) rgb=float3(stats.y/max(1,hy_reservoir_budget()*settings.features.y),stats.z/max(1,settings.features.z),stats.x>0?0.25f:0);
 #if HY_PACK_SIGNAL
     hy_penumbra(p,shadow.distance,shadow.visible);
 #endif
