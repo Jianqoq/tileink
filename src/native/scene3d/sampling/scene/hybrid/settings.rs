@@ -156,12 +156,12 @@ pub struct Reflections {
     /// A matched exit is part of its layer. Internal reflection changes
     /// direction without consuming a layer. Zero disables transmission.
     pub transmission_layers: u32,
-    /// Optional maximum number of consecutive camera-side optical
-    /// events, including the first reflection, matched exits and total
-    /// internal reflection. With indirect lighting, the remaining depth
-    /// after each interface also bounds the order of scattering in the
-    /// following homogeneous segment. Direct scattering remains enabled.
-    /// `None` retains the finite walk bound derived from `transmission_layers`.
+    /// Optional total event limit for a camera-side optical path. Reflection,
+    /// refraction and its matched exit, total internal reflection, and
+    /// diffuse continuation all draw from this limit. With indirect lighting,
+    /// the remaining depth also bounds scattering in a homogeneous segment.
+    /// Direct scattering remains enabled. `None` uses an automatic limit of
+    /// twice `transmission_layers` plus four.
     pub max_optical_bounces: Option<std::num::NonZeroU32>,
     /// Trace focusing paths through clear, non-dispersive volumes from
     /// point and mesh emitters. Dispersive caustics have their own activation.

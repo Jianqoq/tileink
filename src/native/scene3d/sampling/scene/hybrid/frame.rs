@@ -188,6 +188,7 @@ pub(super) struct Frame<'a> {
     layout: Layout,
     material: Option<pbr::PointPathShader>,
     features: LightingTypes,
+    separate_optical_media: bool,
     table: Res,
     constants: [[u32; 4]; 8],
     config: Res,
@@ -293,14 +294,10 @@ impl Frame<'_> {
             count += 1;
         }
         self.multi(b, pass, &args[..count])?;
-        nrd.record(
-            b,
-            bindings,
-            signal,
-            confidence,
-            matches!(pass, Pass::Resolve(true, true, ..)),
-        )?
-        .ok_or_else(|| invalid("missing requested NRD output"))
+        let separate_medium =
+            self.separate_optical_media && matches!(pass, Pass::Resolve(true, true, ..));
+        nrd.record(b, bindings, signal, confidence, separate_medium)?
+            .ok_or_else(|| invalid("missing requested NRD output"))
     }
     fn integrate(
         &mut self,
@@ -581,12 +578,16 @@ impl Pipeline {
             palette.standard && palette.point_dielectric && palette.program.is_none(),
         );
         self.ensure(device, size, cfg, pooled, format)?;
-        let glass_psr = palette.has_clear_glass
-            && cfg.indirect.levels > 0
-            && cfg.reflections.is_some_and(|r| r.transmission_layers > 0);
+        let refraction =
+            cfg.indirect.levels > 0 && cfg.reflections.is_some_and(|r| r.transmission_layers > 0);
+        let glass_psr = refraction && palette.has_clear_glass;
         let nrd_guides = cfg.view == ViewMode::Beauty && specular == Denoiser::Nrd;
         let mirror_psr = nrd_guides && palette.may_have_delta_mirror && cfg.reflections.is_some();
-        let psr = nrd_guides && (glass_psr || mirror_psr);
+        let rough_refraction = refraction
+            && palette.has_closed_volumes
+            && palette.has_glass
+            && !palette.has_dispersion;
+        let psr = nrd_guides && (glass_psr || mirror_psr || rough_refraction);
         if mirror_psr {
             uniforms.raw[22][3] |= 1 << 2;
             if input.lights.has_mapped_mesh_lights() {
@@ -685,6 +686,7 @@ impl Pipeline {
                     && device.context.adapter.supports_local_ray_generation(size),
                 ..LightingTypes::default()
             },
+            separate_optical_media: glass_psr || mirror_psr,
             config: b.buffer(bytemuck::bytes_of(&uniforms.settings).to_vec())?,
             constants: uniforms.settings,
             table: b.buffer(bytemuck::cast_slice(&uniforms.raw).to_vec())?,

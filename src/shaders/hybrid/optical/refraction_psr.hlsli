@@ -10,6 +10,10 @@ struct PsrPathH {
     PsrPlaneH planes[PSR_PLANES];
     uint length;
     bool active,previous,mirror;
+#if !PRISM
+    bool rough_transmission;
+    float spread,radius;
+#endif
 };
 
 #if PRISM
@@ -93,6 +97,23 @@ void psr_push_h(inout PsrPathH path,Patch s,TiHit h,float eta){
 #endif
     }
     path.planes[path.length++]=plane;
+#if !PRISM
+    if(path.rough_transmission){
+        // H53. First-order angular footprint of a planar Snell interface.
+        // Lateral transport accumulates only across real ray segments.
+        float nv=saturate(dot(s.v,s.m.n));
+        float ct=sqrt(saturate(1-eta*eta*(1-nv*nv)));
+        if(ct<=0){
+            path.active=false;
+            return;
+        }
+        // Bound the tangential and sagittal magnifications separately.
+        float tangent=eta*nv/ct;
+        float microfacet=s.m.rough>0?max(.001,s.m.rough*s.m.rough):0;
+        path.spread=max(eta,tangent)*path.spread+
+            microfacet*max(abs(1-eta),abs(1-tangent));
+    }
+#endif
 }
 
 bool psr_walk_h(PsrPathH path,bool previous,float2 pixel,

@@ -537,6 +537,10 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
         }else{
             Boundary info;
             Patch hit=decode_hit(h,-a.dir,footprint,false,info);
+#if REFRACTION_PSR && !PRISM
+            if(psr.active&&psr.rough_transmission)
+                psr.radius+=h.t*psr.spread;
+#endif
 #if REFRACTION_PSR
             if(psr.active&&psr.mirror&&!planar_mirror_h(hit.m)){
                 if(hit.m.glass==0&&hit.m.back==0&&!has_continuation(hit.m)){
@@ -596,8 +600,11 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 uint dim=stream+8u*a.event;
                 float matte_proposal=0;
 #if STAGE_trace_optical && CLOSED_MEDIA
+                // H53. Diffuse and dielectric events share the same path
+                // budget. A separate diffuse cap cuts off the reflected
+                // lighting that fills a shadow inside a closed medium.
                 if(a.crossed_clear&&volume.rate==0&&TI_RAW(31u).z>0u&&hit.m.glass==0&&
-                   a.diffuse_events<2u&&a.event<event_limit()&&any(rho>0)){
+                   a.event<event_limit()&&any(rho>0)){
                     float matte=ti_luma(rho);
                     float glossy=bounce?ti_luma(mirror_tint(hit.m,saturate(dot(hit.v,hit.m.n)))):0;
                     matte_proposal=matte/(matte+glossy);
@@ -607,7 +614,12 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     // Only the first matte vertex on the principal camera
                     // chain owns the guide. Both camera branches accumulate
                     // their stochastic lighting in the reconstructed signal.
-                    if(psr.active&&!bounce&&hit.m.back==0&&hit.m.metal==0&&!any(hit.m.spec>0)){
+                    if(psr.active&&!bounce&&hit.m.back==0&&hit.m.metal==0&&!any(hit.m.spec>0)
+#if !PRISM
+                       &&(!psr.rough_transmission||
+                          (a.diffuse_events==0u&&psr.radius<=pixel_width(hit.m.depth)))
+#endif
+                    ){
                         result.guide=psr_guide_h(psr,p,h,hit);
 #if PRISM
                         result.spectral_receiver.position=hit.x;
@@ -623,6 +635,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     }
 #endif
                 }
+#endif
+#if REFRACTION_PSR && !PRISM
+                if(psr.rough_transmission&&hit.m.glass==0)psr.active=false;
 #endif
                 float glossy_proposal=bounce&&hit.m.rough>0?1-matte_proposal:0;
 #if DIELECTRIC_RETURN_MIS
@@ -735,6 +750,10 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                             psr.active=psr.mirror?
                                 !transmission&&planar_mirror_h(hit.m)&&dot(hit.m.n,hit.ng)>0.99999:
                                 psr_interface_h(hit,info)&&(hit.m.glass>0||!transmission);
+#if !PRISM
+                            if(psr.rough_transmission)
+                                psr.active=transmission&&hit.m.glass>0&&psr_planar_interface_h(hit,info);
+#endif
                             if(psr.active)psr_push_h(psr,hit,h,transmission?face.from_ior/face.to_ior:0);
                         }
 #endif

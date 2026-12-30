@@ -1026,6 +1026,34 @@ fn vitrines(out: &mut Vec<Case>) {
     }
 }
 
+// H53. Isolate the underwater silhouette and contact shadow from the
+// neighboring balls, multiple emitters and curved dielectric surfaces.
+fn water_receiver_edge(out: &mut Vec<Case>) {
+    let mut scene = Case::new("water_receiver_edge");
+    scene.sky = [0.046, 0.053, 0.078];
+    scene.panel([0., 0., -0.9], 3.8, 2.7, [0.055, 0.2, 0.24], Matte);
+    scene.add(
+        block(vec3(0., -0.96, 0.), vec3(3.1, 0.16, 1.7)),
+        [0.5; 3],
+        Matte,
+        0.,
+    );
+    scene.add(ball(vec3(0., -0.34, 0.), 0.51), WHITE, Matte, 0.);
+    scene.add(
+        quad(vec3(0.31, 0.98, 0.05), 0.58 * X, 0.58 * Z),
+        [5.6, 4.9, 4.4],
+        Emit,
+        0.,
+    );
+    scene.add(
+        block(vec3(0., -0.36, 0.), vec3(2.8, 1.51, 1.45)),
+        [1.; 3],
+        Water,
+        0.065,
+    );
+    out.push(scene);
+}
+
 fn refraction_reconstruction(out: &mut Vec<Case>) {
     // H41. A moving view across one smooth pane makes the white receiver
     // and the pane disagree in screen motion. The shelf and back panel
@@ -1432,6 +1460,7 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
     ("glass", |out| {
         windows(out);
         vitrines(out);
+        water_receiver_edge(out);
         refraction_reconstruction(out);
         nested_water(out);
         glass_optics(out);

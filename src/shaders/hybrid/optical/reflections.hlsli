@@ -33,6 +33,11 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
     PsrPathH psr=(PsrPathH)0;
     psr.mirror=(LIMITS.w&4u)!=0&&!transmission&&planar_mirror_h(s.m)&&dot(s.m.n,s.ng)>0.99999;
     psr.active=psr.mirror||(transmission&&psr_interface_h(s,info)&&lobes.interface_state.op==1u);
+#if !PRISM
+    psr.rough_transmission=transmission&&s.m.rough>0&&optical_lobe(s.m)&&
+        psr_planar_interface_h(s,info)&&lobes.interface_state.op==1u;
+    psr.active=psr.active||psr.rough_transmission;
+#endif
     psr.previous=TI_RAW(55u).x!=0u;
     if(psr.active)psr_push_h(psr,s,primary_hit(p),
         psr.mirror?0:lobes.interface_state.from_ior/lobes.interface_state.to_ior);
@@ -165,6 +170,12 @@ void trace_optical(uint2 p){
                 float4 value=0;
                 float2 near_hits=INF_H, far_hits=0;
                 uint matte=0u;
+#if REFRACTION_PSR && !PRISM
+                float4 receiver_guide=0;
+                float receiver_hit_distance=0;
+                float confidence=1,alignment=-2.;
+                float3 refracted_center=refract(-s.v,s.m.n,face.from_ior/face.to_ior);
+#endif
                 [loop]for(uint k=0u;k<strata;++k){
                     uint stream=241u+1024u*k;
                     LobesH sample_lobes=lobes;
@@ -189,6 +200,21 @@ void trace_optical(uint2 p){
                         value=ray;
                         break;
                     }
+#if REFRACTION_PSR && !PRISM
+                    if(guide.z>0){
+                        ray.rgb+=guided.rgb;
+                        confidence=min(confidence,ray.w);
+                        // Use the sample closest to the geometric refraction
+                        // as the guide. All four energy samples are retained.
+                        float agreement=dot(sample_lobes.through,refracted_center);
+                        if(agreement>alignment){
+                            alignment=agreement;
+                            receiver_guide=guide;
+                            receiver_hit_distance=guided.w;
+                        }
+                        ray.w=0;
+                    }
+#endif
                     value.rgb+=ray.rgb*.25;
                     float d=ray.w;
                     if(d>=DIFFUSE_TRANSMISSION_OFFSET){
@@ -214,6 +240,13 @@ void trace_optical(uint2 p){
                     // are stored as one exact 24-bit integer in float32.
                     uint packed=f32tof16(nearest)|(uint(round(255*support))<<15u);
                     value.w=float(STRATIFIED_TRANSMISSION_BIT|packed);
+#if REFRACTION_PSR && !PRISM
+                    if(receiver_guide.z>0){
+                        guide=receiver_guide;
+                        guided=float4(value.rgb,receiver_hit_distance);
+                        value=float4(0,0,0,confidence);
+                    }
+#endif
                 }
 #if PRISM
                 glass[band]=value[band];

@@ -200,6 +200,43 @@ float3 reflected_caustic_h(uint2 p,SurfaceH m,float distance){
 }
 #endif
 #if EXTERNAL
+#if REFRACTION_PSR
+float3 optical_receiver_point_h(uint2 p,float view_depth){
+    float3 lens=position_h(p).xyz;
+    float3 path=-toward_eye(lens);
+    float slope=abs(dot(asfloat(TI_RAW(20u)).xyz,path));
+    return lens+path*((view_depth-depth_at(lens))/max(slope,1.e-8));
+}
+// H53. Resolve one pixel footprint on the virtual receiver plane. Samples
+// across the water boundary or on a different receiver plane are rejected.
+float3 resolve_refracted_diffuse_h(uint2 p,float4 guide,float3 center){
+    float3 origin=optical_receiver_point_h(p,guide.z);
+    float3 normal=refraction_normal_h(guide.w);
+    float footprint=max(pixel_width(guide.z),1.e-8);
+    float3 sum=4*center;
+    float total=4;
+    float energy=ti_luma(center);
+    [unroll]for(int y=-1;y<=1;++y){
+        [unroll]for(int x=-1;x<=1;++x){
+            if(x==0&&y==0)continue;
+            int2 q=int2(p)+int2(x,y);
+            if(!inside_view(q))continue;
+            float4 other=refraction_guide_h(uint2(q));
+            if(other.z<=0||(guide.w<0)!=(other.w<0))continue;
+            float3 delta=optical_receiver_point_h(uint2(q),other.z)-origin;
+            float plane_weight=1-saturate(abs(dot(normal,delta))/footprint);
+            float agreement=saturate(dot(normal,refraction_normal_h(other.w)));
+            float3 sample=unpack_reblur(TI_LOAD(hy_filtered,q));
+            float other_energy=ti_luma(sample);
+            float ratio=min(energy,other_energy)/max(max(energy,other_energy),1.e-8);
+            float w=float((2-abs(x))*(2-abs(y)))*plane_weight*agreement*ratio;
+            sum+=w*sample;
+            total+=w;
+        }
+    }
+    return sum/total;
+}
+#endif
 // H51. A small spatial filter of the demodulated diffuse return.
 // Reuse the stratification depth and diffuse support. The radiance
 // ratio also limits cross-talk at unresolved receiver boundaries.
@@ -251,7 +288,9 @@ void combine_layers(uint2 p){
                 if(fallback.w>0)r+=unpack_reblur(TI_LOAD(hy_filtered,p))*glossy_weight(m);
             }else{
                 float unused;
-                t+=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,false,1,unused);
+                float3 optical=unpack_reblur(TI_LOAD(hy_filtered,p));
+                if(m.rough>0)optical=resolve_refracted_diffuse_h(p,refraction_guide_h(p),optical);
+                t+=optical*optical_response_h(m,p,false,1,unused);
             }
         }else
 #endif

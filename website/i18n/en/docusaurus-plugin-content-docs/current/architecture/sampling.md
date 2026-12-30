@@ -16,7 +16,7 @@ Primary visibility uses rasterization when available and camera rays otherwise. 
 
 Hybrid, Path and progressive Reference support RGB dispersion through closed dielectrics. `Material::dispersion` gives the offset from the central index to red and blue. For physical glass, set `Material::abbe_number` to the effective Abbe number and leave `dispersion` at zero. Both modes add two optical paths for samples encountering the medium.
 
-Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
+Set `Reflections::max_optical_bounces` to limit the total events along a camera-side optical path. Entry, total internal reflection, exit, and a diffuse continuation each count as one event. An emitter remains visible at the endpoint. The automatic limit is twice `transmission_layers` plus four.
 
 For an occluded area light, diffuse reconstruction uses the distance to the blocker to preserve contact shadows.
 

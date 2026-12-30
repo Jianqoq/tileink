@@ -16,14 +16,17 @@ struct Boundary {
 #endif
 };
 
-// Shared by planar PSR and subpixel visibility queries.
-bool psr_interface_h(Patch s,Boundary b){
-    return s.m.rough==0 && b.volume.rate==0 &&
+bool psr_planar_interface_h(Patch s,Boundary b){
+    return b.volume.rate==0 &&
 #if !REFRACTION_PSR || !PRISM
         b.dispersion==0 &&
 #endif
         (s.m.flags&(SURFACE_CURVED|SURFACE_SHEET|SURFACE_OPEN))==0u &&
         dot(s.m.n,s.ng)>0.99999;
+}
+// Shared by exact planar PSR and subpixel visibility queries.
+bool psr_interface_h(Patch s,Boundary b){
+    return s.m.rough==0&&psr_planar_interface_h(s,b);
 }
 float coverage_receiver_key_h(uint object,bool enclosed){
     return (enclosed?-1.:1.)*float(object+1u);

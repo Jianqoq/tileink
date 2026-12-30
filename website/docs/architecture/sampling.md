@@ -16,7 +16,7 @@ title: 独立采样
 
 混合光追、全路径和渐进参考支持闭合介质的 RGB 折射色散。`Material::dispersion` 指定中心折射率到红、蓝两端的偏移量。设置物理色散时，改用 `Material::abbe_number` 传入有效阿贝数，保留 `dispersion = 0`。两种方式都会让穿过该界面的光线分成三路，增加计算量。
 
-`Reflections::max_optical_bounces` 可额外限制从相机开始的连续反射和折射次数。进入介质、全反射和出射各算一次，最后一次仍能看到发光面。省略时沿用 `transmission_layers` 决定的内部步数上限。
+`Reflections::max_optical_bounces` 限制相机光学路径的总事件数。进入介质、全反射、出射和漫反射续段都计入，终点的发光面仍然可见。省略时使用 `transmission_layers` 的两倍加四。
 
 被遮挡的面光源采样向漫反射降噪传递实际遮挡距离，在物体接触面保留窄阴影。
 
