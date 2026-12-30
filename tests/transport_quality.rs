@@ -543,9 +543,7 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
         let mut cfg = hybrid::Settings {
             intersection: hybrid::Intersection::Hardware,
             environment: case.sky,
-            shadows: hybrid::Denoiser::Nrd,
             specular: hybrid::Denoiser::Nrd,
-            diffuse: hybrid::Denoiser::Nrd,
             anti_aliasing: hybrid::AntiAliasing::SuperResolution(SuperResolution::Dlaa),
             ..Default::default()
         };
@@ -580,6 +578,8 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
         if active.anti_aliasing != cfg.anti_aliasing
             || [active.shadows, active.diffuse, active.specular]
                 .contains(&hybrid::Denoiser::Spatial)
+            || (active.diffuse == hybrid::Denoiser::Nrd
+                && active.diffuse_filter != Some(cfg.diffuse_filter))
         {
             return Err(format!("Missing NRD or DLAA bridge: {active:?}").into());
         }

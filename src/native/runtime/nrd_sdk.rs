@@ -28,7 +28,17 @@ pub(crate) struct Frame {
 pub(crate) enum Signal {
     Penumbra = 1,
     Specular = 2,
-    Diffuse = 3,
+    DiffuseRelax = 3,
+    DiffuseReblur = 4,
+}
+impl Signal {
+    const fn min_abi(self) -> u32 {
+        match self {
+            Self::Penumbra | Self::Specular => 3,
+            Self::DiffuseRelax => 4,
+            Self::DiffuseReblur => 6,
+        }
+    }
 }
 
 pub(super) const FORMATS: [crate::ShaderTextureFormat; 5] = {
@@ -68,7 +78,8 @@ fn library() -> Option<&'static Library> {
                 return None;
             }
             // SAFETY: ABI 5 appends controls without changing the frame
-            // prefix. Old libraries only receive their original signals
+            // prefix. ABI 6 adds a signal with the same image layout.
+            // Old libraries only receive their original signals
             // and default settings. See build/nrd/abi.h.
             unsafe {
                 let lib = libloading::Library::new(path).ok()?;
@@ -76,7 +87,7 @@ fn library() -> Option<&'static Library> {
                     .get::<unsafe extern "C" fn() -> u32>(b"tileink_nrd_version")
                     .ok()?;
                 let version = version();
-                if !(3..=5).contains(&version) {
+                if !(3..=6).contains(&version) {
                     return None;
                 }
                 Some(Library {
@@ -97,6 +108,9 @@ fn library() -> Option<&'static Library> {
 const _: () = assert!(std::mem::offset_of!(Frame, filters) == 288);
 
 fn supported(version: u32, signal: Signal, controls: &NrdSettings) -> bool {
+    if version < signal.min_abi() {
+        return false;
+    }
     if version >= 5 {
         return true;
     }
@@ -107,7 +121,8 @@ fn supported(version: u32, signal: Signal, controls: &NrdSettings) -> bool {
         && match signal {
             Signal::Penumbra => controls.sigma == defaults.sigma,
             Signal::Specular => controls.reblur == defaults.reblur,
-            Signal::Diffuse => version >= 4 && controls.relax == defaults.relax,
+            Signal::DiffuseRelax => controls.relax == defaults.relax,
+            Signal::DiffuseReblur => false,
         }
 }
 
@@ -122,7 +137,7 @@ pub(super) struct Denoiser {
 impl Denoiser {
     pub fn new(device: &Device, [w, h]: [u32; 2], signal: Signal) -> Option<Self> {
         let api = library()?;
-        if api.version < 4 && matches!(signal, Signal::Diffuse) {
+        if api.version < signal.min_abi() {
             return None;
         }
         // SAFETY: creation borrows the live logical device. Submission
@@ -164,13 +179,15 @@ mod tests {
     #[test]
     fn hybrid_denoisers_do_not_silently_ignore_controls_on_legacy_bridges() {
         let mut f = NrdSettings::default();
-        assert!(!supported(3, Signal::Diffuse, &f));
+        assert!(!supported(3, Signal::DiffuseRelax, &f));
         assert!(supported(3, Signal::Specular, &f));
-        assert!(supported(4, Signal::Diffuse, &f));
+        assert!(supported(4, Signal::DiffuseRelax, &f));
         f.reblur.distance_base = 10.;
         assert!(!supported(4, Signal::Specular, &f));
-        assert!(supported(4, Signal::Diffuse, &f));
+        assert!(supported(4, Signal::DiffuseRelax, &f));
         assert!(supported(5, Signal::Specular, &f));
+        assert!(!supported(5, Signal::DiffuseReblur, &f));
+        assert!(supported(6, Signal::DiffuseReblur, &f));
         f.common.range = 10.;
         assert!(!supported(4, Signal::Penumbra, &f));
         assert!(supported(5, Signal::Penumbra, &f));

@@ -59,10 +59,8 @@ pub struct Direct {
     /// Analytic key angular radius in radians. Zero gives a hard shadow.
     /// An automatic Daylight key takes its radius from the environment.
     pub angular_radius: f32,
-    /// Budget per primary receiver. In the unpooled sampler, when all
-    /// analytic lights have zero radius and fit alongside any residual
-    /// sources, each gets one exact shadow connection. The remaining
-    /// candidates resample mesh lights and the environment.
+    /// Number of fresh proposals per primary receiver. All lights other
+    /// than the key share a reservoir, with one final visibility query.
     pub candidates: u32,
     /// Maximum previous proposals in units of current frames. Zero disables temporal reuse.
     pub history: u32,
@@ -198,6 +196,14 @@ pub enum Denoiser {
     Nrd,
 }
 
+/// NRD algorithm for the diffuse direct-light radiance from `ReSTIR` DI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NrdDiffuse {
+    Relax,
+    #[default]
+    Reblur,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub intersection: Intersection,
@@ -205,11 +211,14 @@ pub struct Settings {
     pub indirect: Cascades,
     pub reflections: Option<Reflections>,
     pub occlusion: Occlusion,
+    /// Filter the key's soft shadow. Defaults to SIGMA with a spatial fallback.
     pub shadows: Denoiser,
     pub specular: Denoiser,
-    /// Filter diffuse reservoir lighting with RELAX or the spatial fallback.
-    /// Split Radiance Cascades and the designated light have separate signals.
+    /// Filter diffuse reservoir lighting. Defaults to NRD with a spatial
+    /// fallback. Cascades and the key light have separate signals.
     pub diffuse: Denoiser,
+    /// Algorithm used when `diffuse` requests NRD.
+    pub diffuse_filter: NrdDiffuse,
     /// Per-filter controls for NRD and local reconstruction.
     pub filters: super::FilterSettings,
     pub anti_aliasing: AntiAliasing,
@@ -233,9 +242,10 @@ impl Default for Settings {
             indirect: Cascades::default(),
             reflections: Some(Reflections::default()),
             occlusion: Occlusion::default(),
-            shadows: Denoiser::default(),
+            shadows: Denoiser::Nrd,
             specular: Denoiser::default(),
-            diffuse: Denoiser::default(),
+            diffuse: Denoiser::Nrd,
+            diffuse_filter: NrdDiffuse::default(),
             filters: super::FilterSettings::default(),
             anti_aliasing: AntiAliasing::default(),
             tsr_scale: 1.,

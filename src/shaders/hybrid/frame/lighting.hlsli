@@ -6,9 +6,12 @@ float3 direct_h(uint2 p,SurfaceH m){
     float3 direct=TI_LOAD(di,p).rgb;
     if(VIEW_ID==10u)return direct;
 #if EXTERNAL
-    if(in_nrd_range(m))return sane(TI_LOAD(hy_filtered,p).rgb);
+    if(in_nrd_range(m)){
+        float4 filtered=TI_LOAD(hy_filtered,p);
+        return FILTERS.z==DIFFUSE_REBLUR?unpack_reblur(filtered):sane(filtered.rgb);
+    }
 #endif
-    if(FILTERS.z==0||m.depth<=0)return direct;
+    if(FILTERS.z!=DIFFUSE_SPATIAL||m.depth<=0)return direct;
     float4 f=asfloat(TI_RAW(33));
     int radius=int(f.x);
     float3 position=position_h(p).xyz;

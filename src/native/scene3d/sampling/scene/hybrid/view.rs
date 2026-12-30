@@ -297,6 +297,7 @@ impl Renderer {
             shadows,
             specular,
             diffuse,
+            diffuse_filter: (diffuse == super::Denoiser::Nrd).then_some(settings.diffuse_filter),
             anti_aliasing: s.passes.aa.active(),
             fsr_version: s.passes.aa.fsr_version(),
         };

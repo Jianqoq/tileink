@@ -33,7 +33,7 @@ void prepare_reflections(uint2 p){
     float4 data=TI_LOAD(reflected,p);
 #if EXTERNAL
     guides_h(p,m);
-    hy_signal_out[p]=spec_signal(data.rgb/glossy_weight(m),abs(data.w),m);
+    hy_signal_out[p]=reblur_signal(data.rgb/glossy_weight(m),abs(data.w),m.depth,m.rough);
 #else
     dst[p]=float4(reconstruct_h(p,m,data),1);
 #endif
@@ -47,7 +47,7 @@ void combine_layers(uint2 p){
     if(VIEW_ID!=15u){
 #if EXTERNAL
         if(in_nrd_range(m)&&optical_lobe(m)&&raw.w>=0)
-            r=unpack_spec(TI_LOAD(hy_filtered,p))*glossy_weight(m);
+            r=unpack_reblur(TI_LOAD(hy_filtered,p))*glossy_weight(m);
 #else
         r=TI_LOAD(resolved,p).rgb;
 #endif

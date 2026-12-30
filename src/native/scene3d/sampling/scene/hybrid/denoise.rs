@@ -1,6 +1,6 @@
 //! SIGMA, RELAX and REBLUR share motion, normal and depth guides and
 //! transient input/output images. Each owns an independent history.
-use super::{Denoiser, Result, SamplingDevice, frame::Input};
+use super::{Denoiser, NrdDiffuse, Result, SamplingDevice, frame::Input};
 use crate::native::runtime::reconstruction::{
     Parameters, Pass as External, Session,
     nrd_sdk::{self, Camera, Signal},
@@ -10,8 +10,18 @@ use crate::{
 };
 use std::rc::Rc;
 
+impl NrdDiffuse {
+    pub(super) const fn signal(self) -> Signal {
+        match self {
+            Self::Relax => Signal::DiffuseRelax,
+            Self::Reblur => Signal::DiffuseReblur,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Filters {
+    diffuse_filter: NrdDiffuse,
     request: [bool; 3],
     sessions: [Option<Rc<Session>>; 3],
     guides: Option<Box<Images>>,
@@ -57,10 +67,18 @@ impl Filters {
             requested[1] = Denoiser::Off;
         }
         let ctx = &device.context;
-        for (i, signal) in [Signal::Penumbra, Signal::Specular, Signal::Diffuse]
-            .into_iter()
-            .enumerate()
-        {
+        if self.diffuse_filter != settings.diffuse_filter {
+            self.request[2] = false;
+            self.sessions[2] = None;
+            self.diffuse_filter = settings.diffuse_filter;
+            self.last = None;
+        }
+        let signals = [
+            Signal::Penumbra,
+            Signal::Specular,
+            self.diffuse_filter.signal(),
+        ];
+        for (i, signal) in signals.into_iter().enumerate() {
             let enable =
                 requested[i] == Denoiser::Nrd && nrd_sdk::available(signal, &settings.filters.nrd);
             if enable != self.request[i] {
@@ -143,7 +161,7 @@ impl Filters {
         let index = match signal {
             Signal::Penumbra => 0,
             Signal::Specular => 1,
-            Signal::Diffuse => 2,
+            Signal::DiffuseRelax | Signal::DiffuseReblur => 2,
         };
         let (Some(t), Some(session)) = (targets, &self.sessions[index]) else {
             return Ok(None);

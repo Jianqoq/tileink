@@ -221,10 +221,10 @@ fn hybrid_daylight_keeps_sky_in_solar_shadow() -> Result<()> {
     Ok(())
 }
 
-/// A sampled sky must not make the visibility of a small deterministic
-/// light set stochastic. Test raw radiance and verify the residual sky.
+/// The combined reservoir chooses one source and still integrates the
+/// same illumination as evaluating each source in isolation.
 #[test]
-fn hybrid_delta_connections_do_not_compete_with_sky() -> Result<()> {
+fn hybrid_delta_lights_and_sky_share_one_reservoir() -> Result<()> {
     let ctx = graphics::context()?;
     let device = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -262,40 +262,53 @@ fn hybrid_delta_connections_do_not_compete_with_sky() -> Result<()> {
     ];
     for intersection in modes(&device) {
         let mut renderer = Renderer::new(&ctx);
-        let mut blue = 0.;
-        for seed in 0..5 {
-            let cfg = Settings {
-                intersection,
-                seed,
-                environment: [0., 0., if seed == 4 { 0. } else { 0.5 }],
-                direct: Direct {
-                    candidates: 4,
-                    history: 0,
-                    neighbors: 0,
-                    key: KeyLight::None,
-                    ..Default::default()
-                },
-                ..direct_only()
-            };
+        let cfg = Settings {
+            intersection,
+            direct: Direct {
+                candidates: 4,
+                history: 0,
+                neighbors: 0,
+                key: KeyLight::None,
+                ..Default::default()
+            },
+            ..direct_only()
+        };
+        let mut draw = |cfg, lights: &[Light]| -> Result<_> {
             renderer
-                .render(&scene, &target, View::default(), cfg, &lights)?
+                .render(&scene, &target, View::default(), cfg, lights)?
                 .wait()?;
             let pixels = device.read_f32(renderer.linear().unwrap())?;
-            let [r, g, _, _] = pixels[16 * 33 + 16];
-            assert!(
-                (r - 1.).abs() < 0.002 && (g - 0.25).abs() < 0.002,
-                "{intersection:?}, seed {seed}: point lights {r} {g}"
-            );
-            if seed == 4 {
-                assert!(pixels[16 * 33 + 16][2] < 1e-6);
+            let mut sum = [0.; 3];
+            for pixel in pixels {
+                assert!(pixel[..3].iter().filter(|v| **v > 1.0e-6).count() <= 1);
+                for (c, value) in sum.iter_mut().zip(pixel) {
+                    *c += f64::from(value);
+                }
             }
-            blue += pixels.iter().map(|p| p[2]).sum::<f32>() / pixels.len() as f32;
+            Ok(sum.map(|v| v / (33. * 33.)))
+        };
+        let sky = Settings {
+            environment: [0., 0., 0.5],
+            ..cfg
+        };
+        let expected = [
+            draw(cfg, &lights[..1])?[0],
+            draw(cfg, &lights[1..])?[1],
+            draw(sky, &[])?[2],
+        ];
+        let mut actual = [0.; 3];
+        for seed in 1..=16 {
+            let frame = draw(Settings { seed, ..sky }, &lights)?;
+            for (v, f) in actual.iter_mut().zip(frame) {
+                *v += f / 16.;
+            }
         }
-        assert!(
-            (blue / 4. - 0.5).abs() < 0.05,
-            "{intersection:?}: sky {}",
-            blue / 4.
-        );
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < expected * 0.065,
+                "{intersection:?}: {actual} vs {expected}"
+            );
+        }
     }
     ctx.check_validation()?;
     Ok(())
@@ -6025,20 +6038,27 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
     };
     let mut raw = None;
     let mut raw_error = 0.;
-    for mode in [
-        Denoiser::Off,
-        Denoiser::Spatial,
-        Denoiser::Nrd,
-        Denoiser::Off,
+    let default_filter = Settings::default();
+    for (mode, filter) in [
+        (Denoiser::Off, NrdDiffuse::Relax),
+        (Denoiser::Spatial, NrdDiffuse::Relax),
+        (Denoiser::Nrd, NrdDiffuse::Relax),
+        (default_filter.diffuse, default_filter.diffuse_filter),
+        (Denoiser::Off, NrdDiffuse::Relax),
     ] {
         cfg.diffuse = mode;
+        cfg.diffuse_filter = filter;
         for frame in 0..5 {
             renderer
                 .render(&scene, &target, View::default(), cfg, &lights)?
                 .wait()?;
             let report = renderer.report().unwrap();
             assert_eq!(report.history_valid, frame > 0);
-            let expected = match (mode, std::env::var("TILEINK_REQUIRE_RELAX").as_deref()) {
+            let request = match filter {
+                NrdDiffuse::Relax => "TILEINK_REQUIRE_RELAX",
+                NrdDiffuse::Reblur => "TILEINK_REQUIRE_REBLUR_DIFFUSE",
+            };
+            let expected = match (mode, std::env::var(request).as_deref()) {
                 (Denoiser::Nrd, Ok("0")) => Denoiser::Spatial,
                 (Denoiser::Nrd, Ok("1")) => Denoiser::Nrd,
                 (Denoiser::Nrd, _) => {
@@ -6048,6 +6068,10 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
                 _ => mode,
             };
             assert_eq!(report.diffuse, expected);
+            assert_eq!(
+                report.diffuse_filter,
+                (expected == Denoiser::Nrd).then_some(filter)
+            );
         }
         let pixels = dev.read_f32(renderer.linear().unwrap())?;
         assert!(pixels.iter().flatten().all(|v| v.is_finite()));
@@ -6074,7 +6098,7 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
         }
         error /= counts[0] + counts[1];
         let mean = [sum[0] / counts[0], sum[1] / counts[1]];
-        eprintln!("Diffuse {mode:?} mean {mean:?}, MAE {error}");
+        eprintln!("Diffuse {mode:?} {filter:?} mean {mean:?}, MAE {error}");
         assert!(mean.into_iter().all(|v| (v - 1.).abs() < 0.12));
         if mode == Denoiser::Off {
             if let Some(first) = &raw {
@@ -6153,7 +6177,8 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
         assert_eq!(outside, original);
     }
     cfg.filters = FilterSettings::default();
-    // Remove both the analytic lights and the emitting panel.
+    cfg.direct.key = KeyLight::FirstDirectional;
+    // Remove all residual light. A designated key can still shade on its own.
     let dark = pbr::Scene {
         materials: &[matte(), matte()],
         ..scene

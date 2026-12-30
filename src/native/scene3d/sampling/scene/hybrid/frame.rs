@@ -388,7 +388,7 @@ impl Pipeline {
         layout.pages = palette.pages_count();
         let grid = Grid::for_view(cfg.indirect, size)?;
         self.peak_scratch = u64::from(grid.extent[0]) + u64::from(grid.extent[1]);
-        let sampled = lights.active > input.isolated();
+        let sampled = lights.active != 0;
         self.active = self.filters.configure(device, size, input, sampled)?;
         let [shadows, specular, diffuse] = self.active;
         let sky_source = input.lights.extra.environment.as_ref();
@@ -406,7 +406,7 @@ impl Pipeline {
         };
         let sky_fraction = daylight.map_or(1., |(_, fraction)| fraction);
         let uniforms = input.uniforms(hits, palette, &lights, grid, self.active, sky_fraction)?;
-        let pooled = uniforms.sampled
+        let pooled = uniforms.secondary_sampled
             && lights.active > cfg.direct.candidates
             && (cfg.reflections.is_some() || cfg.indirect.levels != 0);
         let format = SurfaceLayout::select(
@@ -514,7 +514,7 @@ impl Pipeline {
                 [receivers, g, direct],
                 &self.filters,
                 bindings.as_ref(),
-                Signal::Diffuse,
+                cfg.diffuse_filter.signal(),
             )?);
         }
         if let Some(gi) = &self.gi {

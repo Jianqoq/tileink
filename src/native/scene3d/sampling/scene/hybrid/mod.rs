@@ -35,6 +35,8 @@ pub struct Report {
     pub specular: Denoiser,
     /// Active filter for reservoir-sampled diffuse lighting.
     pub diffuse: Denoiser,
+    /// Actual diffuse NRD algorithm, present only when its bridge is active.
+    pub diffuse_filter: Option<NrdDiffuse>,
     pub anti_aliasing: AntiAliasing,
     /// Active upscaler provider (major, minor, patch). Absent for other
     /// modes and when the provider does not identify its version.

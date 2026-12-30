@@ -82,7 +82,8 @@ float contact_h(uint2 p,SurfaceH m,float3 x){
 }
 float shadow_h(uint2 p,SurfaceH m,float3 x){
     float raw=TI_LOAD(sun,p).w;
-    if(KEY_AXIS.w<=0||(raw>0&&raw<1))return raw;
+    if(KEY_AXIS.w<=0)return raw;
+    if(TI_LOAD(sun,p+uint2(0,SIZE.y)).z==0)return raw;
 #if EXTERNAL
     if(in_nrd_range(m)){
         float sigma=TI_LOAD(hy_filtered,p).x;

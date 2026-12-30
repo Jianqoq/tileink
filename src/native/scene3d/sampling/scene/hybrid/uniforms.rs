@@ -2,7 +2,7 @@
 //! Keep src/shaders/hybrid/frame/uniforms.hlsli in sync.
 use super::super::{GpuVisibility, light::LightSet, material::Evaluation};
 use super::{
-    Denoiser, GpuEnvironment, LightKind, Result,
+    Denoiser, GpuEnvironment, LightKind, NrdDiffuse, Result,
     frame::{Input, KeySource},
     probes::Grid,
 };
@@ -11,15 +11,15 @@ pub(super) struct Uniforms {
     pub raw: Vec<[u32; 4]>,
     pub settings: [[u32; 4]; 8],
     pub single_sky: bool,
-    pub sampled: bool,
+    pub secondary_sampled: bool,
 }
 fn floats(row: [f32; 4]) -> [u32; 4] {
     row.map(f32::to_bits)
 }
 
 impl Input<'_> {
-    // Analytic delta lights have no angular support. Integrate a bounded
-    // complete prefix, leaving the disjoint suffix for reservoir sampling.
+    // Secondary shading still integrates a small analytic prefix. The
+    // primary reservoir samples the entire list, including these lights.
     pub fn isolated(&self) -> u32 {
         let delta = self
             .lights
@@ -121,7 +121,14 @@ impl Input<'_> {
         raw[39] = [
             u32::from(filters[0] == Denoiser::Spatial),
             u32::from(filters[1] == Denoiser::Spatial),
-            u32::from(filters[2] == Denoiser::Spatial),
+            match filters[2] {
+                Denoiser::Off => 0,
+                Denoiser::Spatial => 1,
+                Denoiser::Nrd => match cfg.diffuse_filter {
+                    NrdDiffuse::Relax => 2,
+                    NrdDiffuse::Reblur => 3,
+                },
+            },
             f.shadow.min_radius.to_bits(),
         ];
         raw[40] = [
@@ -151,7 +158,7 @@ impl Input<'_> {
             raw,
             settings,
             single_sky,
-            sampled: set.active > prefix,
+            secondary_sampled: set.active > prefix,
         })
     }
 }

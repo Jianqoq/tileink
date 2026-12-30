@@ -14,6 +14,8 @@
 #define OPTICS asfloat(TI_RAW(21))
 #define LIMITS TI_RAW(22)
 #define FILTERS TI_RAW(39)
+#define DIFFUSE_SPATIAL 1u
+#define DIFFUSE_REBLUR 3u
 #define LAMPS TI_RAW(40)
 #define FINAL_SIZE (TI_RAW(42).xy)
 static const float PI_H=3.14159265358979323846;

@@ -71,9 +71,9 @@
   <text class="node" x="806" y="611">选中样本的遮挡查询</text>
   <path class="route" d="M959 602H1034"/>
   <rect class="sub" x="1042" y="576" width="386" height="52" rx="7"/>
-  <text class="node" x="1235" y="611">RELAX　直接漫反射</text>
-  <text class="note" x="331" y="664">候选生成 → 历史重投影 → 邻域复用 → 选灯。部分点光源可在预算内单独求交。</text>
-  <text class="note" x="331" y="699">直接高光绕过 RELAX。单独求交的点光源仍和其他直接光共享漫反射缓冲。</text>
+  <text class="node" x="1235" y="611">REBLUR　直接漫反射</text>
+  <text class="note" x="331" y="664">其余光源共享储备池。生成候选、复用历史与邻域，查询选中样本的遮挡。</text>
+  <text class="note" x="331" y="699">使用几何引导过滤直接漫反射。直接高光单独合成。</text>
 
   <path class="rule" d="M327 730H1468"/>
   <circle class="pin" cx="204" cy="772" r="4.5"/>

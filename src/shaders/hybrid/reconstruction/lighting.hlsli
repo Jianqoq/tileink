@@ -1,21 +1,22 @@
 
 #if STAGE_pack_shadow
-// SIGMA has one emitter and one angular radius. The open sentinel is
-// distinct from a blocker at zero distance. Alpha coverage stays separate.
+// The key visibility pass encodes the half-width and open sentinel.
+// Back-facing samples and unsupported visibility have zero input.
 void pack_shadow(uint2 p){
     SurfaceH m=surface_h(p);
     guides_h(p,m);
-    float visibility=TI_LOAD(signal_in,p).w;
-    float t=TI_LOAD(signal_in,p+uint2(0,SIZE.y)).x;
-    float radius=visibility>0||t>=HALF_H?HALF_H:min(.5*t*tan(KEY_AXIS.w),32768.);
+    float radius=TI_LOAD(signal_in,p+uint2(0,SIZE.y)).y;
     hy_signal_out[p]=float4(radius,0,0,0);
 }
 #else
 void pack_diffuse(uint2 p){
     SurfaceH m=surface_h(p);
     guides_h(p,m);
-    // RELAX consumes linear, demodulated radiance and absolute distance.
-    // Cascade irradiance never enters this buffer.
-    hy_signal_out[p]=min(max(TI_LOAD(signal_in,p),0),HALF_H);
+    float4 direct=TI_LOAD(signal_in,p);
+    // H33. Diffuse REBLUR normalizes distance with roughness 1.
+    // RELAX takes the same radiance and absolute distance.
+    hy_signal_out[p]=FILTERS.z==DIFFUSE_REBLUR?
+        reblur_signal(direct.rgb,direct.w,m.depth,1.):
+        min(max(direct,0),HALF_H);
 }
 #endif

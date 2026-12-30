@@ -1,7 +1,6 @@
 
-// Independent ReSTIR DI estimator [H6]. Stored weights are in the same
-// (emitter, square) measure for every receiver. Never store visibility
-// or a denoised pixel in the reservoir.
+// H6, H33. One primary reservoir covers every residual light. It stores a
+// canonical light proposal in (emitter, square) measure for replay.
 struct Reservoir {
     SampleH selected;
     float target;
@@ -41,6 +40,22 @@ void reuse_draw(inout Reservoir a,Patch s,float4 value,float m,float xi){
 }
 
 #if STAGE_initialize
+SampleH local_proposal(uint2 p,uint index,out float inv){
+    if(LAMPS.x==1u){
+        inv=1.;
+        return make_sample(0u,sample_square(p,2u,index));
+    }
+    // Choose a light, then sample its own aperture with two further draws.
+    uint seed=mix_h(dimension_seed(p,2u)+index);
+    float light=uniform_h(seed);
+    float2 coordinates=float2(uniform_h(seed+1u),uniform_h(seed+2u));
+#if DAYLIGHT_PRIMARY
+    uint key=daylight_light(light,inv,0u);
+#else
+    uint key=ti_static_draw(light_distribution,LAMPS.x,light,inv,0u);
+#endif
+    return make_sample(key,coordinates);
+}
 void write_g(uint2 p,SurfaceH m,uint2 ids){
     uint q=uint(round(m.metal*4095))|(uint(round(m.glass*4095))<<12u);
     uint f=uint(round(m.back*65535))|(m.flags<<16u);
@@ -65,13 +80,13 @@ void initialize(uint2 p){
         Patch s=decode_hit(hit,v,ti_camera_cone(hit.position).x,true,boundary);
         material=s.m;
         identity=uint2(hit.obj,boundary.material);
-        if(LAMPS.x>LAMPS.y && (s.m.flags&SURFACE_FLAT)==0){
+        if(LAMPS.x!=0u && (s.m.flags&SURFACE_FLAT)==0){
             uint n=DIRECT_CFG.x;
             uint first=FRAME_NO*n;
             uint key=dimension_seed(p,7u);
             [loop] for(uint j=0;j<n;j++){
                 float inv;
-                SampleH trial=choose_light(p,2u,first+j,inv);
+                SampleH trial=local_proposal(p,first+j,inv);
                 float pdf=sample_target(connection(s,trial,false),s);
                 stream_draw(reservoir,trial,pdf,inv,1,uniform_h(key+first+j));
             }
@@ -134,49 +149,32 @@ Reservoir merge_neighbors(uint2 p,Patch s,out float3 diagnostic){
 }
 void shade_lights(uint2 p){
     Patch s=from_screen(p);
-    float3 direct=0,gloss=0;
-    float len=0;
-    float visibility=1,blocker=0;
-    float3 sunlit=0;
+    float3 diffuse=0,specular=0;
+    float distance=0;
+    KeyShadow key=(KeyShadow)0;
+    key.visibility=1;
     if(s.m.depth>0 && (s.m.flags&SURFACE_FLAT)==0){
-        // Only this light's visibility is a single scalar. All other
-        // emitters keep their own RGB contribution and visibility.
-        if(KEY_COLOR.w!=0){
-            Incident k=key_connection(s,sample_square(p,1u,FRAME_NO));
-            sunlit=sum_incident(s,k);
-            ShadowSegment ray;
-            float3 shadow_filter=visibility_rgb(s,k,ray);
-            visibility=max(shadow_filter.x,max(shadow_filter.y,shadow_filter.z));
-            if(visibility>0)sunlit*=shadow_filter/visibility;
-            if(visibility<1&&(KEY_AXIS.w>0||VIEW_ID==8u)){
-                blocker=blocker_distance(s,ray,0);
-            }
-        }
-        [loop] for(uint i=0;i<LAMPS.y;i++){
-            Incident d=connection(s,make_sample(i,.5),false);
-            float3 visible=visibility_rgb(s,d);
-            direct+=d.irradiance*visible;
-            gloss+=d.glossy*visible;
-        }
-        if(LAMPS.x>LAMPS.y){
+        key=directional_shadow(s,p);
+        if(LAMPS.x!=0u){
             float3 reuse;
             Reservoir r=merge_neighbors(p,s,reuse);
             if(r.target>0){
-                Incident c=connection(s,r.selected,false);
+                Incident light=connection(s,r.selected,false);
                 ShadowSegment ray;
-                float3 v=visibility_rgb(s,c,ray);
-                float3 scale=estimate_weight(r)*v;
-                direct+=c.irradiance*scale;
-                gloss+=c.glossy*scale;
-                len=c.distance;
-                if(!any(v>0))len=blocker_distance(s,ray,len);
+                float3 visibility=visibility_rgb(s,light,ray);
+                float3 scale=estimate_weight(r)*visibility;
+                diffuse=light.irradiance*scale;
+                specular=light.glossy*scale;
+                distance=light.distance;
+                if(!any(visibility>0))distance=blocker_distance(s,ray,distance);
             }
-            if(VIEW_ID==10u)direct=reuse;
+            if(VIEW_ID==10u)diffuse=reuse;
         }
     }
-    dst[p]=float4(sane(direct),min(len,65504.));
-    secondary_out[p]=float4(sane(gloss),1);
-    moments_out[p]=float4(sane(sunlit),visibility);
-    moments_out[p+uint2(0,SIZE.y)]=float4(blocker,0,0,0);
+    distance=min(distance,65504.);
+    dst[p]=float4(sane(diffuse),distance);
+    secondary_out[p]=float4(sane(specular),distance);
+    moments_out[p]=float4(sane(key.illumination),key.visibility);
+    moments_out[p+uint2(0,SIZE.y)]=float4(key.blocker,key.penumbra,float(key.filterable),0);
 }
 #endif

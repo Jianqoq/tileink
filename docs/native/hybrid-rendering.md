@@ -29,7 +29,7 @@ flowchart TD
     Q --> R
     Q --> G
     A --> N[SIGMA 单光源软阴影]
-    R --> I[直接漫反射空间重建或 RELAX]
+    R --> I[直接漫反射 RELAX / REBLUR / 空间滤波]
     N --> C[基础 HDR 光照与首交发光]
     I --> C
     G --> C
@@ -75,7 +75,7 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 2. 在接收点 x 提议灯和灯上位置 y。对同一灯，取真实混合概率 `p(light|x) = a·p_global + (1−a)·p_local`，每个有效灯保持非零支持，局部分布无效时完整回到全局。面积光按同一测度乘条件密度，面积转立体角只做一次。点光和方向光走离散质量。对自发光贴图，采样和评价使用同一纹素覆盖与发光值。
 3. 初始权重为 `p̂_x(y) / q_x(y)`。目标函数可取未遮挡的 BSDF、入射辐射与余弦乘积的亮度。保留灯 ID、版本、灯上坐标、代表样本数 M、累计权重与可复算目标值。零贡献候选也计入候选预算，拒绝非法 PDF。禁止将 ReGIR 已重采样的 W 直接解释成独立候选的逆 PDF。
 4. 第一阶段只做当前帧 RIS，非零样本的归一化权重为 `Σw / (M·p̂_x(y_selected))`。验证后再打开时域与空域复用。复用时在新接收点重算目标，按有效来源重新归一化并作偏差校正，处理灯的删除、移动和面积变化。历史池与当前输出分开。镜头切换、遮挡变化、材质突变、变形和超龄样本分别拒绝。没有通过验证的样本回到本帧候选。
-5. 在当前接收点为最终样本重查可见性，只计一次直接光。将采样得到的直接漫反射交给几何引导的空间滤波或 RELAX。直接镜面光和主光分别合成，避免滤波后重复叠加。
+5. 在当前接收点为最终样本重查可见性，只计一次直接光。将采样得到的直接漫反射交给几何引导的空间滤波、RELAX 或 REBLUR。直接镜面光和主光分别合成，避免滤波后重复叠加。
 
 **容易犯的错误**　同时叠加完整 NEE-AT 直接光和 ReSTIR DI 结果会重复计光。用某一盏灯的遮挡比例乘所有灯的和，会让不同颜色和方向的灯共享错误阴影。NRD 不负责生成候选或选择光源。
 
@@ -155,14 +155,14 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 **粗糙表面的色斑**　直接光和间接光共用稀疏路径时，离群样本可能同时影响漫反射和镜面反射。两路 NRD 启用时，在乘回反照率和 F0 前分别读取当前帧的 8 个邻点。两路各自的 `anti_firefly` 控制该路检查，范围取对应 `prepass_radius` 乘以接收面粗糙度。零半径或 NRD 分屏对照会跳过这一步。同一材质和实例的漫射亮度按亮度相似度混合。来自其他材质或实例的邻点须通过额外平面检查，只用于估计色度。镜面始终保留中心点过滤后的亮度。该方法可能减弱细小的彩色反光，不增加历史帧或追踪光线。依据和实验边界见[资料 D1、D2、D14、D15、D20、D21](research-credits.md)与[对照记录](experiments/bistro-hybrid-transport.md)。
 
-**可选 NRD 4.18.0**　[桥接代码](../../build/nrd/bridge.cpp) 分别创建并运行 SIGMA_SHADOW、RELAX_DIFFUSE 和 REBLUR_SPECULAR。每个视图的每路历史独立，按顺序消费输出后复用暂存纹理。设置 `Settings.shadows`、`diffuse`、`specular` 可分别选择 `Denoiser::Off`、`Spatial`（默认）或 `Nrd`。主光没有半影时跳过阴影降噪。没有需要采样的直接漫反射时跳过该路。[NRD 信号指南](https://github.com/NVIDIA-RTX/NRD) · [4.18.0 参数定义](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/Include/NRDSettings.h)
+**可选 NRD 4.18.0**　[桥接代码](../../build/nrd/bridge.cpp) 分别运行 SIGMA_SHADOW、直接漫反射降噪和 REBLUR_SPECULAR。设置 `Settings.shadows`、`diffuse`、`specular` 可分别选择 `Denoiser::Off`、`Spatial` 或 `Nrd`。主方向光的软阴影默认启用 SIGMA，直接漫反射默认启用 NRD REBLUR。`diffuse_filter` 也可指定 `NrdDiffuse::Relax`。同一视图各路历史独立，暂存纹理依次复用。主光角半径为零时跳过阴影降噪。无可采样光源时跳过直接漫反射降噪。[NRD 信号指南](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md) · [4.18.0 参数定义](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/Include/NRDSettings.h)
 
 | 通道 | 输入契约 | 使用位置 |
 | --- | --- | --- |
 | 共享几何 | `IN_VIEWZ` 线性视深、`IN_NORMAL_ROUGHNESS` 按所选编码打包、`IN_MV` 与约定比例和方向一致。前后帧投影、抖动、帧间隔和重置状态一致 | 默认使用不含宿主 HUD 的首交表面。透明薄片的后方漫射可临时使用接收面的引导，镜面降噪前恢复前表面 |
-| SIGMA | 只对主方向光编码二值遮挡与最近不透明遮挡距离。仅部分透光的样本在二值遮挡中视为开放 | 解包后乘回透光系数，避免把半透明表面作为黑色遮挡扩散到邻居 |
+| SIGMA | 主方向光的二值可见性，通过最近遮挡距离与灯的角半径编码半影。背光写零，无遮拦写开放标记 | 解包阴影后只乘主方向光。部分透光的接收点使用采样得到的可见性 |
 | REBLUR Specular | 从镜面信号中移除材质调制，传入线性 HDR 镜面辐射与按视深、粗糙度及 SDK 参数归一化的反射命中距离，写 `IN_SPEC_RADIANCE_HITDIST` | 解包并还原一次镜面调制。保留首段反射命中的距离，区分未采样与天空。不能用影子射线长度、主深度、总路径长度替代 |
-| RELAX Diffuse | 用 `IN_DIFF_RADIANCE_HITDIST` 输入移除反照率的漫射照明与对应命中距离。有级联时可合并间接光，薄片后可使用后方接收面的照明 | 在追踪反射前取回结果，恢复一次材质颜色。级联光已包含在照明中时不再叠加。主光、镜面光与自发光单独合成 |
+| RELAX Diffuse / REBLUR Diffuse | 从 ReSTIR 的直接漫射移除材质调制，写 `IN_DIFF_RADIANCE_HITDIST`。RELAX 用线性 RGB 和绝对命中距离，REBLUR 用 YCoCg 和按视深归一化的距离 | 恢复一次材质响应。级联间接光、主光、镜面光与自发光各自合成 |
 | SRC、透明与大气 | 探针有效性、透射厚度、发光和快速变化覆盖率分别处理 | 使用各自的有效性和反应掩码。透明粒子、体积雾和文字不混入镜面过滤缓冲 |
 
 **独立参数**　`Settings.filters` 包含 82 项用户参数。调用 [`FilterSettings::validate()`](../../src/native/scene3d/sampling/scene/hybrid/filters.rs) 检查范围、历史帧顺序和半径上下限。渲染前会检查全部组，包括暂未启用的组。参数改变后历史重新开始。
@@ -194,7 +194,7 @@ TSR 对静止的同一表面比较当前 3×3 邻域和重投影颜色。亮度�
 
 - 由应用显式提供受信任的绝对路径。FSR 可通过 [安装脚本](../../scripts/ps1/install_fsr.ps1) 构建，将 `TILEINK_FSR_DIR` 指向 DLL 所在目录。Windows Vulkan 使用 `tileink_fsr_vk.dll`，DX12 使用 `amd_fidelityfx_dx12.dll`。
 - 用 `TILEINK_DLSS_SR` 指向 [DLSS 桥](../../build/dlss/sr.cpp)。混合管线只请求一次 DLAA 或超分。帧生成不在此设置内。
-- 需要 NRD 时，在本机准备许可允许使用的 v4.18.0 源码及其依赖，按 [CMake 配置](../../build/nrd/CMakeLists.txt) 编译。示例为 `cmake -S build/nrd -B target/nrd-bridge -DNRD_SDK=<本机路径>`，再运行 `cmake --build target/nrd-bridge --config Release --target tileink_nrd`，用 `TILEINK_NRD` 指向 ABI 5 的 `tileink_nrd.dll` 绝对路径。旧版 ABI 3 可用默认阴影与反射，ABI 4 增加默认漫反射。缺少兼容库或旧库不支持所选非默认参数时，受影响的通道回退到内置空间滤波，已关闭的通道保持关闭。可从 `report()` 核对实际选择。SDK、库和生成的着色器均不随仓库分发。
+- 需要 NRD 时，在本机准备许可允许使用的 v4.18.0 源码及其依赖，按 [CMake 配置](../../build/nrd/CMakeLists.txt) 编译。示例为 `cmake -S build/nrd -B target/nrd-bridge -DNRD_SDK=<本机路径>`，再运行 `cmake --build target/nrd-bridge --config Release --target tileink_nrd`，用 `TILEINK_NRD` 指向 `tileink_nrd.dll` 的绝对路径。ABI 3 支持默认阴影与反射，ABI 4 增加默认 RELAX，ABI 5 支持参数，ABI 6 增加漫反射 REBLUR。缺少兼容库或 ABI 支持时，该通道使用内置空间滤波。`report()` 提供实际使用的算法。SDK、库和生成的着色器均不随仓库分发。
 - 借用 Vulkan 设备时通过 `NativeContext::from_vulkan_with_rendering` 单独声明实际启用的光追和图形功能。计算设备可在不启用光追扩展时使用软件求交。光栅图元 ID 需要 graphics 队列与 geometryShader。降噪需要扩展格式与相应存储写入，FSR 还需要启用 16 位运算、两项 KHR 内存扩展及其入口。旧导入方式不会自动推断这些能力。
 
 ## 5. 落地顺序和验收
@@ -216,4 +216,4 @@ TSR 对静止的同一表面比较当前 3×3 邻域和重投影颜色。亮度�
 
 **回归与性能记录**　光照正确性先用线性 HDR 与同材质的高采样参考对比，分离材质、曝光和采样差异。静态看平均能量、绝对误差和边缘，运动看按运动重投影后的残差、遮挡新露出、停止后恢复时间。对比同一输入和相机，分别记录 DX12、Vulkan 的实际后端、3D GPU、呈现、平均 FPS、P95、Pmax、峰值显存、冷启动与稳定阶段，另报阴影、反射补射和 GI 射线数。没有实测前不承诺帧数。性能实验按[实验记录要求](experiments/README.md)单独开展。
 
-**复查方法**　分别用 `cargo test --release --no-default-features --features vulkan --test sampling_query hybrid_tests:: -- --test-threads=1` 和对应的 `dx12` 命令。可将 `TILEINK_HYBRID_CAPTURE` 指向本机输出目录保留测试截图。设置 `TILEINK_REQUIRE_NATIVE_AA=1`、`TILEINK_REQUIRE_NRD=1` 可要求实走外部运行库，`TILEINK_REQUIRE_RELAX=1` 要求运行 RELAX，`TILEINK_REQUIRE_NRD_CONTROLS=1` 要求应用非默认降噪参数。`TILEINK_REQUIRE_FSR_VERSION=3.1.4` 可限定版本。测试缺少运行库的回退时，将前三个运行库要求设为 `0`，移除参数与版本要求，并隔离本机 DLL 搜索目录。
+**复查方法**　分别用 `cargo test --release --no-default-features --features vulkan --test sampling_query hybrid_tests:: -- --test-threads=1` 和对应的 `dx12` 命令。可将 `TILEINK_HYBRID_CAPTURE` 指向本机输出目录保留测试截图。设置 `TILEINK_REQUIRE_NATIVE_AA=1`、`TILEINK_REQUIRE_NRD=1` 可要求实走外部运行库，`TILEINK_REQUIRE_RELAX=1` 要求运行 RELAX，`TILEINK_REQUIRE_REBLUR_DIFFUSE=1` 要求漫反射 REBLUR，`TILEINK_REQUIRE_NRD_CONTROLS=1` 要求应用非默认降噪参数。`TILEINK_REQUIRE_FSR_VERSION=3.1.4` 可限定版本。测试缺少运行库的回退时，将前三个运行库要求设为 `0`，移除参数与版本要求，并隔离本机 DLL 搜索目录。

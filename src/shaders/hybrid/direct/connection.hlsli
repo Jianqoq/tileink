@@ -249,11 +249,11 @@ Incident key_connection(Patch s,float2 u){
 #if DAYLIGHT_PRIMARY
 // The sky occupies the final emitter range. Keep all earlier ranges,
 // replace its mass by the ambient fraction and return the exact new PDF.
-uint daylight_light(float xi,out float inverse_mass){
+uint daylight_light(float xi,out float inverse_mass,uint skip){
     uint sky_key=LAMPS.x-1u;
     inverse_mass=1;
-    if(sky_key==LAMPS.y)return sky_key;
-    uint prefix=LAMPS.y>0?uint(TI_LOAD(light_distribution,ti_power_at(LAMPS.y-1u)).w):0u;
+    if(sky_key==skip)return sky_key;
+    uint prefix=skip>0?uint(TI_LOAD(light_distribution,ti_power_at(skip-1u)).w):0u;
     uint sky_mass=uint(TI_LOAD(light_distribution,ti_power_at(sky_key)).z);
     uint lights_mass=ti_at_total(light_distribution,LAMPS.x)-prefix-sky_mass;
     uint ambient_mass=max(1u,uint(round(float(sky_mass)*asfloat(settings.features.y))));
@@ -279,7 +279,7 @@ SampleH choose_light(uint2 pixel,uint stream,uint i,out float inv){
     float2 u=sample_square(pixel,stream,i);
     float2 q=sample_square(pixel,stream+1u,i);
 #if DAYLIGHT_PRIMARY
-    uint key=daylight_light(q.x,inv);
+    uint key=daylight_light(q.x,inv,LAMPS.y);
 #else
     uint key=ti_static_draw(light_distribution,LAMPS.x,q.x,inv,LAMPS.y);
 #endif

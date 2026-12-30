@@ -99,7 +99,9 @@ impl LightingTypes {
             Probe(false) | Optics(_, OpticalPass::Unified | OpticalPass::Continue)
         );
         self.daylight &= matches!(pass, GBuffer(_) | Direct(_));
-        if self.daylight || (matches!(pass, Direct(_)) && self.proposals == Proposals::Pool) {
+        if self.daylight
+            || (matches!(pass, GBuffer(_) | Direct(_)) && self.proposals == Proposals::Pool)
+        {
             self.proposals = Proposals::Direct;
         }
         self
@@ -150,7 +152,7 @@ impl Pass {
             Direct(_) => ("shade_lights", "Hybrid spatial ReSTIR and visibility"),
             ShadowSignal => ("pack_shadow", "Hybrid SIGMA input"),
             Ambient(..) => ("surface_shadows", "Hybrid contact and GTAO"),
-            DiffuseSignal => ("pack_diffuse", "Hybrid RELAX input"),
+            DiffuseSignal => ("pack_diffuse", "Hybrid NRD diffuse input"),
             Clear => ("clear_cache", "Split clear"),
             Seed => ("seed_cache", "Split surface allocation"),
             Ascend => ("count_rays", "Split count"),
@@ -413,6 +415,9 @@ fn build(
     if scene {
         source.push_str(shader!("frame/surface"));
         source.push_str(shader!("direct/connection"));
+        if matches!(stage, Direct(_)) {
+            source.push_str(shader!("direct/key_shadow"));
+        }
     }
     if stage.grid() {
         source.push_str(shader!("split/layout"));
@@ -434,7 +439,7 @@ fn build(
     }
     source.push_str(match stage {
         Samples => shader!("direct/presample"),
-        GBuffer(_) | Direct(_) => shader!("direct/resample"),
+        GBuffer(_) | Direct(_) => shader!("direct/restir"),
         ShadowSignal | DiffuseSignal => shader!("reconstruction/lighting"),
         Ambient(..) => shader!("visibility/ambient"),
         Clear | Seed | Ascend | Descend => shader!("split/allocation"),
