@@ -123,6 +123,22 @@ float reflection_pdf_h(Patch s,float3 d){
     return ggx_ndf_h(nh,a2)*smith_exit_h(nv,a2)/(4*nv);
 }
 
+#if DIELECTRIC_RETURN_MIS
+// H50. Choose between the masked interface lobes and include that
+// probability in the reflected solid-angle density on both MIS sides.
+float reflection_probability_h(LobesH lobes){
+    float reflected=ti_luma(lobes.reflection);
+    float transmitted=ti_luma(lobes.transmission);
+    return reflected>0?reflected/(reflected+transmitted):0;
+}
+LobesH incident_interface_h(Patch s,TiInterface face,Incident light){
+    return interface_lobes_h(s,face,unit_h(s.v+light.dir,s.m.n));
+}
+float3 boundary_gloss_h(Patch s,Incident light,LobesH lobes){
+    return light.flux*reflection_pdf_h(s,light.dir)*lobes.reflection;
+}
+#endif
+
 // H11, H25, H35. A secondary light draw chooses one emitter from the
 // non-delta suffix. A BSDF continuation can hit any of them. Use the
 // joint solid-angle PDFs, including each sampled lobe's probability.
@@ -249,6 +265,9 @@ float diffuse_pdf_h(Patch s,float3 d){
 // Draw independently there. The sampling measure is the same as at the lens.
 float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_proposal,float diffuse_proposal,bool keep_both,
                  TiInterface face,TiMedia media,bool in_fog
+#if DIELECTRIC_RETURN_MIS
+                  ,bool sample_boundary,float emitter_draw_weight
+#endif
 #if REFRACTION_PSR
                  ,bool track,inout float confidence,bool split_delta,out float3 exact
 #endif
@@ -262,6 +281,9 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
     // distribution here. Its primary shadow signal owns no secondary light.
     if(KEY_COLOR.w!=0&&!DAYLIGHT_KEY){
         Incident k=key_connection(s,sample_square(pixel,stage+3u,sample_id));
+#if DIELECTRIC_RETURN_MIS
+        if(sample_boundary)k.glossy=boundary_gloss_h(s,k,incident_interface_h(s,face,k));
+#endif
         L+=sum_incident(s,k)*incident_visibility_h(s,k,media,in_fog
 #if REFRACTION_PSR
                                               ,track,confidence
@@ -270,6 +292,9 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
     }
     [loop]for(uint i=0;i<LAMPS.y;++i){
         Incident delta=connection(s,make_sample(i,.5),true);
+#if DIELECTRIC_RETURN_MIS
+        if(sample_boundary)delta.glossy=boundary_gloss_h(s,delta,incident_interface_h(s,face,delta));
+#endif
         float3 radiance=sum_incident(s,delta)*incident_visibility_h(s,delta,media,in_fog
 #if REFRACTION_PSR
                                               ,track,confidence
@@ -281,7 +306,11 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
 #endif
             L+=radiance;
     }
-    if(LAMPS.x>LAMPS.y){
+    if(LAMPS.x>LAMPS.y
+#if DIELECTRIC_RETURN_MIS
+       &&emitter_draw_weight>0
+#endif
+    ){
         float inv;
         SampleH pick=choose_light(pixel,stage,sample_id,inv);
         float pdf;
@@ -290,6 +319,16 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
         // is weighted against the probability of actually drawing it.
         if(diffuse_proposal>0&&pdf>0)
             c.irradiance*=ti_power(pdf/inv,diffuse_proposal*diffuse_pdf_h(s,c.dir));
+#if DIELECTRIC_RETURN_MIS
+        if(sample_boundary){
+            LobesH lobes=incident_interface_h(s,face,c);
+            c.glossy=boundary_gloss_h(s,c,lobes);
+            if(glossy_proposal>0&&pdf>0&&any(c.glossy>0)){
+                float probability=keep_both?1:reflection_probability_h(lobes);
+                c.glossy*=ti_power(pdf/inv,probability*glossy_proposal*reflection_pdf_h(s,c.dir));
+            }
+        }else
+#endif
         if(glossy_proposal>0&&pdf>0&&any(c.glossy>0)){
             bool reflects=true;
             if(s.m.glass>0&&!keep_both){
@@ -300,6 +339,9 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
             }
             if(reflects)c.glossy*=ti_power(pdf/inv,glossy_proposal*reflection_pdf_h(s,c.dir));
         }
+#if DIELECTRIC_RETURN_MIS
+        inv*=emitter_draw_weight;
+#endif
         L+=sum_incident(s,c)*(inv*incident_visibility_h(s,c,media,in_fog
 #if REFRACTION_PSR
                                               ,track,confidence
@@ -390,6 +432,29 @@ void filter_probe_hit(inout Patch hit,Boundary boundary,float distance,float foo
     float alpha=hit.m.rough*hit.m.rough;
     // Limit the regularization to alpha 0.3, and never narrow a lobe.
     hit.m.rough=sqrt(max(alpha,sqrt(min(.09,alpha*alpha+variance))));
+}
+#endif
+
+#if DIELECTRIC_RETURN_MIS
+// H50. At the depth cap a BSDF draw replaces, with equal probability,
+// the continuous light draw. Only endpoints also supported by that light
+// draw belong to this estimate. Do not continue shading another vertex.
+float3 terminal_boundary_light_h(PathH ray,Patch hit,TiInterface face,float2 xi,float footprint){
+    LobesH lobes=split_interface(hit,face,xi);
+    ray.org=hit.x;
+    ray.dir=lobes.bounce;
+    ray.surface=hit.primitive;
+    ray.pdf=float2(reflection_pdf_h(hit,ray.dir),(1-hit.m.back)*saturate(dot(hit.m.n,ray.dir))/PI_H);
+    if(ray.pdf.x<=0||(dot(hit.ng,ray.dir)<=0&&(hit.m.flags&SURFACE_CURVED)==0))return 0;
+    TiHit endpoint;
+    if(!scene_cast(ray,endpoint)){
+        if(LAMPS.w==0||emitter_mass_h(LAMPS.x-1u)<=0)return 0;
+        return 2*lobes.reflection*sky_color(ray.dir)*sky_weight_h(ray);
+    }
+    if(emitter_mass_h(mesh_key_h(endpoint))<=0)return 0;
+    Patch light=decode_hit(endpoint,-ray.dir,footprint);
+    TiVolume volume=ti_volume(ray.medium);
+    return 2*lobes.reflection*ti_beer(volume,endpoint.t,true)*light.m.emit*mesh_weight_h(ray,endpoint);
 }
 #endif
 
@@ -521,6 +586,16 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 }
 #endif
                 float glossy_proposal=bounce&&hit.m.rough>0?1-matte_proposal:0;
+#if DIELECTRIC_RETURN_MIS
+                bool sample_boundary=a.crossed_clear&&a.diffuse_events>0u&&
+                    hit.m.rough>0&&hit.m.glass>0&&(hit.m.flags&(SURFACE_SHEET|SURFACE_OPEN))==0;
+                bool terminal_boundary=sample_boundary&&!bounce&&face.op==2u&&
+                    LAMPS.x>LAMPS.y&&!in_fog;
+                sample_boundary=sample_boundary&&(bounce||terminal_boundary);
+                bool terminal_reflection=terminal_boundary&&sample_square(p,dim+7u,FRAME_NO).x<.5;
+                float emitter_draw_weight=terminal_boundary?(terminal_reflection?0:2):1;
+                if(terminal_boundary)glossy_proposal=1;
+#endif
                 float diffuse_draws=1;
 #if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
                 if(a.split_diffuse&&!next_extra&&matte_proposal>0&&a.diffuse_events==0u)
@@ -530,8 +605,19 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #if REFRACTION_PSR
                     float3 exact;
 #endif
+                    bool reflect_proposal=keep_both;
+#if DIELECTRIC_RETURN_MIS
+                    reflect_proposal=reflect_proposal||terminal_boundary;
+                    if(terminal_reflection){
+                        float2 xi=sample_square(p,dim+4u,FRAME_NO);
+                        add_return_h(result,a,a.weight*terminal_boundary_light_h(a,hit,face,xi,footprint),true);
+                    }
+#endif
                     add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
-                                                             diffuse_draws*matte_proposal,keep_both,face,a.medium,in_fog
+                                                             diffuse_draws*matte_proposal,reflect_proposal,face,a.medium,in_fog
+#if DIELECTRIC_RETURN_MIS
+                                                             ,sample_boundary,emitter_draw_weight
+#endif
 #if REFRACTION_PSR
                                                              ,a.guided&&a.diffuse_events==0u&&TI_RAW(55u).w!=0u,result.confidence,
                                                              a.guided&&psr.mirror,exact
@@ -570,6 +656,14 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     float2 xi=sample_square(p,dim+4u,FRAME_NO);
                     LobesH lobes=split_interface(hit,face,xi);
                     bool transmission=any(lobes.transmission>0);
+#if DIELECTRIC_RETURN_MIS
+                    float branch_probability=1;
+                    if(sample_boundary&&!keep_both){
+                        float reflected=reflection_probability_h(lobes);
+                        transmission=sample_square(p,dim+7u,FRAME_NO).x>=reflected;
+                        branch_probability=transmission?1-reflected:reflected;
+                    }
+#endif
                     if(hit.m.rough>0)result.exact=false;
                     // Preserve the first nonzero internal return. A matching
                     // exit is free in the layer budget but consumes depth.
@@ -607,6 +701,10 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #endif
                         a.pdf.x*=1-matte_proposal;
                         a.weight/=1-matte_proposal;
+#if DIELECTRIC_RETURN_MIS
+                        a.pdf.x*=branch_probability;
+                        a.weight/=branch_probability;
+#endif
                         continue;
                     }
                 }

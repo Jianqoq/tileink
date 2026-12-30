@@ -846,13 +846,13 @@ mod tests {
 
     #[test]
     fn hybrid_refraction_coverage_compiles_for_both_traversals() {
-        for software in [true, false] {
+        for (software, opacity) in [(false, false), (true, false), (false, true), (true, true)] {
             let layout = Layout {
                 meshes: 2,
                 software,
-                pages: 1,
+                pages: if opacity { 1 } else { 0 },
                 masks: 1,
-                opacity: true,
+                opacity,
                 transport_masks: true,
                 ..Layout::default()
             };

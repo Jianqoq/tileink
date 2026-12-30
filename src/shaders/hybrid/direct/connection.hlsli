@@ -5,9 +5,20 @@ struct SampleH {
     uint light;
     float2 uv;
 };
+// The light connection and the BSDF ray must see the same occluders.
+// Thin-sheet transmission, fractional coverage and NEE exclusions can
+// give the two techniques different visibility domains.
+#if STAGE_trace_optical && CLOSED_MEDIA && defined(TI_OPAQUE_SCENE) && !HY_SHEET_GUIDES && !TI_NEE_EXCLUSIONS
+#define DIELECTRIC_RETURN_MIS 1
+#else
+#define DIELECTRIC_RETURN_MIS 0
+#endif
 struct Incident {
     float3 irradiance;
     float3 glossy;
+#if DIELECTRIC_RETURN_MIS
+    float3 flux;
+#endif
     float3 dir;
     float distance;
     uint2 end;
@@ -28,6 +39,9 @@ Incident evaluate_connection(Patch s,float3 dir,float3 flux,float t,uint2 end,bo
     float cos_shading=dot(s.m.n,dir);
     if(cos_shading*cos_base<=0 && (s.m.flags&SURFACE_CURVED)==0)return result;
     result.dir=dir;
+#if DIELECTRIC_RETURN_MIS
+    result.flux=flux;
+#endif
     result.distance=t;
     result.end=end;
     result.irradiance=flux*diffuse_response(s.m,cos_shading)/PI_H;
