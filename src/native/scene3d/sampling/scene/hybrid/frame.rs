@@ -6,7 +6,7 @@ use super::{
     invalid, pbr,
     probes::Grid,
     program::{LightingTypes, OpticalPass, Pass, Programs, Proposals, SurfaceLayout},
-    reconstruction::Reconstruction,
+    reconstruction::{OpticalCoverage, Reconstruction},
     view::History,
 };
 use crate::native::runtime::reconstruction::nrd_sdk::Signal;
@@ -141,6 +141,8 @@ pub(super) struct Pipeline {
     filters: denoise::Filters,
     pub active: [Denoiser; 3],
     pub aa: Reconstruction,
+    casters: super::shadow_motion::Casters,
+    confidence: Option<NativeTexture>,
 }
 
 // A frame borrows the live geometry and light table by handle only. The
@@ -223,7 +225,10 @@ impl Frame<'_> {
         args: &[Res],
         target: &NativeTexture,
     ) -> Result<Res> {
-        let dims = if matches!(pass, Pass::Temporal | Pass::Reconstructed | Pass::Samples) {
+        let dims = if matches!(
+            pass,
+            Pass::Temporal | Pass::Reconstructed(_) | Pass::Samples
+        ) {
             target.size
         } else {
             self.size
@@ -240,16 +245,27 @@ impl Frame<'_> {
         nrd: &denoise::Filters,
         bindings: Option<&denoise::Bindings>,
         signal: Signal,
+        confidence: Option<Res>,
     ) -> Result<Res> {
         let t = bindings.ok_or_else(|| invalid("NRD has no active guide set"))?;
         let [motion, normals, depth] = t.guides;
-        let mut args = [t.input; 9];
-        let count = src.len() + 4;
+        let mut args = [t.input; 10];
+        let mut count = src.len() + 4;
         args[..src.len()].copy_from_slice(src);
         args[src.len()..count].copy_from_slice(&[motion, normals, depth, t.input]);
+        if let Some(guide) = confidence {
+            args[count] = guide;
+            count += 1;
+        }
         self.multi(b, pass, &args[..count])?;
-        nrd.record(b, bindings, signal)?
-            .ok_or_else(|| invalid("missing requested NRD output"))
+        nrd.record(
+            b,
+            bindings,
+            signal,
+            confidence,
+            matches!(pass, Pass::Resolve(true, true, ..)),
+        )?
+        .ok_or_else(|| invalid("missing requested NRD output"))
     }
     fn integrate(
         &mut self,
@@ -320,6 +336,8 @@ impl Pipeline {
             filters: denoise::Filters::default(),
             active: [Denoiser::Off; 3],
             aa: Reconstruction::default(),
+            casters: super::shadow_motion::Casters::default(),
+            confidence: None,
         })
     }
     pub fn output(&self) -> &NativeTexture {
@@ -344,6 +362,7 @@ impl Pipeline {
             + self.peak_scratch
             + self.aa.bytes()
             + self.filters.bytes()
+            + self.confidence.as_ref().map_or(0, |t| bytes(t) / 4)
     }
     fn ensure(
         &mut self,
@@ -463,6 +482,25 @@ impl Pipeline {
                 }
             }
         }
+        let track_shadows = psr;
+        let casters = if track_shadows {
+            self.casters.update(input.world, input.previous.is_some())?
+        } else {
+            None
+        };
+        let changed_shadows = casters.as_ref().is_some_and(|(_, b)| !b.is_empty());
+        if let Some((_, boxes)) = &casters
+            && changed_shadows
+        {
+            uniforms.raw[55][2] = uniforms.raw.len() as u32;
+            uniforms.raw[55][3] = boxes.len() as u32;
+            for bounds in boxes {
+                uniforms.raw.extend([
+                    bounds.low.extend(0.).to_array().map(f32::to_bits),
+                    bounds.high.extend(0.).to_array().map(f32::to_bits),
+                ]);
+            }
+        }
         let surfaces = self
             .surfaces
             .as_mut()
@@ -546,6 +584,7 @@ impl Pipeline {
                 &self.filters,
                 bindings.as_ref(),
                 Signal::Penumbra,
+                None,
             )?);
         }
         let visibility = frame.run(
@@ -563,6 +602,7 @@ impl Pipeline {
                 &self.filters,
                 bindings.as_ref(),
                 cfg.diffuse_filter.signal(),
+                None,
             )?);
         }
         if let Some(gi) = &self.gi {
@@ -577,7 +617,8 @@ impl Pipeline {
             &lighting,
             &self.base,
         )?;
-        let color = if let (Some(o), Some(options)) = (&self.optics, cfg.reflections) {
+        let optics = self.optics.as_ref().zip(cfg.reflections);
+        let (color, refraction) = if let Some((o, options)) = optics {
             let screen = options.screen_steps > 0;
             let split = !layout.software && palette.has_glass;
             let reflect = if split {
@@ -591,7 +632,7 @@ impl Pipeline {
             let (reflected, transmitted, target) = if split {
                 let reflected = frame.run(
                     &mut b,
-                    Pass::Optics(screen, reflect, false),
+                    Pass::Optics(screen, reflect, false, false),
                     &optical_input,
                     &o.reflected,
                 )?;
@@ -605,6 +646,18 @@ impl Pipeline {
                 let previous = prior_pose.map(|t| b.import_texture(t)).transpose()?;
                 optics_args.extend([out, previous.unwrap_or(base)]);
             }
+            // PSR requires NRD, so its optical pass can reuse the unused spatial resolve texture.
+            let coverage = if let Some(psr) = psr_out.filter(|_| {
+                cfg.temporal()
+                    && input.output_size == size
+                    && OpticalCoverage::enabled(cfg.anti_aliasing)
+            }) {
+                let receivers = b.overwrite_texture(&o.resolved)?;
+                optics_args.push(receivers);
+                Some(OpticalCoverage { psr, receivers })
+            } else {
+                None
+            };
             let traced = frame.run(
                 &mut b,
                 Pass::Optics(
@@ -615,6 +668,7 @@ impl Pipeline {
                         reflect
                     },
                     psr,
+                    coverage.is_some(),
                 ),
                 &optics_args,
                 target,
@@ -622,30 +676,45 @@ impl Pipeline {
             let reflected = reflected.unwrap_or(traced);
             let transmitted = transmitted.unwrap_or(traced);
             let nrd = specular == Denoiser::Nrd;
+            let confidence = if changed_shadows && super::denoise::supports_confidence() {
+                if self.confidence.as_ref().is_none_or(|t| t.size != size) {
+                    self.confidence = Some(device.context.create_texture_format(
+                        size,
+                        1,
+                        false,
+                        crate::ShaderTextureFormat::R32Float,
+                    )?);
+                }
+                Some(b.overwrite_texture(self.confidence.as_ref().unwrap())?)
+            } else {
+                None
+            };
             let clean = if nrd {
                 let mut signal = vec![receivers, g, reflected, transmitted];
                 signal.extend(psr_out);
                 frame.signal(
                     &mut b,
-                    Pass::Resolve(true, psr),
+                    Pass::Resolve(true, psr, changed_shadows, confidence.is_some()),
                     &signal,
                     &self.filters,
                     bindings.as_ref(),
                     Signal::Specular,
+                    confidence,
                 )?
             } else {
                 frame.run(
                     &mut b,
-                    Pass::Resolve(false, false),
+                    Pass::Resolve(false, false, false, false),
                     &[receivers, g, reflected],
                     &o.resolved,
                 )?
             };
             let mut composition = vec![receivers, g, base, reflected, transmitted, clean];
             composition.extend(psr_out);
-            frame.run(&mut b, Pass::Compose(nrd, psr), &composition, &o.color)?
+            let color = frame.run(&mut b, Pass::Compose(nrd, psr), &composition, &o.color)?;
+            (color, coverage)
         } else {
-            base
+            (base, None)
         };
         self.aa.record(
             device,
@@ -653,10 +722,16 @@ impl Pipeline {
             &mut frame,
             input,
             [receivers, g, color, old.unwrap_or(g)],
-            None,
+            refraction,
         )?;
         let job = b.submit()?;
         jobs.push(job.measured("Hybrid lighting", start, 0));
+        if let Some((next, _)) = casters {
+            self.casters = next;
+        } else if !track_shadows {
+            self.casters = super::shadow_motion::Casters::default();
+            self.confidence = None;
+        }
         surfaces.advance();
         Ok(())
     }

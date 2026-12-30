@@ -16,6 +16,16 @@ struct Boundary {
 #endif
 };
 
+// Shared by planar PSR and subpixel visibility queries.
+bool psr_interface_h(Patch s,Boundary b){
+    return s.m.rough==0 && b.dispersion==0 && b.volume.rate==0 &&
+        (s.m.flags&(SURFACE_CURVED|SURFACE_SHEET|SURFACE_OPEN))==0u &&
+        dot(s.m.n,s.ng)>0.99999;
+}
+float coverage_receiver_key_h(uint object,bool enclosed){
+    return (enclosed?-1.:1.)*float(object+1u);
+}
+
 TiHit primary_hit(uint2 p){
     TiHit h=(TiHit)0;
     float4 id=receiver(p,1);

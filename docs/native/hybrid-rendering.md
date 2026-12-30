@@ -157,6 +157,10 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 **可选 NRD 4.18.0**　[桥接代码](../../build/nrd/bridge.cpp) 分别运行 SIGMA_SHADOW、直接漫反射降噪和 REBLUR_SPECULAR。设置 `Settings.shadows`、`diffuse`、`specular` 可分别选择 `Denoiser::Off`、`Spatial` 或 `Nrd`。主方向光的软阴影默认启用 SIGMA，直接漫反射默认启用 NRD REBLUR。`diffuse_filter` 也可指定 `NrdDiffuse::Relax`。同一视图各路历史独立，暂存纹理依次复用。主光角半径为零时跳过阴影降噪。无可采样光源时跳过直接漫反射降噪。[NRD 信号指南](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md) · [4.18.0 参数定义](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/Include/NRDSettings.h)
 
+清玻璃后的光学 REBLUR 按接收点所在的介质分开滤波。当阴影线段可能穿过移动遮挡体的前后包围盒时，降低这条光学信号的历史可信度。更新现有 CMake 构建目录时，用 `-DNRD_SUPPORTS_HISTORY_CONFIDENCE=ON` 编译对应的 SDK 功能。旧桥通过常规运动引导拒绝受影响的历史。 [清玻璃光路边界与移动遮挡](experiments/hybrid-refraction-shadow-history.md)
+
+原生 DLAA 在折射接收面与透明表面运动冲突的清玻璃边界计算四个子像素的可见性。按命中比例合成同一接收面的当帧着色，匹配不到时沿用原来的当帧像素。光学 REBLUR 和 DLAA 各执行一次。[局部折射覆盖](experiments/hybrid-refraction-coverage.md)
+
 | 通道 | 输入契约 | 使用位置 |
 | --- | --- | --- |
 | 共享几何 | `IN_VIEWZ` 线性视深、`IN_NORMAL_ROUGHNESS` 按所选编码打包、`IN_MV` 与约定比例和方向一致。前后帧投影、抖动、帧间隔和重置状态一致 | 默认使用不含宿主 HUD 的首交表面。透明薄片的后方漫射可临时使用接收面的引导，镜面降噪前恢复前表面 |

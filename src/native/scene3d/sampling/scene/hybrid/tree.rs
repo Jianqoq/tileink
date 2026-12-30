@@ -12,7 +12,7 @@ pub(super) struct Box3 {
 }
 
 impl Box3 {
-    fn union(self, other: Self) -> Self {
+    pub(super) fn union(self, other: Self) -> Self {
         Self {
             low: self.low.min(other.low),
             high: self.high.max(other.high),

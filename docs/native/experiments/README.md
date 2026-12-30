@@ -24,6 +24,10 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 展柜内部和玻璃后方漫反射缺光、双后端参考对比 | [闭合玻璃后的漫反射照明](hybrid-vitrine-transport.md) |
 | 清玻璃后方的接收面重建、灯影和接触阴影 | [清玻璃 PSR](hybrid-refraction-psr.md) |
 | 移动清玻璃后的窄条颗粒、磨砂透射轮廓和斑点 | [展柜边缘颗粒与磨砂透射](hybrid-vitrine-edges.md) |
+| 清玻璃移动时的球下阴影、接缝及 DLAA 引导 | [清玻璃移动接缝与阴影](hybrid-vitrine-display-guides.md) |
+| 清玻璃介质边界与移动遮挡的光学历史 | [光路边界与移动遮挡](hybrid-refraction-shadow-history.md) |
+| 原生 DLAA 下移动清玻璃的边缘覆盖与颗粒 | [局部折射覆盖](hybrid-refraction-coverage.md) |
+| 清玻璃的浅矩形和嵌套水槽中的透射断线 | [折射重建](hybrid-refraction-reconstruction.md) |
 | 主方向光 SIGMA、其余光源 ReSTIR DI、直接漫反射降噪对照 | [直接光分流与降噪](hybrid-direct-filters.md) |
 | 混合光追单面灯 SIGMA、解析照明和局部半影 | [单面灯阴影](hybrid-panel-sigma.md) |
 | 混合光追面灯半影固定斑块、联合选灯和灯面采样 | [半影拆层与三维提议](hybrid-panel-penumbra.md) |

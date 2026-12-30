@@ -59,6 +59,8 @@ struct Library {
     _guard: libloading::Library,
     create: unsafe extern "C" fn(&Device, u32, u32, Signal) -> *mut c_void,
     record: unsafe extern "C" fn(*mut c_void, &Frame, u32, u32, usize, *const u64) -> bool,
+    record_confidence:
+        Option<unsafe extern "C" fn(*mut c_void, &Frame, u32, u32, usize, *const u64) -> bool>,
     destroy: unsafe extern "C" fn(*mut c_void),
 }
 
@@ -94,6 +96,7 @@ fn library() -> Option<&'static Library> {
                     version,
                     create: *lib.get(b"tileink_nrd_create").ok()?,
                     record: *lib.get(b"tileink_nrd_record").ok()?,
+                    record_confidence: lib.get(b"tileink_nrd_record_confidence").ok().map(|f| *f),
                     destroy: *lib.get(b"tileink_nrd_destroy").ok()?,
                     _guard: lib,
                 })
@@ -130,6 +133,10 @@ pub(crate) fn available(signal: Signal, controls: &NrdSettings) -> bool {
     library().is_some_and(|api| supported(api.version, signal, controls))
 }
 
+pub(crate) fn supports_confidence() -> bool {
+    library().is_some_and(|api| api.record_confidence.is_some())
+}
+
 pub(super) struct Denoiser {
     api: &'static Library,
     handle: NonNull<c_void>,
@@ -152,12 +159,20 @@ impl Denoiser {
         [w, h]: [u32; 2],
         command: usize,
         images: &[u64],
+        confidence: bool,
     ) -> Result<()> {
-        if images.len() >= FORMATS.len()
+        let record = if confidence {
+            self.api
+                .record_confidence
+                .ok_or("NRD history confidence unavailable")?
+        } else {
+            self.api.record
+        };
+        if images.len() >= FORMATS.len() + usize::from(confidence)
             // SAFETY: runtime/compute verifies all five image extents and formats.
             // Native image views, if present, follow the five raw image handles.
             && unsafe {
-                (self.api.record)(self.handle.as_ptr(), frame, w, h, command, images.as_ptr())
+                record(self.handle.as_ptr(), frame, w, h, command, images.as_ptr())
             }
         {
             Ok(())

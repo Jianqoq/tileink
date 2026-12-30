@@ -74,6 +74,7 @@ mod frame;
 mod probes;
 mod program;
 mod reconstruction;
+mod shadow_motion;
 mod uniforms;
 mod view;
 pub use view::Renderer;

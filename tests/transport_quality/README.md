@@ -68,7 +68,7 @@ try {
 
 混合光追的相机光学路径也限制为 6 次反射或折射。进入、水箱内全反射和出射分别计次，透射层数保持原值。它仅约束连续光学事件，不等于混合光追计算了 6 次漫反射。见[验证记录](../../docs/native/snapshot-review.md#matched-optical-depth-at-grazing-angles)。
 
-首批使用 Blender 5.3.1、RTX 4090、OptiX、Cycles 8192 SPP，固定种子 17，6 次反弹，关闭自适应和运动模糊。Open Image Denoise 使用高质量、精确预过滤、颜色、反照率和法线。参考图包含降噪处理，不能作为无偏的辐射度测量。首次生成需要带 OptiX 和 OIDN 的 Blender。
+首批使用 Blender 5.3.1、RTX 4090、OptiX、Cycles 8192 SPP，固定种子 17，6 次反弹，关闭自适应和运动模糊。Open Image Denoise 使用高质量、精确预过滤、颜色、反照率和法线。参考图包含降噪处理，不能作为无偏的辐射度测量。首次生成需要带 OptiX 和 OIDN 的 Blender。 [Blender 5.3 Cycles 采样与降噪](https://docs.blender.org/manual/en/5.3/render/cycles/render_settings/sampling.html)
 
 Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点、法线、材质描述、灯和目标相机。两端光照模型可能有差异。统一在 Rust 内把线性 RGB 按固定曝光逐通道压缩为 `x / (1 + x)`，再编码为 sRGB。1920 × 1080 原生分辨率。大气用例调用独立的 PBR 天空路径，采用默认显示变换。Cycles 大气使用同一太阳方向下的独立天空模型，适合比较天空、地平线与散射响应。取 30 帧预热后的静止帧、连续移动 6 帧的到达帧或切镜后的第一帧。移动对照只检查到达时的重建，不能代替逐帧闪烁测试。
 
@@ -104,6 +104,8 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | mirror_object_start、mirror_object_mid、mirror_object_end | 相机固定，物体沿镜后视线移动。比较倒影位置、背景细线与拖影 |
 | mirror_rail_disocclusion | 前景细栏杆扫过镜面边缘，检查最后一帧刚露出的镜面条纹是否带拖影 |
 | water_entry_air、water_entry_wall、water_entry_submerged | 视点依次位于玻璃水槽外、玻璃层内和水中。检查嵌套介质、折射和透射 |
+| refraction_white_sphere_motion | 一颗漫反射白球和一面平面清玻璃。相机与白球在六步中相对移动，检查到达帧的球面有没有矩形亮度断层 |
+| refraction_water_backdrop_stripe | 视点停在玻璃与水之间。两块发光板中间的暗竖条应沿蓝球轮廓连续，检查确定性透射和随机回返是否正确合成 |
 | water_total_internal、glass_caustic | 水下斜视跨越全反射临界角。另用透明球和彩色光检查焦散 |
 | glass_prism、glass_dispersion、glass_absorption_depth | 无色散时白线的折射位移，开启色散时 RGB 的相对位置，以及相同材质在三种厚度下的吸收。Cycles 色散参考采用三个独立折射率的 RGB 近似 |
 | glass_dispersion_caustic | 从侧上方斜俯看。白光经狭缝照进透明三棱镜，在漫反射地面形成色散焦散。参考图使用 Cycles 5.3 Principled BSDF 的透射色散 |

@@ -72,6 +72,15 @@ float4 project_h(float4 v,uint row){
 float2 raster_h(float4 clip){
     return (clip.xy/clip.w*float2(.5,-.5)+.5)*float2(SIZE);
 }
+void optical_ray_h(float2 pixel,uint matrix,out float3 org,out float3 dir,out float far_t){
+    float2 ndc=(pixel/float2(SIZE)*2-1)*float2(1,-1);
+    float4 a=project_h(float4(ndc,0,1),matrix);
+    float4 b=project_h(float4(ndc,1,0),matrix);
+    org=a.xyz/a.w;
+    float3 span=b.xyz-org*b.w;
+    dir=normalize(span);
+    far_t=b.w==0?INF_H:length(span)/abs(b.w);
+}
 float3 camera_dir(uint2 p){
     float2 uv=(float2(p)+.5)/float2(SIZE);
     float2 ndc=(uv*2-1)*float2(1,-1);

@@ -1026,6 +1026,58 @@ fn vitrines(out: &mut Vec<Case>) {
     }
 }
 
+fn refraction_reconstruction(out: &mut Vec<Case>) {
+    // H41. A moving view across one smooth pane makes the white receiver
+    // and the pane disagree in screen motion. The shelf and back panel
+    // provide the occlusion edges visible beside the sphere.
+    let mut sphere = Case::new("refraction_white_sphere_motion");
+    sphere.shift = 0.48;
+    sphere.travel = -0.35;
+    sphere.sky = [0.046, 0.053, 0.078];
+    sphere.panel([0., 0., -0.9], 5.4, 3.25, [0.055, 0.2, 0.24], Matte);
+    sphere.add(
+        block(vec3(0., -0.96, 0.), vec3(4.6, 0.16, 1.7)),
+        [0.5; 3],
+        Matte,
+        0.,
+    );
+    sphere.add(ball(vec3(0.22, -0.42, 0.), 0.51), WHITE, Matte, 0.);
+    sphere.objects[2].motion = [-0.22, 0.08, 0.];
+    sphere.add(
+        quad(vec3(0., 0.98, 0.05), 0.58 * X, 0.58 * Z),
+        [5.6, 4.9, 4.4],
+        Emit,
+        0.,
+    );
+    sphere.add(
+        block(Vec3::ZERO, vec3(4.18, 2.66, 1.48)),
+        [1.; 3],
+        Solid,
+        0.,
+    );
+    out.push(sphere);
+
+    // H41. Stop between the front faces of the glass and water. A
+    // background seam passes the blue sphere and shares the transmitted
+    // signal with its stochastic return from an internal reflection.
+    let mut stripe = Case::new("refraction_water_backdrop_stripe");
+    stripe.capture_step = Some(5);
+    stripe.travel = -4.8;
+    stripe.sky = [0.09, 0.15, 0.22];
+    stripe.add(block(Vec3::ZERO, vec3(4.8, 3.1, 2.2)), [1.; 3], Solid, 0.);
+    stripe.add(
+        block(Vec3::ZERO, vec3(4.58, 2.90, 1.86)),
+        [1.; 3],
+        Water,
+        0.,
+    );
+    stripe.add(ball(vec3(0.54, -0.1, -0.52), 0.20), BLUE, Matte, 0.);
+    stripe.panel([0.53, 0., -1.74], 0.48, 2.55, [0.14, 0.33, 0.51], Emit);
+    stripe.panel([1.06, 0., -1.74], 0.48, 2.55, [0.55, 0.72, 0.88], Emit);
+    stripe.point([0., 0.55, -0.36], [2.2, 2., 1.8]);
+    out.push(stripe);
+}
+
 fn nested_water(out: &mut Vec<Case>) {
     for (name, step) in [
         ("water_entry_air", 0),
@@ -1341,6 +1393,7 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
     ("glass", |out| {
         windows(out);
         vitrines(out);
+        refraction_reconstruction(out);
         nested_water(out);
         glass_optics(out);
     }),

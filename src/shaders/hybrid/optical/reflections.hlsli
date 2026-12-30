@@ -15,7 +15,13 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
 #if REFRACTION_PSR
     ,out float4 guided,out float4 guide
 #endif
+#if RECORD_REFRACTION_RECEIVER
+    ,out float4 coverage_receiver
+#endif
 ){
+#if RECORD_REFRACTION_RECEIVER
+    coverage_receiver=0;
+#endif
 #if REFRACTION_PSR
     guided=0;guide=0;
     PsrPathH psr=(PsrPathH)0;
@@ -32,10 +38,20 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
         ,psr
 #endif
     );
+#if RECORD_REFRACTION_RECEIVER
+    coverage_receiver=record.coverage_receiver;
+#endif
 #if REFRACTION_PSR
     guide=record.guide;
     if(guide.z>0){
         guided=float4(record.guided,record.guide_distance>0?record.guide_distance:65504.);
+        return float4(record.radiance,record.confidence);
+    }
+    // H41. A smooth transmission can return a sharp emitter and a
+    // stochastic internal path even without an eligible PSR receiver.
+    // Keep their sum partitioned and mark the fallback guide in alpha.
+    if(transmission&&s.m.rough==0&&record.diffuse_receiver){
+        guided=float4(record.guided,-1);
     }else{
         record.radiance+=record.guided;
     }
@@ -49,6 +65,9 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
 }
 void trace_optical(uint2 p){
     float4 mirror=0,glass=0;
+#if RECORD_REFRACTION_RECEIVER
+    float4 coverage_receiver=0;
+#endif
 #if REFRACTION_PSR
     float4 guided=0,guide=0;
 #if !CONTINUE_GLASS
@@ -76,6 +95,9 @@ void trace_optical(uint2 p){
                 float4 value=optical_h(p,s,info,lobes,band,false,89u
 #if REFRACTION_PSR
                     ,unused_signal,unused_guide
+#endif
+#if RECORD_REFRACTION_RECEIVER
+                    ,coverage_receiver
 #endif
                 );
 #if PRISM
@@ -114,6 +136,9 @@ void trace_optical(uint2 p){
                     float4 ray=optical_h(p,s,info,sample_lobes,band,true,stream
 #if REFRACTION_PSR
                         ,guided,guide
+#endif
+#if RECORD_REFRACTION_RECEIVER
+                        ,coverage_receiver
 #endif
                     );
                     if(strata==1u){
@@ -159,6 +184,9 @@ void trace_optical(uint2 p){
 #if REFRACTION_PSR
     psr_out[p]=guided;
     psr_out[p+uint2(0,SIZE.y)]=guide;
+#endif
+#if RECORD_REFRACTION_RECEIVER
+    coverage_receivers_out[p]=coverage_receiver;
 #endif
 #if CONTINUE_GLASS
     dst[p]=glass;

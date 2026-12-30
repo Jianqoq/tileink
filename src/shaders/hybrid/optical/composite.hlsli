@@ -13,7 +13,7 @@ float4 refraction_guide_h(uint2 p){
     return TI_LOAD(optical_psr,p+uint2(0,SIZE.y));
 }
 float3 refraction_normal_h(float packed){
-    uint code=uint(packed);
+    uint code=uint(packed<0?-packed-1:packed);
     float2 oct=float2(code&4095u,code>>12u)*(2./4095.)-1;
     float3 n=float3(oct,1-dot(1,abs(oct)));
     if(n.z<0)n.xy=(1-abs(n.yx))*lerp(-1,1,step(0,n.xy));
@@ -78,12 +78,34 @@ float3 reconstruct_h(uint2 p,SurfaceH m,float4 original){
     }
     return weight>0?glossy_weight(m)*(sum/weight):original.rgb;
 }
+#if OPTICAL_SHADOW_MOTION
+float refraction_confidence_h(uint2 p,float4 guide,float initial){
+    float c=initial;
+    if(c==0)return c;
+    float3 n=refraction_normal_h(guide.w);
+    float extent=max(2*pixel_width(guide.z),.01*guide.z);
+    [unroll]for(int y=-1;y<=1;++y){
+        [unroll]for(int x=-1;x<=1;++x){
+            uint2 q=uint2(clamp(int2(p)+int2(x,y),0,int2(SIZE)-1));
+            float4 other=refraction_guide_h(q);
+            if(other.z>0&&abs(other.z-guide.z)<=extent&&
+               (other.w<0)==(guide.w<0)&&dot(n,refraction_normal_h(other.w))>.9){
+                c=min(c,TI_LOAD(transmitted,q).w);
+            }
+        }
+    }
+    return c;
+}
+#endif
 void prepare_reflections(uint2 p){
     SurfaceH m=surface_h(p);
     float4 data=TI_LOAD(reflected,p);
 #if EXTERNAL
     float3 response=glossy_weight(m);
     float4 through=TI_LOAD(transmitted,p);
+#if HAVE_CONFIDENCE_OUT
+    hy_confidence_out[p]=1;
+#endif
 #if REFRACTION_PSR
     float4 guide=refraction_guide_h(p);
     if(guide.z>0){
@@ -94,7 +116,16 @@ void prepare_reflections(uint2 p){
         m.n=refraction_normal_h(guide.w);
         m.rough=roughness;
         m.glass=0;
-        guides_h(p,m,guide.xy);
+#if OPTICAL_SHADOW_MOTION
+        float confidence=refraction_confidence_h(p,guide,through.w);
+#if HAVE_CONFIDENCE_OUT
+        hy_confidence_out[p]=confidence;
+#else
+        // Older NRD bridges can reject unsafe history through their MV input.
+        if(confidence==0)guide.xy=2;
+#endif
+#endif
+        guides_h(p,m,guide.xy,guide.w<0?3u:0u);
         hy_signal_out[p]=reblur_signal(stochastic.rgb/response,stochastic.w,m.depth,m.rough);
         return;
     }
@@ -104,7 +135,12 @@ void prepare_reflections(uint2 p){
         float roughness;
         response=optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),roughness);
         m.rough=roughness;
-        data.rgb=(include_reflection?data.rgb:0)+through.rgb;
+        float3 noisy=through.rgb;
+#if REFRACTION_PSR
+        float4 partition=TI_LOAD(optical_psr,p);
+        if(partition.w<0)noisy=partition.rgb;
+#endif
+        data.rgb=(include_reflection?data.rgb:0)+noisy;
         float r=include_reflection?abs(data.w):0,t=transmission_distance_h(abs(through.w));
         data.w=r<=0?t:t<=0?r:min(r,t);
     }
@@ -122,6 +158,9 @@ void combine_layers(uint2 p){
     float3 r=raw.rgb;
     float4 through=TI_LOAD(transmitted,p);
     float3 t=through.rgb;
+#if REFRACTION_PSR
+    float4 fallback=TI_LOAD(optical_psr,p);
+#endif
     if(VIEW_ID!=15u){
 #if EXTERNAL
 #if REFRACTION_PSR
@@ -133,10 +172,19 @@ void combine_layers(uint2 p){
         if(filter_glass_h(m,through.w)){
             float unused;
             bool include_reflection=raw.w>=0;
-            t=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),unused);
+            float3 exact=0;
+#if REFRACTION_PSR
+            if(fallback.w<0)exact=t;
+#endif
+            t=exact+unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),unused);
             if(include_reflection)r=0;
-        }else if(in_nrd_range(m)&&optical_lobe(m)&&raw.w>=0){
-            r=unpack_reblur(TI_LOAD(hy_filtered,p))*glossy_weight(m);
+        }else{
+#if REFRACTION_PSR
+            if(fallback.w<0)t+=fallback.rgb;
+#endif
+            if(in_nrd_range(m)&&optical_lobe(m)&&raw.w>=0){
+                r=unpack_reblur(TI_LOAD(hy_filtered,p))*glossy_weight(m);
+            }
         }
 #else
         r=TI_LOAD(resolved,p).rgb;

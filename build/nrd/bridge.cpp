@@ -81,7 +81,7 @@ struct Context {
         if (result != nrd::Result::SUCCESS) throw std::runtime_error("NRD device or pipeline creation failed");
     }
 
-    void record(const Frame& frame, uint32_t w, uint32_t h, uintptr_t command, const uint64_t* images) {
+    void record(const Frame& frame, uint32_t w, uint32_t h, uintptr_t command, const uint64_t* images, bool confidence = false) {
         integration.NewFrame();
         nrd::CommonSettings config{};
         std::copy_n(frame.current.view,16,config.worldToViewMatrix);
@@ -95,6 +95,7 @@ struct Context {
                 config.rectSize[i] = config.rectSizePrev[i] = uint16_t(i ? h : w);
         }
         const auto material = [](uint32_t id) { return id < 4 ? static_cast<float>(id) : 999.0f; };
+        config.isHistoryConfidenceAvailable = confidence;
         config.denoisingRange = frame.filters.common.range;
         config.disocclusionThreshold = frame.filters.common.disocclusion;
         config.disocclusionThresholdAlternate = frame.filters.common.alternate_disocclusion;
@@ -187,15 +188,19 @@ struct Context {
             signal == SignalType::Penumbra ? Type::OUT_SHADOW_TRANSLUCENCY :
             diffuse ? Type::OUT_DIFF_RADIANCE_HITDIST : Type::OUT_SPEC_RADIANCE_HITDIST,
         };
-        for (size_t i=0; i<ImageCount; i++) {
+        const size_t count = ImageCount + size_t(confidence);
+        for (size_t i=0; i<count; i++) {
+            const bool hint = confidence && i == Filtered;
             nrd::Resource resource{};
             resource.state = {nri::AccessBits::SHADER_RESOURCE_STORAGE, nri::Layout::SHADER_RESOURCE_STORAGE, nri::StageBits::COMPUTE_SHADER};
             // VK_FORMAT_A2B10G10R10_UNORM_PACK32 and VK_FORMAT_R16G16B16A16_SFLOAT
-            if (vulkan) resource.vk = {images[i], i == Normal ? 64u : 97u};
+            if (vulkan) resource.vk = {images[i], hint ? 100u : i == Normal ? 64u : 97u};
 #ifdef _WIN32
             else resource.d3d12.resource = reinterpret_cast<ID3D12Resource*>(images[i]);
 #endif
-            snap.SetResource(resources[i], resource);
+            const Type type = hint ? Type::IN_SPEC_CONFIDENCE :
+                resources[i - size_t(confidence && i > Filtered)];
+            snap.SetResource(type, resource);
         }
         if (vulkan) {
             nri::CommandBufferVKDesc desc{reinterpret_cast<void*>(command),nri::QueueType::GRAPHICS};
@@ -228,4 +233,14 @@ TK_API bool tileink_nrd_record(void* handle, const Frame* frame, uint32_t w, uin
     } catch (const std::exception& e) { std::fprintf(stderr,"NRD: %s\n",e.what()); return false; }
     catch (...) { return false; }
 }
+#ifdef TILEINK_NRD_HISTORY_CONFIDENCE
+// Optional ABI 6 entry for a specular REBLUR frame with six images.
+TK_API bool tileink_nrd_record_confidence(void* handle, const Frame* frame, uint32_t w, uint32_t h, uintptr_t command, const uint64_t* textures) noexcept {
+    try {
+        static_cast<Context*>(handle)->record(*frame,w,h,command,textures,true);
+        return true;
+    } catch (const std::exception& e) { std::fprintf(stderr,"NRD: %s\n",e.what()); return false; }
+    catch (...) { return false; }
+}
+#endif
 TK_API void tileink_nrd_destroy(void* handle) { delete static_cast<Context*>(handle); }

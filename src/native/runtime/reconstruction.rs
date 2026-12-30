@@ -261,7 +261,7 @@ impl Session {
             _ => None,
         }
     }
-    pub(crate) const fn image_count(&self) -> usize {
+    const fn image_count(&self) -> usize {
         match self.engine {
             Engine::Nrd(_) => nrd_sdk::FORMATS.len(),
             Engine::Filter(_) => RTXPT_FORMATS.len(),
@@ -330,6 +330,7 @@ pub(crate) const RTXPT_FORMATS: [crate::ShaderTextureFormat; 8] = {
 /// Only carry the camera state consumed by this particular SDK.
 pub(crate) enum Parameters {
     Denoise(Box<nrd_sdk::Frame>),
+    DenoiseConfidence(Box<nrd_sdk::Frame>),
     Nrc(u32),
     Upscale(Frame),
     Filter(Box<ray_sdk::Frame>),
@@ -341,6 +342,32 @@ pub(crate) struct Pass {
     pub images: Box<[ResourceId]>,
 }
 impl Pass {
+    const fn has_extra_input(&self) -> bool {
+        matches!(self.params, Parameters::DenoiseConfidence(_))
+    }
+    pub fn image_count(&self) -> usize {
+        self.session.image_count() + usize::from(self.has_extra_input())
+    }
+    pub fn image_extent(&self, index: usize) -> [u32; 2] {
+        if self.has_extra_input() && index == self.image_count() - 2 {
+            self.session.size
+        } else {
+            self.session.image_extent(self.base_image(index))
+        }
+    }
+    pub fn image_format(&self, index: usize) -> crate::ShaderTextureFormat {
+        use crate::ShaderTextureFormat::{R32Float, Rgba16Float};
+        if self.has_extra_input() && index == self.image_count() - 2 {
+            R32Float
+        } else {
+            self.session
+                .rr_formats()
+                .map_or(Rgba16Float, |f| f[self.base_image(index)])
+        }
+    }
+    fn base_image(&self, index: usize) -> usize {
+        index - usize::from(self.has_extra_input() && index + 1 == self.image_count())
+    }
     pub fn is_denoiser(&self) -> bool {
         matches!(self.session.engine, Engine::Nrd(_))
     }
@@ -350,13 +377,16 @@ impl Pass {
     pub fn record(&self, command: usize, images: &[u64]) -> Result<()> {
         let s = &self.session;
         // One viewport, one recording, and at most eight in-flight leases.
-        let count = s.image_count() * if cfg!(feature = "vulkan") { 2 } else { 1 };
+        let count = self.image_count() * if cfg!(feature = "vulkan") { 2 } else { 1 };
         if Rc::strong_count(s) > 10 || images.len() < count {
             return Err("reconstruction frame budget or guide count exceeded".into());
         }
-        let (s, frame) = match (&s.engine, &self.params) {
+        let (s, frame, record) = match (&s.engine, &self.params) {
             (Engine::Nrd(filter), Parameters::Denoise(frame)) => {
-                return filter.record(frame, s.size, command, images);
+                return filter.record(frame, s.size, command, images, false);
+            }
+            (Engine::Nrd(filter), Parameters::DenoiseConfidence(frame)) => {
+                return filter.record(frame, s.size, command, images, true);
             }
             (Engine::Nrc(cache), Parameters::Nrc(index)) => {
                 return cache.record(command, images, *index);
@@ -364,7 +394,7 @@ impl Pass {
             (Engine::Fsr(f), Parameters::Upscale(frame)) => {
                 return f.record(command, images, frame);
             }
-            (Engine::Native(n), Parameters::Upscale(frame)) => (n, frame),
+            (Engine::Native(n), Parameters::Upscale(frame)) => (n, frame, n.api.record),
             (Engine::Filter(f), Parameters::Filter(frame)) => {
                 return f.record(frame, s.size, command, images);
             }
@@ -373,7 +403,7 @@ impl Pass {
         // SAFETY: the batch checked dimensions/format and owns the resources.
         // Backends transition each image before calling, on this same queue.
         if unsafe {
-            (s.api.record)(
+            record(
                 s.handle.as_ptr(),
                 frame,
                 self.session.size[0],

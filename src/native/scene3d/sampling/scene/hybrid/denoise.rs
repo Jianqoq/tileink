@@ -3,12 +3,14 @@
 use super::{Denoiser, NrdDiffuse, Result, SamplingDevice, frame::Input};
 use crate::native::runtime::reconstruction::{
     Parameters, Pass as External, Session,
-    nrd_sdk::{self, Camera, Signal},
+    nrd_sdk::{self, Camera, Signal, tuning::MaterialSeparation},
 };
 use crate::{
     NativeError, NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderTextureFormat,
 };
 use std::rc::Rc;
+
+pub(super) use nrd_sdk::supports_confidence;
 
 impl NrdDiffuse {
     pub(super) const fn signal(self) -> Signal {
@@ -157,6 +159,8 @@ impl Filters {
         b: &mut NativeShaderBatch,
         targets: Option<&Bindings>,
         signal: Signal,
+        confidence: Option<Res>,
+        refraction: bool,
     ) -> Result<Option<Res>> {
         let index = match signal {
             Signal::Penumbra => 0,
@@ -167,17 +171,31 @@ impl Filters {
             return Ok(None);
         };
         let [motion, normal, z] = t.guides;
+        let mut filters = t.filters;
+        if refraction && filters.reblur.material_floor == MaterialSeparation::None {
+            // H39. Medium boundaries keep their own class even when the user
+            // allows mixing between the ordinary opaque material classes.
+            filters.reblur.material_floor = MaterialSeparation::ThinOnly;
+        }
+        let frame = Box::new(nrd_sdk::Frame {
+            current: t.current,
+            previous: t.previous,
+            sun: t.sun,
+            index: t.index,
+            filters,
+        });
+        let mut images = vec![motion.0, normal.0, z.0, t.input.0];
+        images.extend(confidence.map(|hint| hint.0));
+        images.push(t.output.0);
         b.batch
             .reconstruct(External {
                 session: Rc::clone(session),
-                params: Parameters::Denoise(Box::new(nrd_sdk::Frame {
-                    current: t.current,
-                    previous: t.previous,
-                    sun: t.sun,
-                    index: t.index,
-                    filters: t.filters,
-                })),
-                images: Box::new([motion.0, normal.0, z.0, t.input.0, t.output.0]),
+                params: if confidence.is_some() {
+                    Parameters::DenoiseConfidence(frame)
+                } else {
+                    Parameters::Denoise(frame)
+                },
+                images: images.into_boxed_slice(),
             })
             .map_err(NativeError::Recording)?;
         Ok(Some(t.output))

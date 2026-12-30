@@ -25,6 +25,17 @@ pub(super) enum Reconstruction {
     External(Box<External>),
 }
 
+pub(super) struct OpticalCoverage {
+    pub psr: Res,
+    pub receivers: Res,
+}
+
+impl OpticalCoverage {
+    pub fn enabled(mode: Aa) -> bool {
+        mode == Aa::SuperResolution(crate::scene3d::SuperResolution::Dlaa)
+    }
+}
+
 pub(super) struct External {
     mode: Aa,
     session: Rc<Session>,
@@ -102,7 +113,7 @@ impl Reconstruction {
         frame: &mut Frame<'_>,
         input: &Input<'_>,
         [receivers, g, hdr, old_g]: [Res; 4],
-        virtual_guides: Option<[Res; 2]>,
+        refraction: Option<OpticalCoverage>,
     ) -> Result<()> {
         let request = if input.settings.temporal() {
             input.settings.anti_aliasing
@@ -136,11 +147,12 @@ impl Reconstruction {
                 let motion = b.overwrite_texture(&ext.motion)?;
                 let depth = b.overwrite_texture(&ext.depth)?;
                 let color = b.overwrite_texture(&ext.color)?;
-                if let Some([velocity, z]) = virtual_guides {
+                let refraction = refraction.filter(|_| OpticalCoverage::enabled(ext.mode));
+                if let Some(coverage) = &refraction {
                     frame.multi(
                         b,
                         Pass::Guides(true),
-                        &[receivers, g, hdr, velocity, z, motion, depth, color],
+                        &[receivers, g, hdr, coverage.psr, motion, depth, color],
                     )?;
                 } else {
                     frame.multi(
@@ -180,7 +192,16 @@ impl Reconstruction {
                         images: Box::new([motion.0, depth.0, color.0, result.0]),
                     })
                     .map_err(NativeError::Recording)?;
-                frame.run(b, Pass::Reconstructed, &[result], &ext.linear)?;
+                if let Some(coverage) = refraction {
+                    frame.run(
+                        b,
+                        Pass::Reconstructed(true),
+                        &[result, hdr, motion, receivers, coverage.receivers],
+                        &ext.linear,
+                    )?;
+                } else {
+                    frame.run(b, Pass::Reconstructed(false), &[result], &ext.linear)?;
+                }
                 ext.last = Some(now);
             }
         }

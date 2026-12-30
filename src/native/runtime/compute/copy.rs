@@ -32,7 +32,7 @@ impl ComputeBatch {
         {
             return Err("repeated session or filter after final reconstruction".into());
         }
-        if pass.images.len() != pass.session.image_count() {
+        if pass.images.len() != pass.image_count() {
             return Err("invalid reconstruction image count".into());
         }
         for (i, id) in pass.images.iter().enumerate() {
@@ -40,13 +40,8 @@ impl ComputeBatch {
             let Resource::Texture(texture) = &self.resources[id.index()] else {
                 return Err("reconstruction requires images".into());
             };
-            let format = pass
-                .session
-                .rr_formats()
-                .map_or(crate::ShaderTextureFormat::Rgba16Float, |formats| {
-                    formats[i]
-                });
-            let extent = pass.session.image_extent(i);
+            let format = pass.image_format(i);
+            let extent = pass.image_extent(i);
             if texture.size != extent || texture.layers != 1 || texture.format != format {
                 return Err("invalid reconstruction guide format or extent".into());
             }

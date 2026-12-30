@@ -5,23 +5,80 @@
 void prepare_display(uint2 p){
     float z=tag_h(p).w;
     float2 mv=motion_h(p)/float2(SIZE);
-#if VIRTUAL_HIT
-    float4 guide=TI_LOAD(virtual_depth,p);
-    if(guide.w>0){
-        z=guide.x;
-        mv=TI_LOAD(virtual_motion,p).xy;
+    float bias=0, optical_disagreement=0;
+#if TRANSMISSION_BIAS
+    // H39. Where two optical layers move differently, resolve their
+    // discontinuity from the current camera sample. Include the one-pixel
+    // junction even when the planar replay has no diffuse receiver there.
+    SurfaceH surface=surface_h(p);
+    if(settings.options.z!=0u&&surface.glass>0&&surface.rough==0){
+        float4 guide=TI_LOAD(optical_psr,p+uint2(0,SIZE.y));
+        float2 glass=mv*float2(SIZE);
+        float own=guide.z>0?saturate(2*length(guide.xy*float2(SIZE)-glass)-1):0;
+        optical_disagreement=own;
+        uint object=uint(receiver(p,1u).x);
+        const int2 offsets[4]={int2(-1,0),int2(1,0),int2(0,-1),int2(0,1)};
+        [unroll]for(uint i=0u;i<4u;++i){
+            int2 q=int2(p)+offsets[i];
+            if(!inside_view(q)||uint(receiver(uint2(q),1u).x)!=object)continue;
+            float4 other=TI_LOAD(optical_psr,uint2(q)+uint2(0,SIZE.y));
+            float limit=max(2*pixel_width(guide.z),.01*guide.z);
+            if(guide.z<=0||other.z<=0||abs(other.z-guide.z)>limit||(other.w<0)!=(guide.w<0)){
+                float neighbor=other.z>0?saturate(2*length(other.xy*float2(SIZE)-motion_h(uint2(q)))-1):0;
+                bias=max(bias,max(own,neighbor));
+            }
+        }
     }
 #endif
     float near_z=asfloat(TI_RAW(42).z);
     float far_z=OCC.w;
     float device_z=z<=0?0:saturate((near_z/z)*(far_z-z)/(far_z-near_z));
-    hy_motion_out[p]=float4(clamp(mv,-65504.,65504.),0,0);
+    hy_motion_out[p]=float4(clamp(mv,-65504.,65504.),bias,optical_disagreement);
     hy_depth_out[p]=float4(device_z,0,0,0);
     hy_hdr_out[p]=float4(min(sane(TI_LOAD(hdr,p).xyz),65504.),1);
 }
 #elif STAGE_finish_display
+#if TRANSMISSION_BIAS
+// H41. Current-neighborhood history clipping (Yang, Liu and Salvi).
+// Keep the optical receiver and medium fixed when validating DLAA luma.
+float3 validate_optical_history_h(uint2 p,float3 color){
+    float receiver_key=TI_LOAD(coverage_receivers,p).w;
+    if(receiver_key==0)return color;
+    uint pane=uint(receiver(p,1u).x);
+    float3 center=sane(TI_LOAD(hdr,p).rgb);
+    float lo=ti_luma(center),hi=lo;
+    bool supported=false;
+    [unroll]for(int y=-1;y<=1;++y){
+        [unroll]for(int x=-1;x<=1;++x){
+            int2 q=int2(p)+int2(x,y);
+            if((x==0&&y==0)||!inside_view(q))continue;
+            if(TI_LOAD(coverage_receivers,q).w!=receiver_key||
+                uint(receiver(uint2(q),1u).x)!=pane)continue;
+            float value=ti_luma(sane(TI_LOAD(hdr,q).rgb));
+            supported=true;
+            lo=min(lo,value);
+            hi=max(hi,value);
+        }
+    }
+    if(!supported)return color;
+    float luminance=ti_luma(color);
+    float clipped=clamp(luminance,lo,hi);
+    return luminance>1.e-8?color*(clipped/luminance):center;
+}
+#endif
 void finish_display(uint2 p){
-    dst[p]=float4(sane(TI_LOAD(hy_upscaled,p).xyz),1);
+    float3 color=sane(TI_LOAD(hy_upscaled,p).rgb);
+#if TRANSMISSION_BIAS
+    float2 optical=TI_LOAD(display_motion,p).zw;
+    float bias=optical.x;
+    if(optical.y>0&&bias<1)color=validate_optical_history_h(p,color);
+    if(bias>0){
+        // Resolve current coverage at the discontinuity so a single
+        // motion vector cannot displace the edge or expose its point sample.
+        color=lerp(color,resolve_coverage_h(p),bias);
+    }
+#endif
+    dst[p]=float4(color,1);
 }
 #else
 uint2 src_pixel(int2 q){return uint2(clamp(q,0,int2(SIZE)-1));}
@@ -53,6 +110,7 @@ void tsr(uint2 p){
             float2 offset=at-(float2(q)+.5);
             float2 tent=saturate(1-abs(offset));
             float3 value=TI_LOAD(hdr,q).rgb;
+            supported=true;
             lo=min(lo,value);
             hi=max(hi,value);
             total+=float4(value,1)*(tent.x*tent.y);

@@ -31,10 +31,14 @@ struct ReturnH {
     uint source;
     bool exact;
     bool diffuse_receiver;
+#if RECORD_REFRACTION_RECEIVER
+    float4 coverage_receiver;
+#endif
 #if REFRACTION_PSR
     float3 guided;
     float4 guide;
     float guide_distance;
+    float confidence;
 #endif
 };
 void add_return_h(inout ReturnH r,PathH a,float3 radiance,bool stochastic=false){
@@ -137,10 +141,38 @@ float mesh_weight_h(PathH a,TiHit hit){
     }
     return isfinite(density)?ti_power(a.pdf.x,emitter_mass_h(key)*density):1;
 }
-float3 incident_visibility_h(Patch s,Incident light,TiMedia media,bool in_fog){
+#if REFRACTION_PSR
+// H39. An old shadow may disappear even when the current ray is unoccluded.
+// Include both ends of the caster's motion when testing visibility history.
+bool crosses_moving_caster_h(ShadowSegment ray){
+    uint2 range=TI_RAW(55u).zw;
+    float3 inv=lerp(-1,1,step(0,ray.dir))/max(abs(ray.dir),1.e-20);
+    [loop]for(uint i=0u;i<range.y;++i){
+        uint row=range.x+2*i;
+        float3 a=(asfloat(TI_RAW(row)).xyz-ray.origin)*inv;
+        float3 b=(asfloat(TI_RAW(row+1u)).xyz-ray.origin)*inv;
+        float3 lo=min(a,b),hi=max(a,b);
+        if(max(0,max(lo.x,max(lo.y,lo.z)))<=min(ray.distance,min(hi.x,min(hi.y,hi.z))))return true;
+    }
+    return false;
+}
+#endif
+float3 incident_visibility_h(Patch s,Incident light,TiMedia media,bool in_fog
+#if REFRACTION_PSR
+    ,bool track,inout float confidence
+#endif
+){
 #if WITH_VOLUME
     if(in_fog&&light.distance>0)
         return volume_visibility_h(media,s.x,light.dir,light.distance,s.primitive,light.end,s.ng);
+#endif
+#if REFRACTION_PSR
+    if(track&&confidence>0&&light.distance>0){
+        ShadowSegment ray;
+        float3 visible=visibility_rgb(s,light,ray);
+        if(crosses_moving_caster_h(ray))confidence=0;
+        return visible;
+    }
 #endif
     return visibility_rgb(s,light);
 }
@@ -152,18 +184,30 @@ float diffuse_pdf_h(Patch s,float3 d){
 // A probe or optical ray has no screen-space reservoir at its new receiver.
 // Draw independently there. The sampling measure is the same as at the lens.
 float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_proposal,float diffuse_proposal,bool keep_both,
-                 TiInterface face,TiMedia media,bool in_fog){
+                 TiInterface face,TiMedia media,bool in_fog
+#if REFRACTION_PSR
+                 ,bool track,inout float confidence
+#endif
+){
     if((s.m.flags&SURFACE_FLAT)!=0)return 0;
     float3 L=0;
     // The daylight disk still belongs to the complete environment
     // distribution here. Its primary shadow signal owns no secondary light.
     if(KEY_COLOR.w!=0&&!DAYLIGHT_KEY){
         Incident k=key_connection(s,sample_square(pixel,stage+3u,sample_id));
-        L+=sum_incident(s,k)*incident_visibility_h(s,k,media,in_fog);
+        L+=sum_incident(s,k)*incident_visibility_h(s,k,media,in_fog
+#if REFRACTION_PSR
+                                              ,track,confidence
+#endif
+                                              );
     }
     [loop]for(uint i=0;i<LAMPS.y;++i){
         Incident delta=connection(s,make_sample(i,.5),true);
-        L+=sum_incident(s,delta)*incident_visibility_h(s,delta,media,in_fog);
+        L+=sum_incident(s,delta)*incident_visibility_h(s,delta,media,in_fog
+#if REFRACTION_PSR
+                                              ,track,confidence
+#endif
+                                              );
     }
     if(LAMPS.x>LAMPS.y){
         float inv;
@@ -184,7 +228,11 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
             }
             if(reflects)c.glossy*=ti_power(pdf/inv,glossy_proposal*reflection_pdf_h(s,c.dir));
         }
-        L+=sum_incident(s,c)*(inv*incident_visibility_h(s,c,media,in_fog));
+        L+=sum_incident(s,c)*(inv*incident_visibility_h(s,c,media,in_fog
+#if REFRACTION_PSR
+                                              ,track,confidence
+#endif
+                                              ));
     }
     return sane(L);
 }
@@ -280,6 +328,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 ){
     ReturnH result=(ReturnH)0;
     result.exact=true;
+#if REFRACTION_PSR
+    result.confidence=1;
+#endif
     PathH a=start;
     PathH extra=(PathH)0;
     bool next_extra=false;
@@ -307,6 +358,11 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
         }else{
             Boundary info;
             Patch hit=decode_hit(h,-a.dir,footprint,false,info);
+#if RECORD_REFRACTION_RECEIVER
+            if(psr.active && result.coverage_receiver.w==0 && !has_continuation(hit.m)){
+                result.coverage_receiver=float4(hit.x,coverage_receiver_key_h(h.obj,a.medium.depth>0));
+            }
+#endif
             TiInterface face=interface_h(hit,info,a.medium,band);
             TiVolume volume=ti_volume(a.medium);
             // A missing entry means that this segment started inside.
@@ -349,6 +405,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     // their stochastic lighting in the reconstructed signal.
                     if(psr.active&&!bounce&&hit.m.back==0&&hit.m.metal==0&&!any(hit.m.spec>0)){
                         result.guide=psr_guide_h(psr,p,h,hit);
+                        // H39. Equal virtual depth and normal can straddle a
+                        // real change in incoming-light visibility at a pane.
+                        if(a.medium.depth>0u)result.guide.w=-result.guide.w-1;
                         a.guided=result.guide.z>0&&result.guide.z<min(asfloat(TI_RAW(37u).x),65504.);
                         if(!a.guided)result.guide=0;
                         psr.active=false;
@@ -359,7 +418,11 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 float glossy_proposal=bounce&&hit.m.rough>0?1-matte_proposal:0;
                 if(any(rho>0)||hit.m.rough>0){
                     add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
-                                                             matte_proposal,keep_both,face,a.medium,in_fog),true);
+                                                             matte_proposal,keep_both,face,a.medium,in_fog
+#if REFRACTION_PSR
+                                                             ,a.guided&&a.diffuse_events==0u&&TI_RAW(55u).w!=0u,result.confidence
+#endif
+                                                             ),true);
                     if(any(rho>0)&&LAMPS.x>LAMPS.y)result.exact=false;
                 }
                 bool matte_ray=matte_proposal>0&&sample_square(p,dim+6u,FRAME_NO).x<matte_proposal;

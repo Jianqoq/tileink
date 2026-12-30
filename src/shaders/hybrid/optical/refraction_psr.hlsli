@@ -11,11 +11,6 @@ struct PsrPathH {
     uint length;
     bool active,previous;
 };
-bool psr_interface_h(Patch s,Boundary b){
-    return s.m.rough==0 && b.dispersion==0 && b.volume.rate==0 &&
-        (s.m.flags&(SURFACE_CURVED|SURFACE_SHEET|SURFACE_OPEN))==0u &&
-        dot(s.m.n,s.ng)>0.99999;
-}
 
 #if !HY_SOFTWARE
 float3 psr_old_triangle_point_h(TiHit h,out bool valid){
@@ -85,19 +80,13 @@ void psr_push_h(inout PsrPathH path,Patch s,TiHit h,float eta){
     path.planes[path.length++]=plane;
 }
 
-void psr_ray_h(float2 pixel,uint matrix,out float3 org,out float3 dir){
-    float2 ndc=(pixel/float2(SIZE)*2-1)*float2(1,-1);
-    float4 a=project_h(float4(ndc,0,1),matrix);
-    float4 b=project_h(float4(ndc,1,0),matrix);
-    org=a.xyz/a.w;
-    dir=normalize(b.xyz-org*b.w);
-}
 bool psr_walk_h(PsrPathH path,bool previous,float2 pixel,
                 float3 receiver_x,float3 receiver_n,out float3 actual,out float3 apparent){
     actual=0;
     apparent=0;
     float3 org,dir;
-    psr_ray_h(pixel,previous?51u:7u,org,dir);
+    float unused;
+    optical_ray_h(pixel,previous?51u:7u,org,dir,unused);
     float3 origin=org, camera_dir=dir;
     float distance=0,scale=1;
     [loop]for(uint i=0u;i<path.length;i++){

@@ -166,8 +166,13 @@ pub(super) fn configured_kernel<'a>(
             "film_signals" | "nrc_records" | "path_layers" | "hy_direct_rw" => {
                 (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT))
             }
-            "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out"
-            | "psr_out" => (R::Texture(FORMAT), B::WriteTexture(FORMAT)),
+            "feedback_out"
+            | "secondary_out"
+            | "guide_out"
+            | "moments_out"
+            | "cost_out"
+            | "psr_out"
+            | "coverage_receivers_out" => (R::Texture(FORMAT), B::WriteTexture(FORMAT)),
             "hy_normal_out" => (
                 R::Texture(F::Rgb10a2Unorm),
                 B::WriteTexture(F::Rgb10a2Unorm),
@@ -175,9 +180,10 @@ pub(super) fn configured_kernel<'a>(
             "hy_motion_out" | "hy_depth_out" | "hy_hdr_out" | "hy_signal_out" => {
                 (R::Texture(F::Rgba16Float), B::WriteTexture(F::Rgba16Float))
             }
-            "hy_upscaled" | "hy_filtered" | "virtual_motion" | "virtual_depth" => {
+            "hy_upscaled" | "hy_filtered" | "display_motion" => {
                 (R::Texture(F::Rgba16Float), B::Texture)
             }
+            "hy_confidence_out" => (R::Texture(F::R32Float), B::WriteTexture(F::R32Float)),
             "ti_mask" | "raster_ids" => (R::Texture(F::Rgba8Unorm), B::Texture),
             _ => (R::Texture(FORMAT), B::Texture),
         };
