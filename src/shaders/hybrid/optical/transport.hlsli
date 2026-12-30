@@ -17,6 +17,11 @@ struct PathH {
     uint layers;
     uint event;
     uint diffuse_events;
+#if OPTICAL_LIGHT_DENSITY
+    uint light_depth,light_steps;
+    bool light_chain;
+    bool light_receiver;
+#endif
     bool crossed_clear;
 #if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
     bool split_diffuse;
@@ -268,6 +273,9 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
 #if DIELECTRIC_RETURN_MIS
                   ,bool sample_boundary,float emitter_draw_weight
 #endif
+#if OPTICAL_LIGHT_DENSITY
+                  ,bool cached_reflection
+#endif
 #if REFRACTION_PSR
                  ,bool track,inout float confidence,bool split_delta,out float3 exact,inout float receiver_distance
 #endif
@@ -366,6 +374,10 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
         }
 #if DIELECTRIC_RETURN_MIS
         inv*=emitter_draw_weight;
+#endif
+#if OPTICAL_LIGHT_DENSITY
+        if(cached_reflection&&pick.light>=LAMPS.z&&pick.light<OPTICAL_MESH_END)
+            c.glossy=0;
 #endif
         float3 visible;
 #if REFRACTION_PSR && defined(TI_OPAQUE_SCENE) && !HY_SHEET_GUIDES && !TI_NEE_EXCLUSIONS
@@ -585,6 +597,10 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #endif
             a.weight*=ti_beer(volume,h.t,true);
             if(!first&&any(hit.m.emit>0)
+#if OPTICAL_LIGHT_DENSITY
+               &&!(a.light_chain&&a.diffuse_events==1u&&a.light_steps>0u&&
+                   mesh_key_h(h)<OPTICAL_MESH_END)
+#endif
 #if CAUSTIC_PROBE
                &&!beam_owns_emitter_h(a,start,h)
 #endif
@@ -659,6 +675,19 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 if(a.split_diffuse&&!next_extra&&matte_proposal>0&&a.diffuse_events==0u)
                     diffuse_draws=DIFFUSE_STRATA;
 #endif
+#if OPTICAL_LIGHT_DENSITY
+                bool cache_lobe=a.light_depth>a.light_steps&&a.diffuse_events==1u&&
+                    hit.m.glass>0&&(hit.m.flags&(SURFACE_SHEET|SURFACE_OPEN))==0;
+                bool cached_reflection=cache_lobe&&(a.light_chain||hit.m.rough>0);
+                if(a.light_receiver&&matte_proposal>0&&a.diffuse_events==0u&&hit.m.back==0&&
+                   a.layers<=LIMITS.y&&a.event+1u<event_limit()){
+                    // Count the diffuse step first. Subsequent closed-medium
+                    // steps exclusively own the corresponding mesh light.
+                    a.light_depth=min(OPTICAL_LIGHT_DEPTH,event_limit()-a.event-1u);
+                    float3 light=optical_light_density(hit.x,hit.ng,h.obj,LIMITS.y-a.layers,a.light_depth);
+                    add_return_h(result,a,a.weight*rho*light,true);
+                }
+#endif
                 if(any(rho>0)||hit.m.rough>0){
 #if REFRACTION_PSR
                     float3 exact;
@@ -675,6 +704,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                                                              diffuse_draws*matte_proposal,reflect_proposal,face,a.medium,in_fog
 #if DIELECTRIC_RETURN_MIS
                                                              ,sample_boundary,emitter_draw_weight
+#endif
+#if OPTICAL_LIGHT_DENSITY
+                                                             ,cached_reflection
 #endif
 #if REFRACTION_PSR
                                                              ,a.guided&&a.diffuse_events==0u&&TI_RAW(55u).w!=0u,result.confidence,
@@ -725,6 +757,15 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     if(hit.m.rough>0)result.exact=false;
                     // Preserve the first nonzero internal return. A matching
                     // exit is free in the layer budget but consumes depth.
+#if OPTICAL_LIGHT_DENSITY
+                    if(cache_lobe){
+                        ++a.light_steps;
+                        a.light_chain=cached_reflection;
+                    }else{
+                        a.light_depth=0;
+                        a.light_chain=false;
+                    }
+#endif
                     if(keep_both&&transmission&&any(lobes.reflection>0)){
                         extra=a;
 #if CAUSTIC_PROBE

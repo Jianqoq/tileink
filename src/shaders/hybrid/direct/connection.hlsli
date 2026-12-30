@@ -293,6 +293,13 @@ uint daylight_light(float xi,out float inverse_mass,uint skip){
 }
 #endif
 
+uint emitter_prefix_h(uint key){
+    if(key==0)return 0;
+    uint tail=key-1u, page=tail/1024u;
+    uint prefix=page==0?0:uint(TI_LOAD(light_distribution,uint2(page-1u,1u)).w);
+    return prefix+uint(TI_LOAD(light_distribution,ti_power_at(tail)).w);
+}
+
 SampleH choose_light(uint2 pixel,uint stream,uint i,out float inv){
 #if LIGHT_POOL
     uint index=mix_h(dimension_seed(pixel,stream)+i);

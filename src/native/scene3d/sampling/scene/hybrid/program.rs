@@ -11,6 +11,9 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 pub(super) const CAUSTIC_GUIDE_SIDE: u32 = 32;
+pub(super) const OPTICAL_LIGHT_BUCKETS: u32 = 32_768;
+pub(super) const OPTICAL_LIGHT_SLOTS: u32 = 8;
+pub(super) const OPTICAL_LIGHT_EXTENT: [u32; 2] = [512, 512];
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 pub(super) enum OpticalPass {
@@ -40,6 +43,8 @@ pub(super) enum Pass {
     CausticPilot,
     CausticPrefix,
     CausticTrace,
+    OpticalLightClear,
+    OpticalLightTrace,
     Base {
         diffuse: bool,
         indirect: bool,
@@ -92,6 +97,7 @@ pub(super) struct LightingTypes {
     pub dispersion: bool,
     pub caustic: bool,
     pub mirrors: bool,
+    pub optical_light_density: bool,
     pub daylight: bool,
     pub format: SurfaceLayout,
 }
@@ -107,6 +113,10 @@ impl LightingTypes {
             };
         }
         self.ray_generation &= matches!(pass, Probe(_) | Optics(..));
+        self.optical_light_density &= matches!(
+            pass,
+            Optics(_, OpticalPass::Continue | OpticalPass::Unified, ..)
+        );
         self.caustic &= matches!(pass, GBuffer(_) | Probe(_));
         self.scattering &= matches!(
             pass,
@@ -115,7 +125,7 @@ impl LightingTypes {
         self.daylight &= matches!(pass, GBuffer(_) | Direct(_));
         if self.daylight
             || matches!(pass, Reconstructed(true, _))
-            || matches!(pass, CausticPilot | CausticTrace)
+            || matches!(pass, CausticPilot | CausticTrace | OpticalLightTrace)
             || (matches!(pass, GBuffer(_) | Direct(_)) && self.proposals == Proposals::Pool)
         {
             self.proposals = Proposals::Direct;
@@ -148,6 +158,7 @@ impl Pass {
                 | Self::Probe(_)
                 | Self::CausticPilot
                 | Self::CausticTrace
+                | Self::OpticalLightTrace
                 | Self::Optics(..)
                 | Self::Reconstructed(true, _)
         )
@@ -188,6 +199,8 @@ impl Pass {
             CausticPilot => ("plan_caustic", "Hybrid caustic pilot"),
             CausticPrefix => ("prefix_caustic", "Hybrid caustic distribution"),
             CausticTrace => ("trace_caustic", "Hybrid caustic light paths"),
+            OpticalLightClear => ("clear_optical_light", "Hybrid optical light grid clear"),
+            OpticalLightTrace => ("trace_optical_light", "Hybrid optical light paths"),
             Base { .. } => ("shade_base", "Hybrid light composition"),
             Optics(_, OpticalPass::Continue, ..) => {
                 ("trace_optical", "Hybrid optical continuation")
@@ -209,6 +222,8 @@ impl Pass {
                     | Self::CausticPilot
                     | Self::CausticPrefix
                     | Self::CausticTrace
+                    | Self::OpticalLightClear
+                    | Self::OpticalLightTrace
                     | Self::ShadowSignal
                     | Self::DiffuseSignal
                     | Self::Resolve(true, _, _, _)
@@ -258,6 +273,7 @@ impl Pass {
             Deposit => a.extend(["receivers", "gb", "samples"]),
             CausticClear | CausticPilot | CausticPrefix => a.push("photon_grid"),
             CausticTrace => a.extend(["receivers", "gb", "photon_grid"]),
+            OpticalLightClear | OpticalLightTrace => a.push("optical_light_grid"),
             Base {
                 diffuse,
                 indirect,
@@ -390,6 +406,9 @@ fn build(
     let layout = if scene { layout } else { Layout::default() };
     let mut inputs = vec!["raw_data"];
     inputs.extend(stage.slots());
+    if features.optical_light_density {
+        inputs.push("optical_light_grid");
+    }
     if stage.grid() {
         inputs.extend(["frame_grid", "path_state"]);
     }
@@ -447,6 +466,7 @@ fn build(
     define("TRACE_MIRROR", matches!(stage, Probe(true)));
     define("SKIP_SCREEN", matches!(stage, Optics(false, ..)));
     define("WITH_VOLUME", features.scattering);
+    define("OPTICAL_LIGHT_DENSITY", features.optical_light_density);
     define("CLOSED_MEDIA", features.enclosed);
     define("HY_SHEET_GUIDES", features.sheets);
     define("PRISM", features.dispersion);
@@ -481,6 +501,24 @@ fn build(
     define("EXTENDED_IDS", features.format == SurfaceLayout::Full);
     let label = stage.function().0;
     writeln!(source, "#define STAGE_{label} 1").unwrap();
+    if features.optical_light_density || matches!(stage, OpticalLightClear | OpticalLightTrace) {
+        writeln!(
+            source,
+            "#define OPTICAL_LIGHT_BUCKETS {OPTICAL_LIGHT_BUCKETS}u"
+        )
+        .unwrap();
+        writeln!(source, "#define OPTICAL_LIGHT_SLOTS {OPTICAL_LIGHT_SLOTS}u").unwrap();
+        let count = OPTICAL_LIGHT_EXTENT[0] * OPTICAL_LIGHT_EXTENT[1];
+        writeln!(source, "#define OPTICAL_LIGHT_COUNT {count}u").unwrap();
+    }
+    if matches!(stage, OpticalLightClear | OpticalLightTrace) {
+        writeln!(
+            source,
+            "#define OPTICAL_LIGHT_WIDTH {}u",
+            OPTICAL_LIGHT_EXTENT[0]
+        )
+        .unwrap();
+    }
     if stage == CausticTrace {
         writeln!(
             source,
@@ -548,7 +586,13 @@ fn build(
     if stage.grid() {
         source.push_str(shader!("split/layout"));
     }
-    if matches!(stage, Probe(_) | Optics(..) | CausticPilot | CausticTrace) {
+    if features.optical_light_density || matches!(stage, OpticalLightClear | OpticalLightTrace) {
+        source.push_str(shader!("optical/light_density"));
+    }
+    if matches!(
+        stage,
+        Probe(_) | Optics(..) | CausticPilot | CausticTrace | OpticalLightTrace
+    ) {
         source.push_str(shader!("optical/screen"));
         if features.scattering {
             source.push_str(shader!("optical/volume"));
@@ -585,6 +629,8 @@ fn build(
         CausticClear | CausticPilot | CausticPrefix | CausticTrace => shader!("optical/caustic"),
         Base { .. } => shader!("frame/lighting"),
         Optics(..) => shader!("optical/reflections"),
+        OpticalLightClear => "",
+        OpticalLightTrace => shader!("optical/light_walk"),
         Resolve(..) | Compose(..) => shader!("optical/composite"),
         Temporal | Guides(..) | Reconstructed(..) => shader!("reconstruction/display"),
     });
@@ -883,6 +929,37 @@ mod tests {
                     &build(stage, [24, 16], layout, None, types).unwrap(),
                     stage.function().1,
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn hybrid_optical_light_density_compiles_for_both_traversals() {
+        for software in [false, true] {
+            let layout = Layout {
+                meshes: 2,
+                software,
+                ..Layout::default()
+            };
+            let optical = if software {
+                OpticalPass::Unified
+            } else {
+                OpticalPass::Continue
+            };
+            for stage in [
+                Pass::OpticalLightClear,
+                Pass::OpticalLightTrace,
+                Pass::Optics(false, optical, true, true),
+            ] {
+                let features = LightingTypes {
+                    enclosed: true,
+                    optical_light_density: true,
+                    ..LightingTypes::default()
+                }
+                .for_pass(stage);
+                let kernel = build(stage, [24, 16], layout, None, features)
+                    .unwrap_or_else(|error| panic!("{stage:?}, software={software}: {error}"));
+                check(&kernel, stage.function().1);
             }
         }
     }

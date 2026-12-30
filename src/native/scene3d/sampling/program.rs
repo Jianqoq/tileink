@@ -159,7 +159,9 @@ pub(super) fn configured_kernel<'a>(
                 B::TextureTable(descriptors.pages),
             ),
             "next_queue" | "local_counts" | "path_state" | "frame_grid" | "nee_output"
-            | "launch" | "photon_grid" | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
+            | "launch" | "photon_grid" | "guide_slots" | "optical_light_grid" => {
+                (R::Buffer, B::ReadWriteBuffer)
+            }
             "scene_as" => (R::Acceleration, B::Acceleration),
             "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" | "cache_read"
             | "soft_data" | "soft_top" => (R::Buffer, B::ReadBuffer),

@@ -6,7 +6,8 @@ use super::{
     caustic_observer, denoise, invalid, pbr,
     probes::Grid,
     program::{
-        CAUSTIC_GUIDE_SIDE, LightingTypes, OpticalPass, Pass, Programs, Proposals, SurfaceLayout,
+        CAUSTIC_GUIDE_SIDE, LightingTypes, OPTICAL_LIGHT_BUCKETS, OPTICAL_LIGHT_EXTENT,
+        OPTICAL_LIGHT_SLOTS, OpticalPass, Pass, Programs, Proposals, SurfaceLayout,
     },
     reconstruction::{OpticalGuides, Reconstruction},
     tree::Box3,
@@ -23,16 +24,11 @@ const SEPARATE_POINT_CAUSTIC_GUIDE: u32 = 8;
 // device-updated geometry has no current host-side bound.
 fn photon_target(
     world: &dyn super::super::TraceScene,
-    materials: &[CausticMaterial],
-    mask: u32,
+    selected: impl Fn(usize) -> bool,
 ) -> Option<[f32; 4]> {
     let mut target: Option<Box3> = None;
     for instance in world.instances() {
-        let mode = materials
-            .get(instance.material)
-            .copied()
-            .unwrap_or(CausticMaterial::Off);
-        if mode as u32 & mask == 0 || instance.policy.mask == 0 {
+        if !selected(instance.material) || instance.policy.mask == 0 {
             continue;
         }
         let mesh = &world.meshes()[instance.slot];
@@ -195,6 +191,7 @@ pub(super) struct Frame<'a> {
     lights: [Res; 3],
     ambient_sky: Option<Res>,
     pool: Option<Res>,
+    optical_light_grid: Option<Res>,
     world: Vec<Res>,
     grid: Option<[Res; 2]>,
 }
@@ -215,6 +212,7 @@ impl Frame<'_> {
         let code = self
             .programs
             .obtain(pass, size, self.layout, self.material, self.features)?;
+        let features = self.features.for_pass(pass);
         let uniform = if let Some(i) = layer {
             let mut block = self.constants;
             block[5][0] = i;
@@ -224,12 +222,17 @@ impl Frame<'_> {
         };
         let mut inputs = vec![uniform, self.table];
         inputs.extend_from_slice(args);
+        if features.optical_light_density {
+            inputs.push(
+                self.optical_light_grid
+                    .ok_or_else(|| invalid("missing optical light grid"))?,
+            );
+        }
         if pass.grid() {
             inputs.extend(self.grid.ok_or_else(|| invalid("missing split grid"))?);
         }
         if pass.scene() {
             let [emitters, importance, sky] = self.lights;
-            let features = self.features.for_pass(pass);
             let sampled_sky = if features.daylight {
                 self.ambient_sky
                     .ok_or_else(|| invalid("missing daylight sky"))?
@@ -497,6 +500,29 @@ impl Pipeline {
         let mut uniforms =
             input.uniforms(hits, palette, &lights, grid, self.active, sky_fraction)?;
         let mesh_end = lights.keys.meshes.last().map_or(0, |(_, range)| range.end);
+        let optical_light_target = (mesh_end > lights.keys.analytic
+            && layout.meshes != 0
+            && !layout.opacity
+            && !layout.nee_exclusions
+            && !palette.has_thin_glass
+            && cfg.view == ViewMode::Beauty
+            && cfg.indirect.levels > 0
+            && cfg.reflections.is_some_and(|options| {
+                options.transmission_layers > 0
+                    && options.max_optical_bounces.is_none_or(|b| b.get() >= 3)
+            })
+            && palette.no_scattering
+            && !palette.has_dispersion)
+            .then(|| {
+                photon_target(world, |material| {
+                    palette
+                        .rough_glass_rows
+                        .get(material)
+                        .copied()
+                        .unwrap_or(false)
+                })
+            })
+            .flatten();
         let clear = cfg.reflections.is_some_and(|r| r.clear_caustics);
         let has_point = clear
             && input.lights.source.iter().any(|lamp| {
@@ -550,9 +576,12 @@ impl Pipeline {
             if separate_point_guide {
                 uniforms.settings[4][1] |= SEPARATE_POINT_CAUSTIC_GUIDE;
             }
-            let guide_bytes = if let Some(target) =
-                photon_target(world, &palette.caustic_glass_rows, caustic_glass)
-            {
+            let guide_bytes = if let Some(target) = photon_target(world, |material| {
+                palette
+                    .caustic_glass_rows
+                    .get(material)
+                    .is_some_and(|mode| *mode as u32 & caustic_glass != 0)
+            }) {
                 uniforms.settings[5][3] = uniforms.raw.len() as u32;
                 uniforms.raw.push(target.map(f32::to_bits));
                 8 * CAUSTIC_GUIDE_SIDE * CAUSTIC_GUIDE_SIDE * (1 + u32::from(separate_point_guide))
@@ -581,6 +610,11 @@ impl Pipeline {
         let refraction =
             cfg.indirect.levels > 0 && cfg.reflections.is_some_and(|r| r.transmission_layers > 0);
         let glass_psr = refraction && palette.has_clear_glass;
+        if let Some(target) = optical_light_target {
+            uniforms.settings[3][3] = uniforms.raw.len() as u32;
+            uniforms.raw.push(target.map(f32::to_bits));
+            uniforms.raw.push([mesh_end, 0, 0, 0]);
+        }
         let nrd_guides = cfg.view == ViewMode::Beauty && specular == Denoiser::Nrd;
         let mirror_psr = nrd_guides && palette.may_have_delta_mirror && cfg.reflections.is_some();
         let rough_refraction = refraction
@@ -682,6 +716,7 @@ impl Pipeline {
                 dispersion: palette.has_dispersion,
                 caustic,
                 mirrors: palette.may_have_mirror,
+                optical_light_density: optical_light_target.is_some(),
                 ray_generation: !layout.software
                     && device.context.adapter.supports_local_ray_generation(size),
                 ..LightingTypes::default()
@@ -695,6 +730,7 @@ impl Pipeline {
             world: scene,
             pool: None,
             grid: None,
+            optical_light_grid: None,
         };
         let bindings = self.filters.begin(&mut b, input)?;
         if let Some(table) = &self.pool {
@@ -770,6 +806,30 @@ impl Pipeline {
             &lighting,
             &self.base,
         )?;
+        if optical_light_target.is_some() {
+            let header = OPTICAL_LIGHT_BUCKETS * OPTICAL_LIGHT_SLOTS;
+            let [width, height] = OPTICAL_LIGHT_EXTENT;
+            let bytes = 4 * header + 48 * width * height;
+            let light_grid = scratch(&mut b, bytes as usize)?;
+            self.peak_scratch += u64::from(bytes);
+            frame.dispatch(
+                &mut b,
+                Pass::OpticalLightClear,
+                [width, header / width],
+                &[light_grid],
+                None,
+                None,
+            )?;
+            frame.dispatch(
+                &mut b,
+                Pass::OpticalLightTrace,
+                OPTICAL_LIGHT_EXTENT,
+                &[light_grid],
+                None,
+                None,
+            )?;
+            frame.optical_light_grid = Some(light_grid);
+        }
         let optics = self.optics.as_ref().zip(cfg.reflections);
         let (color, optical_guides) = if let Some((o, options)) = optics {
             let screen = options.screen_steps > 0;

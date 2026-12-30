@@ -39,6 +39,7 @@ pub(super) struct Evaluation {
     pub has_solids: bool,
     pub has_closed_volumes: bool,
     pub has_clear_glass: bool,
+    pub rough_glass_rows: Vec<bool>,
     pub has_transmission: bool,
     pub has_glass: bool,
     pub has_dispersion: bool,
@@ -830,6 +831,17 @@ impl Evaluation {
                 .iter()
                 .any(|m| m.thickness > 0. && !m.open_interface),
             has_clear_glass: materials.iter().any(clear_glass),
+            rough_glass_rows: materials
+                .iter()
+                .map(|m| {
+                    m.thickness > 0.
+                        && !m.open_interface
+                        && m.transmission > 0.
+                        && (m.roughness > 0.
+                            || m.maps[pbr::Slot::Surface as usize].is_some()
+                            || m.shader.is_some())
+                })
+                .collect(),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             has_dispersion: materials
                 .iter()

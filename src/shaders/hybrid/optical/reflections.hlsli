@@ -43,6 +43,9 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
         psr.mirror?0:lobes.interface_state.from_ior/lobes.interface_state.to_ior);
 #endif
     PathH ray=new_path();
+#if OPTICAL_LIGHT_DENSITY
+    ray.light_receiver=transmission;
+#endif
 #if CLOSED_MEDIA && !PRISM
     ray.split_diffuse=split_diffuse;
 #endif

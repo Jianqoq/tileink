@@ -83,13 +83,6 @@ BeamSpectrum wavelength_beam_h(float u){
     return result;
 }
 
-uint mesh_prefix_h(uint key){
-    if(key==0)return 0;
-    uint tail=key-1u, page=tail/1024u;
-    uint prefix=page==0?0:uint(TI_LOAD(light_distribution,uint2(page-1u,1u)).w);
-    return prefix+uint(TI_LOAD(light_distribution,ti_power_at(tail)).w);
-}
-
 float4 photon_cone_h(float3 origin){
     if(settings.features.w==0)return 0;
     float4 target=asfloat(TI_RAW(settings.features.w));
@@ -117,8 +110,8 @@ bool photon_emitter_h(uint seed,uint family,out PathH path,out float3 power,out 
         if(family==0u)first_key=LAMPS.z;
         else last_key=LAMPS.z;
     }
-    uint first=mesh_prefix_h(first_key);
-    uint last=mesh_prefix_h(last_key);
+    uint first=emitter_prefix_h(first_key);
+    uint last=emitter_prefix_h(last_key);
     if(last<=first)return false;
     uint mass=last-first;
     uint ticket=first+min(mass-1u,uint(uniform_h(seed)*float(mass)));
@@ -213,8 +206,8 @@ bool launch_photon_h(uint2 cell,uint seed,out PathH path,out float3 flux,out TiF
         // Give each emission model a stratum of equally many walks.
         // Keep the old power proposal's footprint scale independent
         // of this reallocation. Only the flux uses the actual PDF.
-        uint point_mass=mesh_prefix_h(LAMPS.z);
-        uint total_mass=mesh_prefix_h(settings.features.z);
+        uint point_mass=emitter_prefix_h(LAMPS.z);
+        uint total_mass=emitter_prefix_h(settings.features.z);
         uint family_mass=family==0u?total_mass-point_mass:point_mass;
         footprint_mass*=float(total_mass)/float(family_mass);
         inverse_mass*=2;
