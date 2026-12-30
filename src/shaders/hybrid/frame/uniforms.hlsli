@@ -103,6 +103,7 @@ struct SurfaceH{
     uint flags;
 };
 static const uint SURFACE_CURVED=1u;
+static const float DIFFUSE_TRANSMISSION_OFFSET=65536.;
 static const uint SURFACE_SHEET=2u;
 static const uint SURFACE_FLAT=4u;
 static const uint SURFACE_FRONT=8u;

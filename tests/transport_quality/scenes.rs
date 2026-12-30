@@ -979,6 +979,7 @@ fn vitrines(out: &mut Vec<Case>) {
     for (name, kind, rough) in [
         ("vitrine_open", None, 0.),
         ("vitrine_clear", Some(Solid), 0.),
+        ("vitrine_clear_motion", Some(Solid), 0.),
         ("vitrine_frosted", Some(Solid), 0.27),
         ("vitrine_water", Some(Water), 0.065),
         ("vitrine_liquid_glass", Some(Solid), 0.045),
@@ -1013,6 +1014,11 @@ fn vitrines(out: &mut Vec<Case>) {
                 block(vec3(0., y, 0.), size)
             };
             s.add(geometry, [1.; 3], kind, rough);
+        }
+        if name == "vitrine_clear_motion" {
+            s.shift = 0.48;
+            s.travel = -0.35;
+            s.objects[2].motion = [0.22, 0.08, 0.];
         }
         let height = if name == "vitrine_water" { 0.28 } else { 1.3 };
         s.panel([1.05, height, 5.5], 2.5, 0.12, [3., 2., 0.8], Emit);

@@ -13,11 +13,13 @@ float4 normal_signal(SurfaceH m){
     uint class_id=m.glass>0?2u:m.metal>0?1u:(m.flags&SURFACE_FLAT)!=0?3u:0u;
     return float4(.5+.5*float3(uv,(n.z<0?-radius:radius)),float(class_id)/3.);
 }
-void guides_h(uint2 p,SurfaceH m){
-    float2 flow=motion_h(p)/float2(SIZE);
+void guides_h(uint2 p,SurfaceH m,float2 flow){
     hy_motion_out[p]=float4(clamp(flow,-HALF_H,HALF_H),0,0);
     hy_depth_out[p]=float4(m.depth>0?min(m.depth,HALF_H):HALF_H,0,0,0);
     hy_normal_out[p]=normal_signal(m);
+}
+void guides_h(uint2 p,SurfaceH m){
+    guides_h(p,m,motion_h(p)/float2(SIZE));
 }
 // H33. NRD REBLUR uses YCoCg radiance and normalized hit distance.
 float4 reblur_signal(float3 rgb,float distance,float depth,float roughness){

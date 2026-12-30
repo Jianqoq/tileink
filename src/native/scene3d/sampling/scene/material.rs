@@ -30,6 +30,7 @@ pub(super) struct Evaluation {
     linear: std::cell::OnceCell<Option<linear::Page>>,
     pub has_solids: bool,
     pub has_closed_volumes: bool,
+    pub has_clear_glass: bool,
     pub has_transmission: bool,
     pub has_glass: bool,
     pub has_dispersion: bool,
@@ -809,6 +810,15 @@ impl Evaluation {
             has_closed_volumes: materials
                 .iter()
                 .any(|m| m.thickness > 0. && !m.open_interface),
+            has_clear_glass: materials.iter().any(|m| {
+                m.thickness > 0.
+                    && !m.open_interface
+                    && m.transmission > 0.
+                    && m.scatter_distance == f32::INFINITY
+                    && (m.roughness == 0.
+                        || m.maps[pbr::Slot::Surface as usize].is_some()
+                        || m.shader.is_some())
+            }),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             has_dispersion: materials
                 .iter()

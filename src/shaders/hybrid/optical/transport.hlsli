@@ -16,7 +16,12 @@ struct PathH {
     uint2 surface;
     uint layers;
     uint event;
-    float2 pdf; // previous reflection and constant-sky conditional densities
+    uint diffuse_events;
+    bool crossed_clear;
+#if REFRACTION_PSR
+    bool guided;
+#endif
+    float2 pdf; // previous BSDF proposal and constant-sky conditional densities
     TiMedia medium;
 };
 struct ReturnH {
@@ -24,7 +29,20 @@ struct ReturnH {
     float distance;
     uint source;
     bool exact;
+    bool diffuse_receiver;
+#if REFRACTION_PSR
+    float3 guided;
+    float4 guide;
+    float guide_distance;
+#endif
 };
+void add_return_h(inout ReturnH r,PathH a,float3 radiance){
+#if REFRACTION_PSR
+    if(a.guided)r.guided+=radiance;
+    else
+#endif
+        r.radiance+=radiance;
+}
 uint event_limit(){
     return LIMITS.z>0?LIMITS.z:2u*LIMITS.y+4u;
 }
@@ -75,9 +93,9 @@ float reflection_pdf_h(Patch s,float3 d){
     return ggx_ndf_h(nh,a2)*smith_exit_h(nv,a2)/(4*nv);
 }
 
-// H11, H25. A secondary light draw chooses one emitter from the entire
-// non-delta suffix. The continuation can hit any of them, independently
-// of the emitter chosen for this pixel. Use the joint solid-angle PDFs.
+// H11, H25, H35. A secondary light draw chooses one emitter from the
+// non-delta suffix. A BSDF continuation can hit any of them. Use the
+// joint solid-angle PDFs, including each sampled lobe's probability.
 float emitter_mass_h(uint key){
     if(key<LAMPS.y||key>=LAMPS.x)return 0;
     uint start=0;
@@ -125,9 +143,14 @@ float3 incident_visibility_h(Patch s,Incident light,TiMedia media,bool in_fog){
 #endif
     return visibility_rgb(s,light);
 }
+float diffuse_pdf_h(Patch s,float3 d){
+    float cosine=dot(s.m.n,d);
+    if(cosine*dot(s.ng,d)<=0)return 0;
+    return (cosine>=0?1-s.m.back:s.m.back)*abs(cosine)/PI_H;
+}
 // A probe or optical ray has no screen-space reservoir at its new receiver.
 // Draw independently there. The sampling measure is the same as at the lens.
-float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool compete,bool keep_both,
+float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_proposal,float diffuse_proposal,bool keep_both,
                  TiInterface face,TiMedia media,bool in_fog){
     if((s.m.flags&SURFACE_FLAT)!=0)return 0;
     float3 L=0;
@@ -146,9 +169,11 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool compete,bool
         SampleH pick=choose_light(pixel,stage,sample_id,inv);
         float pdf;
         Incident c=connection(s,pick,true,pdf);
-        // Only reflected radiance competes. Diffuse, analytical lights and
-        // terminal vertices have no alternative estimator in this loop.
-        if(compete&&pdf>0&&any(c.glossy>0)){
+        // Delta lights have no competing BSDF hit. Each continuous lobe
+        // is weighted against the probability of actually drawing it.
+        if(diffuse_proposal>0&&pdf>0)
+            c.irradiance*=ti_power(pdf/inv,diffuse_proposal*diffuse_pdf_h(s,c.dir));
+        if(glossy_proposal>0&&pdf>0&&any(c.glossy>0)){
             bool reflects=true;
             if(s.m.glass>0&&!keep_both){
                 // Replay the branch for this direction. A transmission-only
@@ -156,7 +181,7 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool compete,bool
                 LobesH l=interface_lobes_h(s,face,unit_h(s.v+c.dir,s.m.n));
                 reflects=!any(l.transmission>0);
             }
-            if(reflects)c.glossy*=ti_power(pdf/inv,reflection_pdf_h(s,c.dir));
+            if(reflects)c.glossy*=ti_power(pdf/inv,glossy_proposal*reflection_pdf_h(s,c.dir));
         }
         L+=sum_incident(s,c)*(inv*incident_visibility_h(s,c,media,in_fog));
     }
@@ -173,6 +198,9 @@ bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit,bool second
         if(enter&&a.layers>=LIMITS.y)return false;
         a.layers+=uint(enter);
         if(!ti_cross(a.medium,lobes.interface_state,at.primitive.x))return false;
+#if STAGE_trace_optical && CLOSED_MEDIA
+        if(lobes.interface_state.op==1u&&ti_volume(a.medium).rate==0)a.crossed_clear=true;
+#endif
     }
     // The lens does not explicitly sample intersectable glossy emitters.
     // Transmission and delta reflection have no competing light direction.
@@ -187,6 +215,23 @@ bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit,bool second
     a.weight*=weight;
     a.surface=at.primitive;
     ++a.event;
+    return true;
+}
+// H35, D89. Matte receivers seen through a closed dielectric can receive
+// light across the same boundary. Their cosine walks keep the medium stack.
+bool continue_diffuse_h(inout PathH a,Patch s,float3 rho,float2 u,float probability){
+    bool rear=u.x<s.m.back;
+    float side=rear?s.m.back:1-s.m.back;
+    u.x=saturate((u.x-(rear?0:s.m.back))/side);
+    a.dir=cosine_h(u,rear?-s.m.n:s.m.n);
+    if(dot(a.dir,rear?-s.ng:s.ng)<=0)return false;
+    a.org=s.x;
+    a.surface=s.primitive;
+    float pdf=diffuse_pdf_h(s,a.dir);
+    a.pdf=float2(probability*pdf,pdf);
+    a.weight*=rho*(rear?s.m.back_color:1)/probability;
+    ++a.event;
+    ++a.diffuse_events;
     return true;
 }
 bool scene_cast(PathH a,out TiHit h){
@@ -221,7 +266,11 @@ void filter_probe_hit(inout Patch hit,Boundary boundary,float distance,float foo
 }
 #endif
 
-ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool allow_screen,bool probe){
+ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool allow_screen,bool probe
+#if REFRACTION_PSR
+    ,PsrPathH psr
+#endif
+){
     ReturnH result=(ReturnH)0;
     result.exact=true;
     PathH a=start;
@@ -237,13 +286,17 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #endif
         bool found=screen_found;
         if(!screen_found)found=scene_cast(a,h);
+#if REFRACTION_PSR
+        if(a.guided&&result.guide_distance==0)
+            result.guide_distance=found?max(1.e-7,h.t):65504.;
+#endif
         if(result.source==0){
             result.source=screen_found?2u:found?1u:3u;
             result.distance=found?h.t:INF_H;
         }
         bool first=probe&&a.event==0;
         if(!found){
-            if(!first)result.radiance+=a.weight*sky_color(a.dir)*sky_weight_h(a);
+            if(!first)add_return_h(result,a,a.weight*sky_color(a.dir)*sky_weight_h(a));
         }else{
             Boundary info;
             Patch hit=decode_hit(h,-a.dir,footprint,false,info);
@@ -259,13 +312,13 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 // event budget bounds additional collisions in this segment.
                 uint orders=TI_RAW(31u).z>0u?max(1u,event_limit()-a.event):1u;
                 uint seed=mix_h(dimension_seed(p,stream+8u*a.event+401u)+FRAME_NO);
-                result.radiance+=a.weight*volume_scatter_h(a.medium,volume,a.org,a.dir,h.t,seed,orders);
+                add_return_h(result,a,a.weight*volume_scatter_h(a.medium,volume,a.org,a.dir,h.t,seed,orders));
                 result.exact=false;
             }
 #endif
             a.weight*=ti_beer(volume,h.t,true);
             if(!first&&any(hit.m.emit>0))
-                result.radiance+=a.weight*hit.m.emit*mesh_weight_h(a,h);
+                add_return_h(result,a,a.weight*hit.m.emit*mesh_weight_h(a,h));
             if((hit.m.flags&SURFACE_FLAT)==0 && any(a.weight>0)){
                 bool bounce=has_continuation(hit.m)&&a.event<event_limit();
 #if STAGE_trace_sample
@@ -273,14 +326,40 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #endif
                 bool keep_both=a.medium.depth>0&&face.op==2u&&!next_extra&&a.event+1u<event_limit();
                 float3 rho=diffuse_h(hit.m,hit.v);
+                uint dim=stream+8u*a.event;
+                float matte_proposal=0;
+#if STAGE_trace_optical && CLOSED_MEDIA
+                if(a.crossed_clear&&volume.rate==0&&TI_RAW(31u).z>0u&&hit.m.glass==0&&
+                   a.diffuse_events<2u&&a.event<event_limit()&&any(rho>0)){
+                    float matte=ti_luma(rho);
+                    float glossy=bounce?ti_luma(mirror_tint(hit.m,saturate(dot(hit.v,hit.m.n)))):0;
+                    matte_proposal=matte/(matte+glossy);
+                    result.diffuse_receiver=true;
+                    result.exact=false;
+#if REFRACTION_PSR
+                    // Only the first matte vertex on the principal camera
+                    // chain owns this guide. Delta images and an alternate
+                    // camera-side return keep their own, unfiltered energy.
+                    if(psr.active&&!bounce&&hit.m.back==0&&hit.m.metal==0&&!any(hit.m.spec>0)){
+                        result.guide=psr_guide_h(psr,p,h,hit);
+                        a.guided=result.guide.z>0&&result.guide.z<min(asfloat(TI_RAW(37u).x),65504.);
+                        if(!a.guided)result.guide=0;
+                        psr.active=false;
+                    }
+#endif
+                }
+#endif
+                float glossy_proposal=bounce&&hit.m.rough>0?1-matte_proposal:0;
                 if(any(rho>0)||hit.m.rough>0){
-                    uint dim=stream+8u*a.event;
-                    result.radiance+=a.weight*shade_hit(hit,p,dim,FRAME_NO,bounce&&hit.m.rough>0,
-                                                       keep_both,face,a.medium,in_fog);
+                    add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
+                                                             matte_proposal,keep_both,face,a.medium,in_fog));
                     if(any(rho>0)&&LAMPS.x>LAMPS.y)result.exact=false;
                 }
-                if(bounce){
-                    float2 xi=sample_square(p,stream+8u*a.event+4u,FRAME_NO);
+                bool matte_ray=matte_proposal>0&&sample_square(p,dim+6u,FRAME_NO).x<matte_proposal;
+                if(matte_ray){
+                    if(continue_diffuse_h(a,hit,rho,sample_square(p,dim+4u,FRAME_NO),matte_proposal))continue;
+                }else if(bounce){
+                    float2 xi=sample_square(p,dim+4u,FRAME_NO);
                     LobesH lobes=split_interface(hit,face,xi);
                     bool transmission=any(lobes.transmission>0);
                     if(hit.m.rough>0)result.exact=false;
@@ -290,16 +369,40 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                         extra=a;
                         next_extra=continue_path(extra,hit,lobes,false,true);
                     }
-                    if(continue_path(a,hit,lobes,transmission,true))continue;
+#if REFRACTION_PSR
+                    // The first clear-glass reconstruction covers a
+                    // camera outside the solid and a single medium at
+                    // a time. Nested or inferred boundaries retain the
+                    // regular optical reconstruction.
+                    if(psr.active&&transmission&&(face.op==3u||(face.op==1u&&a.medium.depth>0u)))
+                        psr.active=false;
+#endif
+                    if(continue_path(a,hit,lobes,transmission,true)){
+#if REFRACTION_PSR
+                        if(psr.active){
+                            psr.active=psr_interface_h(hit,info)&&(hit.m.glass>0||!transmission);
+                            if(psr.active)psr_push_h(psr,hit,h,transmission?face.from_ior/face.to_ior:0);
+                        }
+#endif
+                        a.pdf.x*=1-matte_proposal;
+                        a.weight/=1-matte_proposal;
+                        continue;
+                    }
                 }
             }
         }
         if(!next_extra)break;
         a=extra;
+#if REFRACTION_PSR
+        psr.active=false;
+#endif
         next_extra=false;
         remaining=event_limit()-a.event+1u;
     }
     result.radiance=sane(result.radiance);
+#if REFRACTION_PSR
+    result.guided=sane(result.guided);
+#endif
     return result;
 }
 PathH new_path(){

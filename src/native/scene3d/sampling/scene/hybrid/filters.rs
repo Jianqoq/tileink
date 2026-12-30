@@ -17,7 +17,7 @@ pub struct FilterSettings {
 // The scalar frame block is followed by the point program, then its runtime table.
 pub(super) const FILTER_START: usize = 32;
 const FILTER_ROWS: usize = 7;
-pub(super) const TABLE_START: usize = FILTER_START + FILTER_ROWS + 4 + 8;
+pub(super) const TABLE_START: usize = FILTER_START + FILTER_ROWS + 4 + 8 + 5;
 impl FilterSettings {
     /// Check all ranges and relationships, including inactive signals.
     ///

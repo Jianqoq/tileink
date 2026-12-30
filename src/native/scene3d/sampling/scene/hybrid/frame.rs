@@ -2,7 +2,8 @@
 //! Every cross-stage dependency is an explicit resource in the native batch.
 use super::{
     super::{GpuLights, GpuVisibility, Layout, paths::scratch},
-    Denoiser, Light, Mat4, Result, SamplingDevice, Settings, View, World, denoise, invalid, pbr,
+    Denoiser, Light, Mat4, Result, SamplingDevice, Settings, View, ViewMode, World, denoise,
+    invalid, pbr,
     probes::Grid,
     program::{LightingTypes, OpticalPass, Pass, Programs, Proposals, SurfaceLayout},
     reconstruction::Reconstruction,
@@ -87,6 +88,7 @@ struct Optical {
     transmitted: NativeTexture,
     resolved: NativeTexture,
     color: NativeTexture,
+    psr: Option<NativeTexture>,
 }
 impl Optical {
     fn allocate(device: &SamplingDevice, size: [u32; 2]) -> Result<Self> {
@@ -96,6 +98,7 @@ impl Optical {
             transmitted: image()?,
             resolved: image()?,
             color: image()?,
+            psr: None,
         })
     }
 }
@@ -233,19 +236,18 @@ impl Frame<'_> {
         &mut self,
         b: &mut NativeShaderBatch,
         pass: Pass,
-        src: [Res; 3],
+        src: &[Res],
         nrd: &denoise::Filters,
         bindings: Option<&denoise::Bindings>,
         signal: Signal,
     ) -> Result<Res> {
         let t = bindings.ok_or_else(|| invalid("NRD has no active guide set"))?;
         let [motion, normals, depth] = t.guides;
-        let [hits, g, signal_in] = src;
-        self.multi(
-            b,
-            pass,
-            &[hits, g, signal_in, motion, normals, depth, t.input],
-        )?;
+        let mut args = [t.input; 9];
+        let count = src.len() + 4;
+        args[..src.len()].copy_from_slice(src);
+        args[src.len()..count].copy_from_slice(&[motion, normals, depth, t.input]);
+        self.multi(b, pass, &args[..count])?;
         nrd.record(b, bindings, signal)?
             .ok_or_else(|| invalid("missing requested NRD output"))
     }
@@ -333,6 +335,11 @@ impl Pipeline {
             .as_ref()
             .map_or(0, |s| 2 * (bytes(&s.g[0]) + bytes(&s.reservoirs[0])))
             + self.pool.as_ref().map_or(0, bytes)
+            + self
+                .optics
+                .as_ref()
+                .and_then(|o| o.psr.as_ref())
+                .map_or(0, bytes)
             + per_pixel * bytes(&self.base)
             + self.peak_scratch
             + self.aa.bytes()
@@ -405,7 +412,8 @@ impl Pipeline {
             None
         };
         let sky_fraction = daylight.map_or(1., |(_, fraction)| fraction);
-        let uniforms = input.uniforms(hits, palette, &lights, grid, self.active, sky_fraction)?;
+        let mut uniforms =
+            input.uniforms(hits, palette, &lights, grid, self.active, sky_fraction)?;
         let pooled = uniforms.secondary_sampled
             && lights.active > cfg.direct.candidates
             && (cfg.reflections.is_some() || cfg.indirect.levels != 0);
@@ -415,6 +423,46 @@ impl Pipeline {
             palette.standard && palette.point_dielectric && palette.program.is_none(),
         );
         self.ensure(device, size, cfg, pooled, format)?;
+        let psr = cfg.view == ViewMode::Beauty
+            && specular == Denoiser::Nrd
+            && palette.has_clear_glass
+            && !palette.has_dispersion
+            && cfg.indirect.levels > 0
+            && cfg.reflections.is_some_and(|r| r.transmission_layers > 0);
+        if let Some(o) = &mut self.optics {
+            if psr && o.psr.is_none() {
+                o.psr = Some(texture(device, [size[0], 2 * size[1]])?);
+            } else if !psr {
+                o.psr = None;
+            }
+        }
+        let mut prior_pose = None;
+        if let Some(history) = input.previous.filter(|_| psr) {
+            let inverse = super::super::visibility::ray_basis(history.vp);
+            for (slot, row) in uniforms.raw[51..55]
+                .iter_mut()
+                .zip(inverse.transpose().to_cols_array_2d())
+            {
+                *slot = row.map(f32::to_bits);
+            }
+            if layout.software {
+                uniforms.raw[55][0] = 2;
+            } else if let World::Device(world) = input.world
+                && let Some((_, snapshot)) = hits.prior_view()
+            {
+                uniforms.raw[55][0] = 1;
+                if let Some(snapshot) = snapshot {
+                    uniforms.raw[55] = [
+                        if world.placements_held() { 3 } else { 2 },
+                        uniforms.raw.len() as u32,
+                        0,
+                        0,
+                    ];
+                    world.pose_ranges(Some(snapshot), &[], |row| uniforms.raw.push(row))?;
+                    prior_pose = Some(&snapshot.texture);
+                }
+            }
+        }
         let surfaces = self
             .surfaces
             .as_mut()
@@ -494,7 +542,7 @@ impl Pipeline {
             shadow_args.push(frame.signal(
                 &mut b,
                 Pass::ShadowSignal,
-                [receivers, g, sun],
+                &[receivers, g, sun],
                 &self.filters,
                 bindings.as_ref(),
                 Signal::Penumbra,
@@ -511,7 +559,7 @@ impl Pipeline {
             lighting.push(frame.signal(
                 &mut b,
                 Pass::DiffuseSignal,
-                [receivers, g, direct],
+                &[receivers, g, direct],
                 &self.filters,
                 bindings.as_ref(),
                 cfg.diffuse_filter.signal(),
@@ -537,52 +585,65 @@ impl Pipeline {
             } else {
                 OpticalPass::Unified
             };
-            let reflected;
-            let transmitted;
-            if split {
-                // Both rays use the same receiver and base. The first
-                // real consumer orders each output [H23].
-                reflected = frame.run(
+            let optical_input = [receivers, g, base];
+            let mut optics_args = optical_input.to_vec();
+            let psr_out = o.psr.as_ref().map(|t| b.overwrite_texture(t)).transpose()?;
+            let (reflected, transmitted, target) = if split {
+                let reflected = frame.run(
                     &mut b,
-                    Pass::Optics(screen, reflect),
-                    &[receivers, g, base],
+                    Pass::Optics(screen, reflect, false),
+                    &optical_input,
                     &o.reflected,
                 )?;
-                transmitted = frame.run(
-                    &mut b,
-                    Pass::Optics(screen, OpticalPass::Continue),
-                    &[receivers, g, base],
-                    &o.transmitted,
-                )?;
+                (Some(reflected), None, &o.transmitted)
             } else {
-                transmitted = b.overwrite_texture(&o.transmitted)?;
-                reflected = frame.run(
-                    &mut b,
-                    Pass::Optics(screen, reflect),
-                    &[receivers, g, base, transmitted],
-                    &o.reflected,
-                )?;
+                let transmitted = b.overwrite_texture(&o.transmitted)?;
+                optics_args.push(transmitted);
+                (None, Some(transmitted), &o.reflected)
+            };
+            if let Some(out) = psr_out {
+                let previous = prior_pose.map(|t| b.import_texture(t)).transpose()?;
+                optics_args.extend([out, previous.unwrap_or(base)]);
             }
-            let signal = [receivers, g, reflected];
+            let traced = frame.run(
+                &mut b,
+                Pass::Optics(
+                    screen,
+                    if split {
+                        OpticalPass::Continue
+                    } else {
+                        reflect
+                    },
+                    psr,
+                ),
+                &optics_args,
+                target,
+            )?;
+            let reflected = reflected.unwrap_or(traced);
+            let transmitted = transmitted.unwrap_or(traced);
             let nrd = specular == Denoiser::Nrd;
             let clean = if nrd {
+                let mut signal = vec![receivers, g, reflected, transmitted];
+                signal.extend(psr_out);
                 frame.signal(
                     &mut b,
-                    Pass::Resolve(true),
-                    signal,
+                    Pass::Resolve(true, psr),
+                    &signal,
                     &self.filters,
                     bindings.as_ref(),
                     Signal::Specular,
                 )?
             } else {
-                frame.run(&mut b, Pass::Resolve(false), &signal, &o.resolved)?
+                frame.run(
+                    &mut b,
+                    Pass::Resolve(false, false),
+                    &[receivers, g, reflected],
+                    &o.resolved,
+                )?
             };
-            frame.run(
-                &mut b,
-                Pass::Compose(nrd),
-                &[receivers, g, base, reflected, transmitted, clean],
-                &o.color,
-            )?
+            let mut composition = vec![receivers, g, base, reflected, transmitted, clean];
+            composition.extend(psr_out);
+            frame.run(&mut b, Pass::Compose(nrd, psr), &composition, &o.color)?
         } else {
             base
         };

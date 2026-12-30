@@ -166,9 +166,8 @@ pub(super) fn configured_kernel<'a>(
             "film_signals" | "nrc_records" | "path_layers" | "hy_direct_rw" => {
                 (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT))
             }
-            "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
-                (R::Texture(FORMAT), B::WriteTexture(FORMAT))
-            }
+            "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out"
+            | "psr_out" => (R::Texture(FORMAT), B::WriteTexture(FORMAT)),
             "hy_normal_out" => (
                 R::Texture(F::Rgb10a2Unorm),
                 B::WriteTexture(F::Rgb10a2Unorm),

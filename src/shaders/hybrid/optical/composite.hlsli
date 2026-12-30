@@ -1,5 +1,47 @@
-// Demodulation must be symmetric about the specular filter. Transmission
-// and mirror labels are independent signals and never enter REBLUR.
+// Demodulation is symmetric about the specular filter. Beauty shares the
+// existing REBLUR pass for eligible closed dielectric signals (H35).
+#if EXTERNAL
+// D105. The beauty signal can share an existing REBLUR pass for the two
+// rough dielectric lobes. Separate views retain their independent signals.
+bool filter_glass_h(SurfaceH m,float distance){
+    return VIEW_ID==0u&&in_nrd_range(m)&&optical_lobe(m)&&m.glass>0&&
+        (m.rough>0||distance>=DIFFUSE_TRANSMISSION_OFFSET)&&
+        (m.flags&(SURFACE_SHEET|SURFACE_OPEN))==0u;
+}
+#if REFRACTION_PSR
+float4 refraction_guide_h(uint2 p){
+    return TI_LOAD(optical_psr,p+uint2(0,SIZE.y));
+}
+float3 refraction_normal_h(float packed){
+    uint code=uint(packed);
+    float2 oct=float2(code&4095u,code>>12u)*(2./4095.)-1;
+    float3 n=float3(oct,1-dot(1,abs(oct)));
+    if(n.z<0)n.xy=(1-abs(n.yx))*lerp(-1,1,step(0,n.xy));
+    return normalize(n);
+}
+#endif
+float3 optical_response_h(SurfaceH m,uint2 p,bool include_reflection,bool diffuse_receiver,out float roughness){
+    float nv=saturate(dot(m.n,toward_eye(position_h(p).xyz)));
+    float eta=rcp(max(1,m.ior));
+    float ct=sqrt(saturate(1-(1-nv*nv)*eta*eta));
+    float f=transmitted_h(nv,eta);
+    float3 r=mirror_tint(m,nv);
+    float3 t=m.albedo*((1-m.metal)*m.glass*(1-f));
+    if(m.rough==0){
+        // The smooth interface redirects a broad Lambertian signal.
+        roughness=1;
+        return max(1.e-4,t+(include_reflection?r:0));
+    }
+    // Ratio of refracted to reflected solid angle at the macro normal.
+    float span=ct-eta*nv;
+    float j=min(1,span*span/max(1.e-8,4*nv*ct));
+    float r_weight=ti_luma(r),t_weight=ti_luma(t);
+    // D106. Diffuse receiver lighting retains the wider footprint.
+    roughness=diffuse_receiver?m.rough:
+        m.rough*pow(max(1.e-8,j*(r_weight+t_weight)/max(1.e-8,j*r_weight+t_weight)),.25);
+    return max(1.e-4,r+t);
+}
+#endif
 #if STAGE_prepare_reflections
 float3 reconstruct_h(uint2 p,SurfaceH m,float4 original){
     if(FILTERS.y==0||!optical_lobe(m)||m.depth<=0||m.rough<=0||original.w<0)return original.rgb;
@@ -32,8 +74,35 @@ void prepare_reflections(uint2 p){
     SurfaceH m=surface_h(p);
     float4 data=TI_LOAD(reflected,p);
 #if EXTERNAL
+    float3 response=glossy_weight(m);
+    float4 through=TI_LOAD(transmitted,p);
+#if REFRACTION_PSR
+    float4 guide=refraction_guide_h(p);
+    if(guide.z>0){
+        float roughness;
+        response=optical_response_h(m,p,false,true,roughness);
+        float4 stochastic=TI_LOAD(optical_psr,p);
+        m.depth=guide.z;
+        m.n=refraction_normal_h(guide.w);
+        m.rough=roughness;
+        m.glass=0;
+        guides_h(p,m,guide.xy);
+        hy_signal_out[p]=reblur_signal(stochastic.rgb/response,stochastic.w,m.depth,m.rough);
+        return;
+    }
+#endif
+    if(filter_glass_h(m,through.w)){
+        bool include_reflection=data.w>=0;
+        float roughness;
+        response=optical_response_h(m,p,include_reflection,through.w>=DIFFUSE_TRANSMISSION_OFFSET,roughness);
+        m.rough=roughness;
+        data.rgb=(include_reflection?data.rgb:0)+through.rgb;
+        float r=include_reflection?abs(data.w):0,t=abs(through.w);
+        if(t>=DIFFUSE_TRANSMISSION_OFFSET)t-=DIFFUSE_TRANSMISSION_OFFSET;
+        data.w=r<=0?t:t<=0?r:min(r,t);
+    }
     guides_h(p,m);
-    hy_signal_out[p]=reblur_signal(data.rgb/glossy_weight(m),abs(data.w),m.depth,m.rough);
+    hy_signal_out[p]=reblur_signal(data.rgb/response,abs(data.w),m.depth,m.rough);
 #else
     dst[p]=float4(reconstruct_h(p,m,data),1);
 #endif
@@ -44,15 +113,28 @@ void combine_layers(uint2 p){
     SurfaceH m=surface_h(p);
     float4 raw=TI_LOAD(reflected,p);
     float3 r=raw.rgb;
+    float4 through=TI_LOAD(transmitted,p);
+    float3 t=through.rgb;
     if(VIEW_ID!=15u){
 #if EXTERNAL
-        if(in_nrd_range(m)&&optical_lobe(m)&&raw.w>=0)
+#if REFRACTION_PSR
+        if(refraction_guide_h(p).z>0){
+            float unused;
+            t+=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,false,true,unused);
+        }else
+#endif
+        if(filter_glass_h(m,through.w)){
+            float unused;
+            bool include_reflection=raw.w>=0;
+            t=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,include_reflection,through.w>=DIFFUSE_TRANSMISSION_OFFSET,unused);
+            if(include_reflection)r=0;
+        }else if(in_nrd_range(m)&&optical_lobe(m)&&raw.w>=0){
             r=unpack_reblur(TI_LOAD(hy_filtered,p))*glossy_weight(m);
+        }
 #else
         r=TI_LOAD(resolved,p).rgb;
 #endif
     }
-    float3 t=TI_LOAD(transmitted,p).rgb;
     float3 c=TI_LOAD(base,p).rgb;
     if(VIEW_ID==0u)c+=r+t;
     if(VIEW_ID==14u||VIEW_ID==15u)c=r;

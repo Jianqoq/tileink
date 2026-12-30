@@ -28,7 +28,7 @@ impl Default for PrimaryCamera {
 // inverse.column(2) and inverse.column(3) almost cancel at z=1. Adding
 // them after FP32 quantization moves the primary hit by a fraction of a
 // pixel before reprojection. X/Y columns still encode ray differentials.
-fn ray_basis(vp: Mat4) -> Mat4 {
+pub(super) fn ray_basis(vp: Mat4) -> Mat4 {
     let mut inverse = vp.as_dmat4().inverse();
     inverse.z_axis += inverse.w_axis;
     inverse.as_mat4()

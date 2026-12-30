@@ -38,11 +38,11 @@ Hybrid traces both lobes of a rough closed dielectric. When the two lobes share 
 
 After a smooth internal turn, the diffuse guide follows the path to its receiver. Motion vectors account for the reflecting planes in both poses.
 
-For a closed glass interface with both lobes enabled, Hybrid traces both sides of up to three secondary splits per camera branch. Beyond those splits it samples one side according to relative reflected and transmitted energy. A rear diffuse guide replaces only the through path and leaves internal reflections visible.
+For a closed glass interface with both lobes enabled, Hybrid traces both sides of up to three secondary splits per camera branch. Beyond those splits it samples one side according to relative reflected and transmitted energy. Diffuse receivers behind smooth planar glass use refracted depth, normal and motion to guide one specular REBLUR pass. Deterministic images of emitters enter at composition, after the filter.
 
 Hybrid integrates in-scattering along optical paths through closed homogeneous media. Light connections trace visibility and extinction. Transmittance toward the camera uses the distance traveled in the medium. With indirect lighting enabled, the remaining optical depth bounds the scattering order. Sample each subsequent scatter before the next surface.
 
-Inspect reflections and transmission separately with `ViewMode::Reflections` and `ViewMode::Transmission`. In Beauty, specular NRD can reconstruct both signals together. With indirect lighting enabled, sharp reflections can also reuse diffuse irradiance on the same receiving surface. The renderer clears this table every frame and allocates up to 10 MiB for it. A thin sheet accounts for both interfaces. Closed media retain individual boundary crossings.
+Inspect reflections and transmission separately with `ViewMode::Reflections` and `ViewMode::Transmission`. In Beauty, specular NRD can reconstruct both signals together. With indirect lighting enabled, sharp reflections can also reuse diffuse irradiance on the same receiving surface. The renderer clears this table every frame and allocates up to 10 MiB for it. A thin sheet accounts for both interfaces. Closed media retain individual boundary crossings. With indirect lighting enabled, a ray that crosses a closed non-scattering dielectric can continue from a subsequent diffuse receiver to recover lighting beyond refracting boundaries.
 
 A sharp mirror can show a material with both a glossy finish and a diffuse base. With current-frame irradiance reuse enabled, the renderer samples both responses over successive draws. Each draw follows one direction. Diffuse lighting can be shared with matching surfaces, while each pixel keeps its own highlights.
 

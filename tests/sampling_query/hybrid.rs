@@ -4579,6 +4579,73 @@ fn hybrid_partial_return_keeps_the_emitter_behind_the_camera() -> Result<()> {
             "{intersection:?} {red} vs {expected}"
         );
     }
+    // Narrow the emitter so its two reflected images have distinct edges.
+    // The green receiver contributes no red, even after REBLUR.
+    let narrow = [
+        instance(0, Mat4::IDENTITY),
+        instance(
+            1,
+            Mat4::from_translation(Vec3::new(0.045, 0., 4.))
+                * Mat4::from_rotation_y(std::f32::consts::PI)
+                * Mat4::from_scale(Vec3::new(0.0055, 1., 1.)),
+        ),
+        instance(2, Mat4::from_translation(-Vec3::Z * 2.)),
+    ];
+    let narrow_scene = pbr::Scene {
+        instances: &narrow,
+        ..matte_scene
+    };
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut settings = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                ..Default::default()
+            },
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                transmission_layers: 1,
+                max_optical_bounces: std::num::NonZeroU32::new(3),
+                ..Default::default()
+            }),
+            environment: [0.; 3],
+            ..direct_only()
+        };
+        let view = View {
+            vertical_fov: 0.02,
+            ..View::default()
+        };
+        renderer
+            .render(&narrow_scene, &target, view, settings, &[])?
+            .wait()?;
+        let baseline = dev.read_f32(renderer.linear().unwrap())?;
+        assert!(
+            baseline
+                .iter()
+                .any(|p| (p[0] - 0.96 * 0.04 * 0.96).abs() < 0.002)
+        );
+        assert!(baseline.iter().any(|p| p[0] < 0.002));
+        settings.specular = Denoiser::Nrd;
+        for _ in 0..4 {
+            renderer
+                .render(&narrow_scene, &target, view, settings, &[])?
+                .wait()?;
+        }
+        if std::env::var_os("TILEINK_NRD").is_some() {
+            assert_eq!(renderer.report().unwrap().specular, Denoiser::Nrd);
+        }
+        let filtered = dev.read_f32(renderer.linear().unwrap())?;
+        let error = baseline
+            .iter()
+            .zip(&filtered)
+            .map(|(a, b)| (a[0] - b[0]).abs())
+            .fold(0., f32::max);
+        assert!(
+            error < 0.004,
+            "{intersection:?} red lamp edge error {error}"
+        );
+    }
     ctx.check_validation()?;
     Ok(())
 }
@@ -4824,6 +4891,11 @@ fn hybrid_diffuse_inside_glass_can_reach_an_exterior_light() -> Result<()> {
 }
 
 #[test]
+fn hybrid_matte_receiver_beyond_glass_can_see_an_exterior_light() -> Result<()> {
+    check_diffuse_in_glass(GlassProbe::Behind)
+}
+
+#[test]
 fn hybrid_camera_inside_glass_accounts_for_the_first_segment() -> Result<()> {
     check_diffuse_in_glass(GlassProbe::Inside)
 }
@@ -4837,6 +4909,7 @@ fn hybrid_dispersion_reaches_a_diffuse_receiver() -> Result<()> {
 #[derive(Clone, Copy)]
 enum GlassProbe {
     Outside,
+    Behind,
     Inside,
     Slab,
     PhysicalSlab,
@@ -4844,6 +4917,7 @@ enum GlassProbe {
 
 fn check_diffuse_in_glass(probe: GlassProbe) -> Result<()> {
     let inside = matches!(probe, GlassProbe::Inside);
+    let behind = matches!(probe, GlassProbe::Behind);
     let slab = matches!(probe, GlassProbe::Slab | GlassProbe::PhysicalSlab);
     let shift = if slab { 2. } else { 0. };
     let ctx = graphics::context()?;
@@ -4895,7 +4969,7 @@ fn check_diffuse_in_glass(probe: GlassProbe) -> Result<()> {
             material: 1,
             motion_id: 2,
             geometry: &quad,
-            model: large,
+            model: Mat4::from_translation(if behind { -1.5 * Vec3::Z } else { Vec3::ZERO }) * large,
         },
         pbr::Instance {
             material: 2,
@@ -4962,6 +5036,16 @@ fn check_diffuse_in_glass(probe: GlassProbe) -> Result<()> {
             assert!(
                 mean > green && green > blue && blue > 0. && mean <= 1.001,
                 "{intersection:?} {mean} {green} {blue}"
+            );
+            continue;
+        }
+        if behind {
+            // The ray enters and leaves the slab before reaching the card.
+            // A finite Fresnel return of about .037 cannot by itself pass.
+            // The card sees the remote ceiling through two interfaces.
+            assert!(
+                (0.65..=1.001).contains(&mean),
+                "{intersection:?}: behind slab {mean}"
             );
             continue;
         }

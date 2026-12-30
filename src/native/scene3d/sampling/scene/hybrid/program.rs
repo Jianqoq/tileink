@@ -35,9 +35,9 @@ pub(super) enum Pass {
     Convolve,
     Lookup,
     Base { diffuse: bool, indirect: bool },
-    Optics(bool, OpticalPass),
-    Resolve(bool),
-    Compose(bool),
+    Optics(bool, OpticalPass, bool),
+    Resolve(bool, bool),
+    Compose(bool, bool),
     Temporal,
     Guides(bool),
     Reconstructed,
@@ -96,7 +96,7 @@ impl LightingTypes {
         self.ray_generation &= matches!(pass, Probe(_) | Optics(..));
         self.scattering &= matches!(
             pass,
-            Probe(false) | Optics(_, OpticalPass::Unified | OpticalPass::Continue)
+            Probe(false) | Optics(_, OpticalPass::Unified | OpticalPass::Continue, _)
         );
         self.daylight &= matches!(pass, GBuffer(_) | Direct(_));
         if self.daylight
@@ -163,10 +163,10 @@ impl Pass {
             Convolve => ("integrate_normals", "Split irradiance"),
             Lookup => ("read_irradiance", "Split gather"),
             Base { .. } => ("shade_base", "Hybrid light composition"),
-            Optics(_, OpticalPass::Continue) => ("trace_optical", "Hybrid optical continuation"),
+            Optics(_, OpticalPass::Continue, _) => ("trace_optical", "Hybrid optical continuation"),
             Optics(..) => ("trace_optical", "Hybrid reflections"),
-            Resolve(_) => ("prepare_reflections", "Hybrid specular resolve"),
-            Compose(_) => ("combine_layers", "Hybrid optical composition"),
+            Resolve(..) => ("prepare_reflections", "Hybrid specular resolve"),
+            Compose(..) => ("combine_layers", "Hybrid optical composition"),
             Temporal => ("tsr", "Hybrid temporal reconstruction"),
             Guides(_) => ("prepare_display", "Hybrid reconstruction guides"),
             Reconstructed => ("finish_display", "Hybrid reconstruction output"),
@@ -176,7 +176,7 @@ impl Pass {
         self.grid() && !matches!(self, Self::Probe(_) | Self::Lookup)
             || matches!(
                 self,
-                Self::Guides(_) | Self::ShadowSignal | Self::DiffuseSignal | Self::Resolve(true)
+                Self::Guides(_) | Self::ShadowSignal | Self::DiffuseSignal | Self::Resolve(true, _)
             )
     }
     // Returned in dispatch order. HLSL register allocation and texture formats
@@ -230,21 +230,31 @@ impl Pass {
                     a.push("bounce");
                 }
             }
-            Optics(_, kind) => {
+            Optics(_, kind, psr) => {
                 a.extend(["receivers", "gb", "base"]);
                 if kind == OpticalPass::Unified {
                     a.push("guide_out");
                 }
+                if psr {
+                    a.extend(["psr_out", "prior_pose"]);
+                }
             }
-            Resolve(nrd) => {
+            Resolve(nrd, psr) => {
                 a.extend(["receivers", "gb", "reflected"]);
                 if nrd {
+                    a.push("transmitted");
+                    if psr {
+                        a.push("optical_psr");
+                    }
                     a.extend(guides);
                 }
             }
-            Compose(nrd) => {
+            Compose(nrd, psr) => {
                 a.extend(["receivers", "gb", "base", "reflected", "transmitted"]);
                 a.push(if nrd { "hy_filtered" } else { "resolved" });
+                if psr {
+                    a.push("optical_psr");
+                }
             }
             Temporal => a.extend(["receivers", "gb", "hdr", "old_g", "previous_hdr"]),
             Guides(virtual_hit) => {
@@ -326,6 +336,13 @@ fn build(
     let pooled = features.proposals == Proposals::Pool;
     let mut define =
         |name: &str, val: bool| writeln!(source, "#define {name} {}", u8::from(val)).unwrap();
+    define(
+        "REFRACTION_PSR",
+        matches!(
+            stage,
+            Optics(_, _, true) | Resolve(true, true) | Compose(true, true)
+        ),
+    );
     define("HISTORY", matches!(stage, GBuffer(true)));
     define("NEIGHBORS", matches!(stage, Direct(true)));
     define("WITH_AO", matches!(stage, Ambient(_, true)));
@@ -333,7 +350,7 @@ fn build(
         "EXTERNAL",
         matches!(
             stage,
-            Ambient(true, _) | Resolve(true) | Compose(true) | Base { diffuse: true, .. }
+            Ambient(true, _) | Resolve(true, _) | Compose(true, _) | Base { diffuse: true, .. }
         ),
     );
     define("INDIRECT", matches!(stage, Base { indirect: true, .. }));
@@ -345,14 +362,14 @@ fn build(
     define("DAYLIGHT_PRIMARY", features.daylight);
     define(
         "START_REFLECTION",
-        matches!(stage, Optics(_, OpticalPass::Reflect)),
+        matches!(stage, Optics(_, OpticalPass::Reflect, _)),
     );
     define(
         "CONTINUE_GLASS",
-        matches!(stage, Optics(_, OpticalPass::Continue)),
+        matches!(stage, Optics(_, OpticalPass::Continue, _)),
     );
     define("TRACE_MIRROR", matches!(stage, Probe(true)));
-    define("SKIP_SCREEN", matches!(stage, Optics(false, _)));
+    define("SKIP_SCREEN", matches!(stage, Optics(false, _, _)));
     define("WITH_VOLUME", features.scattering);
     define("CLOSED_MEDIA", features.enclosed);
     define("HY_SHEET_GUIDES", features.sheets);
@@ -384,7 +401,10 @@ fn build(
         layout.append_inputs(&mut inputs, true);
         source.push_str("#define TI_PREFIX 4\n#define TI_OPTICAL_INTERFACE_ONLY 1\n");
         source.push_str(QUERY);
-        source.push_str("\n#define TI_POINT_PARAM(i) asfloat(TI_RAW(43u+(i)))\n#define TI_POINT_COUNT (TI_RAW(41u).x)\n#define TI_POINT_ROW(i) TI_RAW(51u+(i))\n#define TI_POINT_WORD(i) TI_RAW_WORD(51u,i)\n");
+        if matches!(stage, Optics(_, _, true)) && !layout.software {
+            source.push_str(shared!("motion"));
+        }
+        source.push_str("\n#define TI_POINT_PARAM(i) asfloat(TI_RAW(43u+(i)))\n#define TI_POINT_COUNT (TI_RAW(41u).x)\n#define TI_POINT_ROW(i) TI_RAW(56u+(i))\n#define TI_POINT_WORD(i) TI_RAW_WORD(56u,i)\n");
         if let Some(code) = point {
             writeln!(
                 source,
@@ -427,14 +447,17 @@ fn build(
         if features.scattering {
             source.push_str(shader!("optical/volume"));
         }
+        if matches!(stage, Optics(_, _, true)) {
+            source.push_str(shader!("optical/refraction_psr"));
+        }
         source.push_str(shader!("optical/transport"));
     }
     if matches!(
         stage,
         ShadowSignal
             | DiffuseSignal
-            | Resolve(true)
-            | Compose(true)
+            | Resolve(true, _)
+            | Compose(true, _)
             | Ambient(true, _)
             | Base { diffuse: true, .. }
     ) {
@@ -451,7 +474,7 @@ fn build(
         Merge | Convolve | Lookup => shader!("split/integrate"),
         Base { .. } => shader!("frame/lighting"),
         Optics(..) => shader!("optical/reflections"),
-        Resolve(_) | Compose(_) => shader!("optical/composite"),
+        Resolve(..) | Compose(..) => shader!("optical/composite"),
         Temporal | Guides(_) | Reconstructed => shader!("reconstruction/display"),
     });
     let body = format!(
@@ -553,7 +576,7 @@ mod tests {
         for pass in [
             Pass::GBuffer(true),
             Pass::Probe(false),
-            Pass::Optics(false, OpticalPass::Continue),
+            Pass::Optics(false, OpticalPass::Continue, false),
         ] {
             let types = pooled.for_pass(pass);
             assert!(types.proposals == Proposals::Pool);
@@ -602,12 +625,12 @@ mod tests {
             assert!(types.for_pass(Pass::GBuffer(false)).enclosed);
             assert!(
                 types
-                    .for_pass(Pass::Optics(true, OpticalPass::Reflect))
+                    .for_pass(Pass::Optics(true, OpticalPass::Reflect, false))
                     .enclosed
             );
             assert!(
                 !types
-                    .for_pass(Pass::Optics(true, OpticalPass::Reflect))
+                    .for_pass(Pass::Optics(true, OpticalPass::Reflect, false))
                     .scattering
             );
             let stage = Pass::Optics(
@@ -617,6 +640,7 @@ mod tests {
                 } else {
                     OpticalPass::Continue
                 },
+                true,
             );
             let variant = types.for_pass(stage);
             assert!(variant.scattering);
@@ -700,8 +724,8 @@ mod tests {
                 for stage in [
                     Pass::Probe(false),
                     Pass::Probe(true),
-                    Pass::Optics(true, OpticalPass::Reflect),
-                    Pass::Optics(true, OpticalPass::Continue),
+                    Pass::Optics(true, OpticalPass::Reflect, false),
+                    Pass::Optics(true, OpticalPass::Continue, true),
                 ] {
                     let variant = types.for_pass(stage);
                     assert!(variant.ray_generation);
@@ -745,12 +769,12 @@ mod tests {
                     diffuse: false,
                     indirect: false,
                 },
-                Pass::Optics(false, OpticalPass::Unified),
-                Pass::Optics(true, OpticalPass::Unified),
-                Pass::Resolve(false),
-                Pass::Resolve(true),
-                Pass::Compose(false),
-                Pass::Compose(true),
+                Pass::Optics(false, OpticalPass::Unified, true),
+                Pass::Optics(true, OpticalPass::Unified, false),
+                Pass::Resolve(false, false),
+                Pass::Resolve(true, true),
+                Pass::Compose(false, false),
+                Pass::Compose(true, true),
                 Pass::Temporal,
                 Pass::Guides(false),
                 Pass::Guides(true),
