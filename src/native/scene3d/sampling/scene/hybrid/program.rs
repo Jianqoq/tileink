@@ -242,7 +242,7 @@ impl Pass {
             "hy_signal_out",
         ];
         match self {
-            Samples => a.push("light_distribution"),
+            Samples => a.extend(["light_distribution", "sky", "emitters"]),
             GBuffer(history) => {
                 a.push("receivers");
                 if history {
@@ -584,6 +584,7 @@ fn build(
         source.push_str("\n// TI_SCENE_FUNCTIONS\n");
         if stage == Samples {
             source.push_str(light_distribution::ADDRESS);
+            source.push_str(shared!("env_draw"));
             source.push_str(shared!("nee_global"));
         }
     }

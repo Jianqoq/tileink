@@ -20,6 +20,8 @@ bool screen_cast(Patch a,float3 dir,out TiHit h){
         float2 uv=base_uv+step*unit;
         int2 q=int2(floor(uv));
         if(!inside_view(q))break;
+        float span=abs(w.w)*t/max(1.,float(step));
+        if(abs(depth_at(a.x+t*dir)-tag_h(q).w)>OPTICS.x+span)continue;
         float4 pos=position_h(q);
         if(pos.w==0)continue;
         float3 n=geom_h(q);
@@ -30,8 +32,6 @@ bool screen_cast(Patch a,float3 dir,out TiHit h){
         float3 x=a.x+t_plane*dir;
         float4 hit_clip=project_h(float4(x,1),12);
         if(hit_clip.w<=0||any(abs(raster_h(hit_clip)-(float2(q)+.5))>1.))continue;
-        float span=abs(w.w)*t/max(1.,float(step));
-        if(abs(depth_at(a.x+t*dir)-tag_h(q).w)>OPTICS.x+span)continue;
         TiHit candidate=primary_hit(q);
         if(all(a.primitive==uint2(candidate.obj,candidate.prim)))continue;
         // Compute the intersection on the candidate triangle. Never

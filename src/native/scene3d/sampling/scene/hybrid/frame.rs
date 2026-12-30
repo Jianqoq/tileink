@@ -456,7 +456,7 @@ impl Pipeline {
         if !pooled {
             self.pool = None;
         } else if self.pool.is_none() {
-            self.pool = Some(texture(device, [256, 256])?);
+            self.pool = Some(texture(device, [256, 768])?);
         }
         if self.surfaces.as_ref().is_none_or(|s| s.format != format) {
             self.surfaces = Some(Surfaces::allocate(device, size, format)?);
@@ -750,7 +750,8 @@ impl Pipeline {
         };
         let bindings = self.filters.begin(&mut b, input)?;
         if let Some(table) = &self.pool {
-            frame.pool = Some(frame.run(&mut b, Pass::Samples, &[importance], table)?);
+            frame.pool =
+                Some(frame.run(&mut b, Pass::Samples, &[importance, sky, emitters], table)?);
         }
         let receivers = b.import_texture(hits.hits())?;
         let reuse = input.previous.is_some() && cfg.direct.history > 0 && sampled;

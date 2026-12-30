@@ -57,6 +57,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | Bistro、3D 画质修复前后 GPU 帧时、混合光追描述符容量 | [同回放短测与修复](bistro-snapshot-cost.md) |
 | Bistro 重建版、百帧回退、材质与几何特化 | [双后端回放与 GPU 派发计时](bistro-hybrid-rebuild-performance.md) |
 | Bistro 次级着色、零贡献查询与命中定位 | [探针、反射与透射双后端回放](bistro-hybrid-secondary-cost.md) |
+| Bistro 次级光路采样与调度 | [30 FPS 双后端试验与精确复用](bistro-hybrid-30fps.md) |
 | Bistro、玻璃长路径、线程负载、RayGen、SER 和候选光源重放 | [混合光追的工作分配与开销](bistro-hybrid-lanes.md) |
 | Bistro、薄玻璃、镜面去噪、次级命中和间接光 | [混合光追的反射和透射](bistro-hybrid-transport.md) |
 | Bistro 混合光追、栏杆与路桩、菜单牌投影、网格灯采样 | [光源遮挡与降噪](bistro-hybrid-shadows.md) |

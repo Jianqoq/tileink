@@ -4,6 +4,9 @@
 struct SampleH {
     uint light;
     float2 uv;
+#if LIGHT_POOL
+    uint pool_slot;
+#endif
 };
 // The light connection and the BSDF ray must see the same occluders.
 // Thin-sheet transmission, fractional coverage and NEE exclusions can
@@ -24,7 +27,13 @@ struct Incident {
     uint2 end;
 };
 SampleH make_sample(uint key,float2 uv){
-    SampleH s;s.light=key;s.uv=uv;return s;
+    SampleH s;
+    s.light=key;
+    s.uv=uv;
+#if LIGHT_POOL
+    s.pool_slot=~0u;
+#endif
+    return s;
 }
 float3 diffuse_response(SurfaceH s,float cosine){
     return cosine>=0?(1-s.back)*cosine:s.back*s.back_color*(-cosine);
@@ -125,6 +134,19 @@ Incident connection(Patch s,SampleH draw,bool secondary,out float emitter_pdf){
     MeshConeH cone=(MeshConeH)0;
     if(secondary&&(kind==4u||kind==5u))cone=mesh_cone_h(id,kind,s.x);
     TiEmitterRay r;
+#if LIGHT_POOL
+    if(secondary&&kind==6u&&draw.pool_slot!=~0u&&LAMPS.w!=0u){
+        uint2 at=uint2(draw.pool_slot&255u,draw.pool_slot>>8u);
+        float4 direction=TI_LOAD(light_pool,at+uint2(0,256u));
+        r=(TiEmitterRay)0;
+        r.direction=direction.xyz;
+        r.density=direction.w;
+        r.distance_to_light=INF_H;
+        r.cone=1;
+        r.endpoint=~0u;
+        r.emission=TI_LOAD(light_pool,at+uint2(0,512u)).rgb;
+    }else
+#endif
     if(cone.half_angle>0)r=draw_mesh_cone(id,cone,draw.uv);
     else r=ti_light_ray(id,kind,s.x,draw.uv-.5);
     if(r.distance_to_light<=0||r.cone<=0)return (Incident)0;
@@ -313,7 +335,9 @@ SampleH choose_light(uint2 pixel,uint stream,uint i,out float inv){
     uint index=mix_h(dimension_seed(pixel,stream)+i);
     float4 record=TI_LOAD(light_pool,uint2(index&255u,(index>>8)&255u));
     inv=record.w;
-    return make_sample(uint(record.x),record.yz);
+    SampleH sample=make_sample(uint(record.x),record.yz);
+    sample.pool_slot=index&65535u;
+    return sample;
 #else
     float2 u=sample_square(pixel,stream,i);
     float2 q=sample_square(pixel,stream+1u,i);

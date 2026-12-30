@@ -218,6 +218,7 @@
 | H60 | Bruce Walter 等，2007，粗糙介质。Eric Veach，1997，MIS。Matt Pharr、Wenzel Jakob、Greg Humphreys，2023，PBRT 第四版。Wojciech Jarosz 等，2019，正交数组。Christoph Peters，2021，多边形灯。Ivo Kondapaneni 等，2019，最优 MIS。Larry Aupperle、Pat Hanrahan，1993，光泽传输。Alan Wolfe 等，2021–2022，时空蓝噪声。Eric Heitz 等，2019，蓝噪声误差与种子重排。 | [毛玻璃多次内反射的残余斑](experiments/hybrid-frosted-residual-sampling.md)。独立试验内侧方向分层，收益有限，已撤回。文献与其他试验见报告。 |
 | H61 | NVIDIA Nsight Graphics、Nsight Systems 和 RTX 团队，GPU Trace、内联遍历与着色负载指南。Microsoft DirectX 团队，DXR 与 Shader Model 6.5。Khronos Vulkan 工作组，Ray Traversal 与 OMM 扩展。Jack Tollenaar，Split Radiance Cascades。Matt Pharr、Wenzel Jakob、Greg Humphreys，PBRT 4e，2023。原文和版本见报告。 | [Bistro 重建版的性能诊断](experiments/bistro-hybrid-rebuild-performance.md)。用遍历和光路约定隔离耗时，恢复 Tileink 既有的材质、裁切与基础顶点特化。未引入第三方代码。 |
 | H62 | Matt Pharr、Wenzel Jakob、Greg Humphreys，PBRT 4e，2023，波前路径追踪与可见性。Samuli Laine、Tero Karras、Timo Aila，2013，Megakernels Considered Harmful。NVIDIA RTX 团队，光追指南及 Dirk Gerrit van Antwerpen，2023，光线自交。Microsoft DirectX 与 Khronos Vulkan 工作组，RayQuery 和 Ray Traversal。 | [Bistro 次级着色](experiments/bistro-hybrid-secondary-cost.md)。独立实现零贡献光照短路、复用原有几何解析，并按入口裁剪无用采样状态。 |
+| H63 | NVIDIA RTXDI、AMD GPUOpen、Microsoft DirectX、Khronos Vulkan 团队。Morgan McGuire、Michael Mara，2014，Efficient GPU Screen-Space Ray Tracing。Benedikt Bitterli、Chris Wyman、Matt Pharr、Peter Shirley、Aaron Lefohn、Wojciech Jarosz，2020，Spatiotemporal Reservoir Resampling。其余采样、重排与光线调度参考见实验报告。 | [Bistro 次级光路采样与调度](experiments/bistro-hybrid-30fps.md)。独立实现二次天空候选预计算与屏幕深度早排。记录低采样、介质分流及 光线调度的快筛结果。 |
 
 ## 次级命中的光泽与漫反射
 
