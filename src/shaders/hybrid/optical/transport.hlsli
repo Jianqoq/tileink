@@ -631,7 +631,8 @@ float3 terminal_boundary_light_h(PathH ray,Patch hit,TiInterface face,float2 xi,
 }
 #endif
 
-ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool allow_screen,bool probe
+ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool allow_screen,bool probe,
+    bool allow_suffix_roulette
 #if REFRACTION_PSR
     ,PsrPathH psr
 #endif
@@ -653,6 +654,26 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
     uint remaining=event_limit()+1u;
     [loop]while(remaining>0){
         --remaining;
+#if (STAGE_trace_sample || STAGE_trace_optical) && !CONTINUE_GLASS && !PRISM
+        // H71, Veach and PBRT. Keep the first two secondary vertices and
+        // sample the remaining path once, relative to its entrance throughput.
+        // Scale the entire surviving suffix without changing its MIS proposals.
+        bool thin=allow_suffix_roulette&&(LIMITS.w&1u)!=0u&&VIEW_ID==0u&&
+            a.event==2u+uint(!probe)&&a.layers==0u&&a.medium.depth==0u&&
+            !a.crossed_clear&&!next_extra;
+#if REFRACTION_PSR
+        thin=thin&&!psr.mirror&&!a.guided;
+#endif
+        if(thin){
+            float initial=max(start.weight.x,max(start.weight.y,start.weight.z));
+            float current=max(a.weight.x,max(a.weight.y,a.weight.z));
+            // Bound the compensation factor to four for a single draw.
+            float chance=clamp(current/max(initial,1.e-20),.25,1.);
+            uint dimension=dimension_seed(p,stream+887u+8u*a.event);
+            if(uniform_h(dimension+FRAME_NO)>=chance)break;
+            a.weight/=chance;
+        }
+#endif
         TiHit h;
         bool screen_found=false;
 #if STAGE_trace_optical && !SKIP_SCREEN && !CONTINUE_GLASS

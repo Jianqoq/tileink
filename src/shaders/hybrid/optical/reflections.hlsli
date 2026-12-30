@@ -80,7 +80,8 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
     // A physical scene hit also supplies the real primitive and prior pose.
     if(psr.mirror)allow_screen=false;
 #endif
-    ReturnH record=follow_h(ray,p,stream,band,pixel_width(s.m.depth),allow_screen,false
+    bool thin_suffix=!transmission&&s.m.glass==0&&s.m.rough>0;
+    ReturnH record=follow_h(ray,p,stream,band,pixel_width(s.m.depth),allow_screen,false,thin_suffix
 #if REFRACTION_PSR
         ,psr
 #endif

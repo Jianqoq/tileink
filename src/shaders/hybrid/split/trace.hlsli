@@ -47,7 +47,7 @@ void trace_sample(uint2 p){
     uint bands=1u;
     [loop]for(uint i=0u;i<bands;++i){
         uint band=i==0u?1u:(i==1u?0u:2u);
-        ReturnH radiance=follow_h(path,p,37u,band,footprint,false,true);
+        ReturnH radiance=follow_h(path,p,37u,band,footprint,false,true,false);
         if(i==0u){
             distance=radiance.distance;
             light=radiance.radiance;
@@ -56,7 +56,7 @@ void trace_sample(uint2 p){
         light[band]=radiance.radiance[band];
     }
 #else
-    ReturnH radiance=follow_h(path,p,37u,1u,footprint,false,true);
+    ReturnH radiance=follow_h(path,p,37u,1u,footprint,false,true,true);
     distance=radiance.distance;
     light=radiance.radiance;
 #endif
