@@ -58,6 +58,11 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | Bistro 重建版、百帧回退、材质与几何特化 | [双后端回放与 GPU 派发计时](bistro-hybrid-rebuild-performance.md) |
 | Bistro 次级着色、零贡献查询与命中定位 | [探针、反射与透射双后端回放](bistro-hybrid-secondary-cost.md) |
 | Bistro 次级光路采样与调度 | [30 FPS 双后端试验与精确复用](bistro-hybrid-30fps.md) |
+| Bistro 次级阴影队列与 DXR 微图 | [分阶段双后端对照](bistro-hybrid-secondary-shadows.md) |
+| Bistro 地面亮斑，薄玻璃直通照明重复进入级联 | [光路分解与最小回归场景](bistro-floor-sheet-light.md) |
+| Bistro 残余黄斑及全路径薄片暗框 | [首交天空高光与薄片可见性](bistro-floor-residual-paths.md) |
+| 全路径薄片直连与 Bistro 天空高光 | [光路归属、天空分层及级联合并](bistro-sheet-and-probe-estimators.md) |
+| Bistro 路缘闪斑、网格发光体的镜面回返和稀疏探针权重 | [间接光闪斑的逐帧光路诊断](bistro-curb-probe-support.md) |
 | Bistro、玻璃长路径、线程负载、RayGen、SER 和候选光源重放 | [混合光追的工作分配与开销](bistro-hybrid-lanes.md) |
 | Bistro、薄玻璃、镜面去噪、次级命中和间接光 | [混合光追的反射和透射](bistro-hybrid-transport.md) |
 | Bistro 混合光追、栏杆与路桩、菜单牌投影、网格灯采样 | [光源遮挡与降噪](bistro-hybrid-shadows.md) |

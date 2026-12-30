@@ -710,6 +710,69 @@ fn indirect(out: &mut Vec<Case>) {
     }
 }
 
+fn thin_sheet_mesh_light(out: &mut Vec<Case>) {
+    let mut s = Case::new("thin_sheet_mesh_light");
+    s.eye = [0., 0.34, 5.];
+    s.pitch = -0.29;
+    s.sky = [0.012; 3];
+    s.add(quad(-1.02 * Y, 9. * X, -8. * Z), [0.55; 3], Matte, 0.);
+    s.add(
+        quad(vec3(-0.25, 0.05, -0.1), 2.4 * X, -1.5 * Z),
+        [0.84, 0.87, 0.9],
+        Sheet,
+        0.,
+    );
+    s.add(
+        quad(vec3(-0.48, 1.2, -0.38), 0.13 * X, 0.15 * Z),
+        [250., 170., 90.],
+        Emit,
+        0.,
+    );
+    out.push(s);
+}
+
+fn indirect_curb_mesh_reflection(out: &mut Vec<Case>) {
+    // The ideal panel isolates rare reflected emitter hits. The rough
+    // control also has a continuous GGX light connection.
+    for (name, roughness) in [
+        ("indirect_curb_mesh_reflection", 0.075),
+        ("indirect_curb_mirror_reflection", 0.),
+    ] {
+        let mut s = Case::new(name);
+        s.eye = [0., 0.45, 5.8];
+        s.pitch = -0.26;
+        s.sky = [0.014; 3];
+        s.add(quad(-Y, 10. * X, -9. * Z), [0.6; 3], Matte, 0.);
+        s.add(
+            block(vec3(0.65, -0.92, 0.), vec3(0.32, 0.16, 5.2)),
+            [0.6; 3],
+            Matte,
+            0.,
+        );
+        s.add(
+            quad(vec3(0.31, -0.23, -2.6), 1.8 * X, 0.7 * (Y - 0.19 * Z)),
+            [0.8; 3],
+            Metal,
+            roughness,
+        );
+        // The baffle blocks the small lamp from the curb without blocking
+        // the longer reflected path through the tilted panel.
+        s.add(
+            quad(vec3(0.86, 1.5, 1.15), 1.7 * X, 1.05 * Z),
+            BLACK,
+            Matte,
+            0.,
+        );
+        s.add(
+            quad(vec3(0.86, 2.33, 1.3), 0.15 * X, 0.15 * Z),
+            [16., 390., 62.],
+            Emit,
+            0.,
+        );
+        out.push(s);
+    }
+}
+
 fn mesh_lights(out: &mut Vec<Case>) {
     // Only mesh ownership changes. Both cases have ten disjoint patches
     // with identical area, power, winding and tessellation.
@@ -833,6 +896,39 @@ fn environment_lighting(out: &mut Vec<Case>) {
         block(vec3(1.98, -0.23, -0.88), vec3(0.14, 1.78, 0.22)),
         [0.19, 0.26, 0.35],
         Matte,
+        0.,
+    );
+    out.push(s);
+
+    let mut s = Case::new("sky_bounce_behind_screen");
+    s.eye = [0., 0.14, 6.];
+    s.pitch = -0.28;
+    s.sky = [0.025, 0.036, 0.052];
+    s.hdr = Some(HdrSpot {
+        size: [1024, 512],
+        origin: [1, 226],
+        extent: [4, 3],
+        radiance: [20_700., 9070., 160.],
+    });
+    s.add(quad(-1.02 * Y, 18. * X, -18. * Z), [0.58; 3], Matte, 0.);
+    // The low sun reaches a small glossy panel while the opposite screen
+    // keeps direct skylight out of its footprint on the floor.
+    s.add(
+        quad(vec3(-2.8, -0.21, 0.72), 0.92 * Y, 1.3 * Z),
+        [0.76; 3],
+        Metal,
+        0.13,
+    );
+    s.add(
+        quad(vec3(2.2, -0.27, -0.6), 1.5 * Y, 7.8 * Z),
+        BLACK,
+        Matte,
+        0.,
+    );
+    s.add(
+        quad(vec3(2.42, -0.1, -0.6), 0.27 * Y, 0.38 * Z),
+        [50., 75., 110.],
+        Emit,
         0.,
     );
     out.push(s);
@@ -1534,6 +1630,8 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
     ("indirect", |out| {
         indirect(out);
         mesh_lights(out);
+        thin_sheet_mesh_light(out);
+        indirect_curb_mesh_reflection(out);
         indirect_leak(out);
         distant_diffuse(out);
     }),

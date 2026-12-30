@@ -6,14 +6,19 @@ float4 parent_radiance(float3 x,uint lod,uint layer,uint direction){
     float3 g=x/cell_width(lod,layer)-.5;
     int3 root=int3(floor(g));
     float4 r=0;
+    float support=0;
     [loop]for(uint i=0;i<8;++i){
         int3 cell=root+corner_index(i);
         uint parent=find_h(cell,lod,layer);
         if(parent==NO_PROBE)continue;
+        float4 value=asfloat(frame_grid.Load4(result_at(layer,parent,direction)));
+        if(value.w<=0)continue;
         float3 w=corner_weight(i,frac(g));
-        r+=asfloat(frame_grid.Load4(result_at(layer,parent,direction)))*(w.x*w.y*w.z);
+        float tap=w.x*w.y*w.z;
+        r+=value*tap;
+        support+=tap;
     }
-    return r;
+    return support>0?r/support:0;
 }
 void merge_cones(uint2 p){
     uint level=RC_LEVEL;
@@ -34,18 +39,19 @@ void merge_cones(uint2 p){
         uint4 stats=frame_grid.Load4(start);
         if(stats.w==0u)continue;
         uint clear_count=frame_grid.Load(start+16u);
-        float3 sum=asfloat(stats.xyz);
-        uint total=stats.w;
+        float4 bin=float4(asfloat(stats.xyz),float(stats.w-clear_count));
         if(clear_count!=0u && level+1u<RC_COUNT){
             float4 far_field=parent_radiance(x,lod,level+1u,theta);
-            if(far_field.w>0)sum+=far_field.xyz*(float(clear_count)/far_field.w);
-            else total-=clear_count;
+            bin+=float(clear_count)*far_field;
         }
-        if(total>0)group+=float4(sum/float(total),1);
+        group+=bin/float(stats.w);
     }
     // Each task owns its entire quartet. Reclaim the first beta count
     // only after reduction. No other task reads these four counts.
-    if(group.w>0)group/=group.w;
+    // Each child covers an equal share of the solid angle. Preserve the
+    // observed share up the hierarchy. A single valid child cannot stand
+    // in for the whole quartet. Final irradiance normalizes once [H68].
+    group/=float(fan);
     frame_grid.Store4(result_at(level,id,cone),asuint(group));
 }
 #endif
@@ -65,6 +71,22 @@ float2 oct_encode(float3 n){
     return .5+.5*(n.z>=0?n.xy:oct_fold(n.xy));
 }
 #if STAGE_integrate_normals
+#if PROBE_HISTORY
+uint prior_probe(int3 cell,uint lod){
+    uint4 desc=level_info(0);
+    uint count=desc.x*4u;
+    uint hash=hash_cell(cell,lod);
+    [loop]for(uint i=0u;i<count;++i){
+        uint bucket=desc.w+16u*((hash+i)&(count-1u));
+        uint2 entry=prior_probes.Load2(bucket);
+        if(entry.x==0u)break;
+        uint id=entry.y-1u;
+        if(id<desc.x && all(prior_probes.Load4(probe_meta_at(id))==uint4(asuint(cell),lod)))return id;
+    }
+    return NO_PROBE;
+}
+#endif
+
 // The octahedron's four seams reverse orientation. Evaluate the mirrored
 // border texels in the same launch, without inter-group reads.
 uint2 oct_interior(uint2 i){
@@ -95,6 +117,45 @@ void integrate_normals(uint2 p){
         float4 L=asfloat(frame_grid.Load4(result_at(0,id,i)));
         float2 bin=float2(i%RC_TILE.x,i/RC_TILE.x);
         outgoing+=L*cosine_integral(bin,n);
+    }
+    uint owner=frame_grid.Load(descriptor_at(0,id));
+    uint2 pixel=owner_pixel(owner);
+    int3 cell;
+    uint lod;
+    owner_key(owner,0,cell,lod);
+    float3 origin=position_h(pixel).xyz;
+    float3 surface=geom_h(pixel);
+    uint age=1u;
+#if PROBE_HISTORY
+    // H69. Combine prior samples of the same world probe before spatial
+    // interpolation. The plane test rejects other surfaces in the cell.
+    uint prior=prior_probe(cell,lod);
+    if(prior!=NO_PROBE){
+        uint address=probe_meta_at(prior);
+        uint4 record=prior_probes.Load4(address+16u);
+        // At a fixed eye the cell still samples the same visible
+        // surfaces. Its first arriving lane can change with jitter.
+        bool compatible=TI_RAW(6u).z!=0u;
+        if(!compatible){
+            float3 old_surface=asfloat(prior_probes.Load3(address+32u));
+            float3 delta=asfloat(record.xyz)-origin;
+            float footprint=max(1.e-6,min(pixel_width(depth_at(origin)),.25*cell_width(lod,0u)));
+            float band=max(footprint,abs(dot(surface-old_surface,delta)));
+            compatible=dot(surface,old_surface)>0 && abs(dot(surface,delta))<=band &&
+                       abs(dot(old_surface,delta))<=band;
+        }
+        if(compatible){
+            age=min(32u,record.w+1u);
+            float4 previous=asfloat(prior_probes.Load4(field_at(prior,texel)));
+            outgoing=lerp(previous,outgoing,rcp(float(age)));
+        }
+    }
+#endif
+    if((k&63u)==0u){
+        uint address=probe_meta_at(id);
+        path_state.Store4(address,uint4(asuint(cell),lod));
+        path_state.Store4(address+16u,uint4(asuint(origin),age));
+        path_state.Store4(address+32u,asuint(float4(surface,0)));
     }
     path_state.Store4(field_at(id,texel),asuint(outgoing));
 }

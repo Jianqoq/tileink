@@ -206,6 +206,11 @@ void ti_local_load(uint slot,out TiHit hit,out float3 view,out float3 beta,out f
     a0+=32;
 #endif
 #endif
+#if TI_PATH_SHEETS && !TI_PRIMARY_QUEUE
+    // Sky-only records can omit the directional PDF. They still need
+    // the disjoint estimator tag after crossing a sheet.
+    if((hd.w&2u)!=0u)prev_pdf=-abs(prev_pdf);
+#endif
 #if (!TI_STANDARD || !TI_NO_MAPS) && !TI_ROUGH_BASE && !TI_LINEAR_MAPS
     frame.dx=asfloat(path_state.Load3(a0));
     frame.dy=asfloat(path_state.Load3(a0+12));
@@ -290,6 +295,9 @@ void ti_local_save(uint2 p,TiHit hit,float3 view,float3 beta,float3 radiance,
 #elif !TI_LOCAL_SHORT && !TI_PRIMARY_QUEUE
     float segment=hit.t;
     uint flags=(media.depth<<2)|uint(atom);
+#if TI_PATH_SHEETS
+    if(prev_pdf<0)flags|=2u;
+#endif
 #if TI_POINT_PROGRAM
     flags|=(media.region&255u)<<16u;
 #ifdef TI_POINT_REFLECTION

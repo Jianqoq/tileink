@@ -50,8 +50,8 @@ void trace_sample(uint2 p){
         float footprint=pixel_width(a.m.depth);
         Boundary boundary;
         Patch b=decode_hit(hit,-d,footprint,false,boundary);
-        filter_probe_hit(b,boundary,hit.t,footprint);
-        light=shade_hit(b,p,37u,FRAME_NO,0,0,false,(TiInterface)0,ti_media(1),false);
+        float sky_roughness=filter_probe_hit(b,boundary,hit.t,footprint,true);
+        light=shade_hit(b,p,37u,FRAME_NO,0,0,false,sky_roughness,(TiInterface)0,ti_media(1),false);
     }
 #endif
     dst[p]=float4(light,distance);

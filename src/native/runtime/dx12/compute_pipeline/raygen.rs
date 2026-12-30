@@ -66,6 +66,13 @@ impl Kernel {
             MaxTraceRecursionDepth: 1,
             Flags: D3D12_RAYTRACING_PIPELINE_FLAGS(if omm { ALLOW_OPACITY_MICROMAPS } else { 0 }),
         };
+        // The RT pipeline flag above applies to TraceRay. Inline RayQuery
+        // before SM 6.9 uses a separate state-object opt-in (Agility 1.620).
+        // Microsoft DirectX-Headers v1.620.1, D3D12_STATE_OBJECT_FLAGS.
+        const RAYQUERY_ALLOW_OPACITY_MICROMAPS_ON_PRE_SM69_SHADERS: i32 = 0x800;
+        let ray_query = D3D12_STATE_OBJECT_CONFIG {
+            Flags: D3D12_STATE_OBJECT_FLAGS(RAYQUERY_ALLOW_OPACITY_MICROMAPS_ON_PRE_SM69_SHADERS),
+        };
         let group_name = HSTRING::from("TiSurfaceGroup");
         let closest_name = HSTRING::from("ti_closest_vertex");
         let group = D3D12_HIT_GROUP_DESC {
@@ -95,8 +102,13 @@ impl Kernel {
                 Type: D3D12_STATE_SUBOBJECT_TYPE_RAYTRACING_PIPELINE_CONFIG1,
                 pDesc: (&raw const pipeline).cast(),
             },
+            D3D12_STATE_SUBOBJECT {
+                Type: D3D12_STATE_SUBOBJECT_TYPE_STATE_OBJECT_CONFIG,
+                pDesc: (&raw const ray_query).cast(),
+            },
         ];
-        let parts = &parts[usize::from(!invoke)..];
+        let inline_omm = omm;
+        let parts = &parts[usize::from(!invoke)..parts.len() - usize::from(!inline_omm)];
         let desc = D3D12_STATE_OBJECT_DESC {
             Type: D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE,
             NumSubobjects: parts.len() as u32,

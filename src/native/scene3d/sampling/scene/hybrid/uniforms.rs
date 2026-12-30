@@ -86,6 +86,7 @@ impl Input<'_> {
         let [px, py] = self.previous.map_or(self.jitter, |h| h.jitter);
         raw[5] = floats([jx, jy, px, py]);
         raw[6] = hits.cone()?;
+        raw[6][2] = u32::from(self.stationary_eye);
         raw[7..12].copy_from_slice(&hits.ray_frame()?);
         let previous = self.previous.map_or(self.vp, |h| h.vp);
         raw[12..16].copy_from_slice(&self.vp.transpose().to_cols_array_2d().map(floats));

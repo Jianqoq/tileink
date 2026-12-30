@@ -37,7 +37,7 @@ pub(super) enum Pass {
     Probe(bool),
     Deposit,
     Merge,
-    Convolve,
+    Convolve(bool),
     Lookup,
     CausticClear,
     CausticPilot,
@@ -173,7 +173,7 @@ impl Pass {
                 | Self::Probe(_)
                 | Self::Deposit
                 | Self::Merge
-                | Self::Convolve
+                | Self::Convolve(_)
                 | Self::Lookup
         )
     }
@@ -193,7 +193,7 @@ impl Pass {
             Probe(_) => ("trace_sample", "Split trace"),
             Deposit => ("scatter_sample", "Split deposit"),
             Merge => ("merge_cones", "Split cone merge"),
-            Convolve => ("integrate_normals", "Split irradiance"),
+            Convolve(_) => ("integrate_normals", "Split irradiance"),
             Lookup => ("read_irradiance", "Split gather"),
             CausticClear => ("clear_caustic", "Hybrid caustic clear"),
             CausticPilot => ("plan_caustic", "Hybrid caustic pilot"),
@@ -268,7 +268,8 @@ impl Pass {
                 }
             }
             Clear => (),
-            Ascend | Descend | Merge | Convolve => a.push("receivers"),
+            Ascend | Descend | Merge | Convolve(false) => a.push("receivers"),
+            Convolve(true) => a.extend(["receivers", "prior_probes"]),
             Seed | Probe(_) | Lookup => a.extend(["receivers", "gb"]),
             Deposit => a.extend(["receivers", "gb", "samples"]),
             CausticClear | CausticPilot | CausticPrefix => a.push("photon_grid"),
@@ -424,6 +425,7 @@ fn build(
         ),
     );
     define("HISTORY", matches!(stage, GBuffer(true)));
+    define("PROBE_HISTORY", matches!(stage, Convolve(true)));
     define("NEIGHBORS", matches!(stage, Direct(true)));
     define("WITH_AO", matches!(stage, Ambient(_, true)));
     define(
@@ -638,7 +640,7 @@ fn build(
         Clear | Seed | Ascend | Descend => shader!("split/allocation"),
         Probe(_) => shader!("split/trace"),
         Deposit => shader!("split/deposit"),
-        Merge | Convolve | Lookup => shader!("split/integrate"),
+        Merge | Convolve(_) | Lookup => shader!("split/integrate"),
         CausticClear | CausticPilot | CausticPrefix | CausticTrace => shader!("optical/caustic"),
         Base { .. } => shader!("frame/lighting"),
         Optics(..) => shader!("optical/reflections"),
@@ -723,7 +725,8 @@ mod tests {
             Pass::Probe(true),
             Pass::Deposit,
             Pass::Merge,
-            Pass::Convolve,
+            Pass::Convolve(false),
+            Pass::Convolve(true),
             Pass::Lookup,
         ] {
             let scene = Layout {

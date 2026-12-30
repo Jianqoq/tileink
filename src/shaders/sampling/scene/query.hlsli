@@ -424,8 +424,9 @@ bool ti_inward_contact(uint2 id,float3 o,float3 d,float t){
 struct TiShadowSheet {
     float exterior;
     float3 tint;
+    float uncovered;
 };
-float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 direction,float distance,float exterior);
+float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 direction,float distance,float exterior,out float uncovered);
 #elif HY_SHEET_GUIDES
 struct TiShadowSheet {
     bool enabled;
@@ -587,7 +588,9 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
             if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
 #if TI_PATH_SHEETS
             if(sheet.exterior>0){
-                sheet.tint*=ti_path_sheet_filter(id,uv,v,t,sheet.exterior);
+                float uncovered;
+                sheet.tint*=ti_path_sheet_filter(id,uv,v,t,sheet.exterior,uncovered);
+                sheet.uncovered*=uncovered;
                 if(!any(sheet.tint>0))return 0;
                 continue;
             }

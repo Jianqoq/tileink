@@ -13,9 +13,11 @@ use super::{
     tree::Box3,
     view::History,
 };
-use crate::native::runtime::reconstruction::nrd_sdk::Signal;
+use crate::native::runtime::{buffer::Buffer, reconstruction::nrd_sdk::Signal};
 use crate::scene3d::sampling::resident::texture;
-use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeSubmission, NativeTexture};
+use crate::{
+    NativeError, NativeShaderBatch, NativeShaderResource as Res, NativeSubmission, NativeTexture,
+};
 use std::time::Instant;
 
 const SEPARATE_POINT_CAUSTIC_GUIDE: u32 = 8;
@@ -56,6 +58,8 @@ pub(super) struct Input<'a> {
     pub vp: Mat4,
     pub jitter: [f32; 2],
     pub previous: Option<&'a History>,
+    pub stable_probes: bool,
+    pub stationary_eye: bool,
     pub output_size: [u32; 2],
 }
 
@@ -68,7 +72,7 @@ pub(super) enum KeySource {
     Daylight,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Key {
     pub toward: glam::Vec3,
     pub irradiance: glam::Vec3,
@@ -137,6 +141,25 @@ impl Optical {
 struct Indirect {
     rays: NativeTexture,
     irradiance: NativeTexture,
+    history: Option<ProbeHistory>,
+}
+struct ProbeHistory {
+    banks: [Buffer; 2],
+    bytes: u32,
+    next: usize,
+    valid: bool,
+}
+impl ProbeHistory {
+    fn allocate(device: &SamplingDevice, bytes: u32) -> Result<Self> {
+        let buffer =
+            || Buffer::new(&device.context.adapter, bytes as usize).map_err(NativeError::Recording);
+        Ok(Self {
+            banks: [buffer()?, buffer()?],
+            bytes,
+            next: 0,
+            valid: false,
+        })
+    }
 }
 struct Surfaces {
     format: SurfaceLayout,
@@ -308,12 +331,24 @@ impl Frame<'_> {
         geom: [Res; 2],
         grid: Grid,
         gi: &Indirect,
+        stable: bool,
     ) -> Result<Res> {
         let layers = grid.tile[2];
-        self.grid = Some([
-            scratch(b, grid.extent[0] as usize)?,
-            scratch(b, grid.extent[1] as usize)?,
-        ]);
+        let (state, previous) = if let Some(h) = &gi.history {
+            let state = b
+                .batch
+                .overwrite_buffer(&h.banks[h.next])
+                .map(Res)
+                .map_err(NativeError::Recording)?;
+            let previous = (h.valid && stable)
+                .then(|| b.batch.import_buffer(&h.banks[1 - h.next], &[]).map(Res))
+                .transpose()
+                .map_err(NativeError::Recording)?;
+            (state, previous)
+        } else {
+            (scratch(b, grid.extent[1] as usize)?, None)
+        };
+        self.grid = Some([scratch(b, grid.extent[0] as usize)?, state]);
         self.dispatch(b, Pass::Clear, grid.clear(), &[], None, None)?;
         self.multi(b, Pass::Seed, &geom)?;
         for level in 0..layers {
@@ -348,7 +383,15 @@ impl Frame<'_> {
                 Some(level),
             )?;
         }
-        self.dispatch(b, Pass::Convolve, grid.octahedra(), &geom[..1], None, None)?;
+        let args = [geom[0], previous.unwrap_or(geom[0])];
+        self.dispatch(
+            b,
+            Pass::Convolve(previous.is_some()),
+            grid.octahedra(),
+            &args[..=usize::from(previous.is_some())],
+            None,
+            None,
+        )?;
         self.run(b, Pass::Lookup, &geom, &gi.irradiance)
     }
 
@@ -411,6 +454,11 @@ impl Pipeline {
             .output()
             .unwrap_or_else(|| self.optics.as_ref().map_or(&self.base, |o| &o.color))
     }
+    pub fn invalidate_probes(&mut self) {
+        if let Some(history) = self.gi.as_mut().and_then(|gi| gi.history.as_mut()) {
+            history.valid = false;
+        }
+    }
     pub fn bytes(&self) -> u64 {
         let bytes = |t: &NativeTexture| u64::from(t.size[0]) * u64::from(t.size[1]) * 16;
         let per_pixel =
@@ -444,7 +492,8 @@ impl Pipeline {
                 self.gi = Some(Indirect {
                     rays: texture(device, size)?,
                     irradiance: texture(device, size)?,
-                })
+                    history: None,
+                });
             }
             _ => (),
         }
@@ -607,6 +656,20 @@ impl Pipeline {
             palette.standard && palette.point_dielectric && palette.program.is_none(),
         );
         self.ensure(device, size, cfg, pooled, format)?;
+        if let Some(gi) = &mut self.gi {
+            if palette.program.is_some() {
+                gi.history = None;
+            } else if gi
+                .history
+                .as_ref()
+                .is_none_or(|h| h.bytes != grid.extent[1])
+            {
+                gi.history = Some(ProbeHistory::allocate(device, grid.extent[1])?);
+            }
+            if let Some(h) = &gi.history {
+                self.peak_scratch += u64::from(h.bytes);
+            }
+        }
         let refraction =
             cfg.indirect.levels > 0 && cfg.reflections.is_some_and(|r| r.transmission_layers > 0);
         let glass_psr = refraction && palette.has_clear_glass;
@@ -807,7 +870,13 @@ impl Pipeline {
             )?);
         }
         if let Some(gi) = &self.gi {
-            lighting.push(frame.integrate(&mut b, [receivers, g], grid, gi)?);
+            lighting.push(frame.integrate(
+                &mut b,
+                [receivers, g],
+                grid,
+                gi,
+                input.stable_probes,
+            )?);
         }
         let photon_grid = caustic
             .then(|| frame.trace_caustics(&mut b, [receivers, g], caustic_bytes))
@@ -976,6 +1045,10 @@ impl Pipeline {
         )?;
         let job = b.submit()?;
         jobs.push(job.measured("Hybrid lighting", start, 0));
+        if let Some(h) = self.gi.as_mut().and_then(|gi| gi.history.as_mut()) {
+            h.next = 1 - h.next;
+            h.valid = true;
+        }
         if let Some((next, _)) = casters {
             self.casters = next;
         } else if !track_shadows {

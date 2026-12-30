@@ -89,6 +89,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | room、bounce | 室内反弹、彩色墙和直接光受遮挡时的间接光 |
 | separate、merged | 十块发光面分成十个网格与合成一个网格，三角形和功率不变 |
 | textured_mesh_light | 同一双色发光贴图在直视、镜面倒影和漫反射墙地中的表现。暗像素用于检查光源采样与实际发光是否一致 |
+| indirect_curb_mesh_reflection、indirect_curb_mirror_reflection | 同一小网格灯、挡板和矮路缘，分别使用微粗糙和理想镜面反光板。检查反射后命中发光体的真实足迹，以及固定机位间接光的逐帧峰值。见 [Bistro 路缘诊断](../../docs/native/experiments/bistro-curb-probe-support.md) |
 | mirrored_uv_normal | 同一张切线空间法线贴图施加给正常 UV 与镜像 UV 面板，检查高光方向和翻转的切线手性 |
 | hdr_spot | 线性 HDR 全景中加入小面积高能量光源。观察镜面亮斑、粗糙表面与遮挡产生的软阴影 |
 | skinned_mirror_shadow | 两关节 GPU 蒙皮逐帧弯曲，检查物体轮廓、投影和镜中形状是否同步 |

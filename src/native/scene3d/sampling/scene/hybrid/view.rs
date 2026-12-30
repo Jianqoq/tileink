@@ -23,10 +23,11 @@ pub struct Renderer {
 
 pub(super) struct History {
     pub vp: Mat4,
+    unjittered: Mat4,
     pub jitter: [f32; 2],
     world: Weak<()>,
     settings: Settings,
-    key_source: Option<frame::KeySource>,
+    key: Option<frame::Key>,
     next: u32,
 }
 struct Screen {
@@ -78,6 +79,7 @@ impl Renderer {
         self.last = None;
         if let Some(s) = &mut self.screen {
             s.history = None;
+            s.passes.invalidate_probes();
             s.display.reset_exposure();
         }
     }
@@ -226,7 +228,7 @@ impl Renderer {
         let previous = s.history.as_ref().filter(|h| {
             !lights_changed
                 && update == PaletteChange::Unchanged
-                && h.key_source == key.map(|key| key.source)
+                && h.key.map(|key| key.source) == key.map(|key| key.source)
                 && requested.shares_history(&h.settings)
                 && (h.world.ptr_eq(&handle)
                     || world.parent().is_some_and(|parent| h.world.ptr_eq(parent)))
@@ -255,6 +257,12 @@ impl Renderer {
             vp,
             jitter,
             previous,
+            stable_probes: previous.is_some_and(|h| {
+                h.world.ptr_eq(&handle)
+                    && h.key == key
+                    && h.settings.environment == requested.environment
+            }),
+            stationary_eye: previous.is_some_and(|h| h.unjittered == matrix),
             output_size,
         };
         s.visibility.set_pose_retention(
@@ -279,7 +287,8 @@ impl Renderer {
                 jobs,
                 true,
             )
-        })?;
+        })
+        .inspect_err(|_| s.passes.invalidate_probes())?;
         let (intersection, opacity_mapped_triangles, traversal) = match world {
             World::Compute(scene) => (Intersection::Software, 0, scene.bytes()),
             World::Device(scene) => (Intersection::Hardware, scene.opacity_mapped_triangles(), 0),
@@ -310,10 +319,11 @@ impl Renderer {
         };
         s.history = Some(History {
             vp,
+            unjittered: matrix,
             jitter,
             world: handle,
             settings: *requested,
-            key_source: key.map(|key| key.source),
+            key,
             next: index.wrapping_add(1),
         });
         Ok((SceneFrame { submissions, stats }, report))

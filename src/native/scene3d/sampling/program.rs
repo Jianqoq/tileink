@@ -164,7 +164,7 @@ pub(super) fn configured_kernel<'a>(
             }
             "scene_as" => (R::Acceleration, B::Acceleration),
             "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" | "cache_read"
-            | "soft_data" | "soft_top" => (R::Buffer, B::ReadBuffer),
+            | "soft_data" | "soft_top" | "prior_probes" => (R::Buffer, B::ReadBuffer),
             "film_signals" | "nrc_records" | "path_layers" | "hy_direct_rw" => {
                 (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT))
             }

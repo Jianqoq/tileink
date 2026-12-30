@@ -25,6 +25,12 @@ struct PathH {
     uint layers;
     uint event;
     uint diffuse_events;
+#if STAGE_trace_sample
+    bool sky_gloss_sampled;
+#endif
+#if STAGE_trace_sample && HY_SHEET_GUIDES
+    bool straight_probe;
+#endif
 #if OPTICAL_LIGHT_DENSITY
     uint light_depth,light_steps,light_receivers;
     float light_slope,light_distance;
@@ -280,7 +286,43 @@ float diffuse_pdf_h(Patch s,float3 d){
 }
 // A probe or optical ray has no screen-space reservoir at its new receiver.
 // Draw independently there. The sampling measure is the same as at the lens.
+#if STAGE_trace_sample
+float probe_sky_roughness(SurfaceH m){
+    bool split=LAMPS.w!=0u&&TI_RAW(42u).w==0u&&m.glass==0&&
+        (m.metal>0||any(m.spec>0));
+    return split?m.rough:0;
+}
+
+float3 probe_sky_gloss(Patch s,float2 u){
+    // Single-sample MIS [H68, Veach §9]. Sample either the HDR map or
+    // the actual visible GGX normals, with one visibility query per draw.
+    float3 dir,radiance;
+    float sky_pdf;
+    bool sky_draw=u.x<.5;
+    u.x=frac(2*u.x);
+    if(sky_draw){
+        ti_sky_sample(u,dir,radiance,sky_pdf);
+#if TI_POINT_PROGRAM
+        radiance=ti_program_sky(dir,radiance);
+#endif
+    }else{
+        dir=reflect(-s.v,micro_normal(s.m,s.v,u));
+        radiance=sky_color(dir);
+        sky_pdf=ti_sky_density(dir);
+    }
+    Incident light=evaluate_connection(s,dir,radiance,INF_H,~0u,true);
+    float pdf=.5*(sky_pdf+reflection_pdf_h(s,dir));
+    if(pdf<=0||!any(light.glossy>0))return 0;
+    // The dedicated edge ends at the sky without another material event.
+    // A covered sheet or an opaque hit belongs to the regular continuation.
+    float visible=ti_transmittance(s.x,dir,0,INF_H,s.primitive,~0u,255u,s.ng,false,false);
+    return light.glossy*(visible/pdf);
+}
+#endif
 float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_proposal,float diffuse_proposal,bool keep_both,
+#if STAGE_trace_sample
+                 float sky_roughness,
+#endif
                  TiInterface face,TiMedia media,bool in_fog
 #if DIELECTRIC_RETURN_MIS
                   ,bool sample_boundary,float emitter_draw_weight
@@ -297,6 +339,15 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
 #endif
     if((s.m.flags&SURFACE_FLAT)!=0)return 0;
     float3 L=0;
+#if STAGE_trace_sample
+    // The first unoccluded sky return has its own estimator. Other
+    // emitters and longer paths keep the regularized probe estimator.
+    if(sky_roughness>0){
+        Patch sky_hit=s;
+        sky_hit.m.rough=sky_roughness;
+        L+=probe_sky_gloss(sky_hit,sample_square(pixel,stage+103u,sample_id));
+    }
+#endif
     // A zero unshadowed contribution needs no visibility query [H62].
     // Keep any query used for motion confidence or a mirror receiver guide.
     // The daylight disk still belongs to the complete environment
@@ -351,6 +402,9 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
         SampleH pick=choose_light(pixel,stage,sample_id,inv);
         float pdf;
         Incident c=connection(s,pick,true,pdf);
+#if STAGE_trace_sample
+        if(sky_roughness>0&&pick.light+1u==LAMPS.x)c.glossy=0;
+#endif
 #if REFRACTION_PSR
         bool mapped_emitters=(LIMITS.w&8u)!=0u;
         if(mapped_emitters&&split_delta&&glossy_proposal==0&&diffuse_proposal==0&&DIRECT_CFG.x>1u){
@@ -445,6 +499,12 @@ bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit,bool second
     float3 v=transmit?lobes.through:lobes.bounce;
     float3 weight=transmit?lobes.transmission:lobes.reflection;
     if(!any(weight>0))return false;
+#if STAGE_trace_sample && HY_SHEET_GUIDES
+    // H65. Thin-sheet transmission has through == -view [D59]. The
+    // direct shadow segment already evaluates it as colored visibility.
+    a.straight_probe=a.straight_probe&&transmit&&lobes.interface_state.op==0u&&
+        (at.m.flags&SURFACE_SHEET)!=0u;
+#endif
     if(transmit){
         bool enter=lobes.interface_state.op!=2u;
         if(enter&&a.layers>=LIMITS.y)return false;
@@ -457,6 +517,9 @@ bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit,bool second
     // The lens does not explicitly sample intersectable glossy emitters.
     // Transmission and delta reflection have no competing light direction.
     a.pdf=0;
+#if STAGE_trace_sample
+    a.sky_gloss_sampled=false;
+#endif
     if(secondary&&!transmit&&at.m.rough>0&&
        (dot(at.ng,v)>0||(at.m.flags&SURFACE_CURVED)!=0)){
         a.pdf.x=reflection_pdf_h(at,v);
@@ -485,6 +548,9 @@ bool continue_diffuse_h(inout PathH a,Patch s,float3 rho,float2 u,float probabil
     if(dot(a.dir,rear?-s.ng:s.ng)<=0)return false;
     a.org=s.x;
     a.surface=s.primitive;
+#if STAGE_trace_sample && HY_SHEET_GUIDES
+    a.straight_probe=false;
+#endif
     float pdf=diffuse_pdf_h(s,a.dir);
     a.pdf=float2(probability*pdf,pdf);
     a.weight*=rho*(rear?s.m.back_color:1)/probability;
@@ -513,17 +579,24 @@ bool has_continuation(SurfaceH m){
 // radius squared 1/(N-1), with variance R^2/4 along each axis.
 // Add the two-axis normal variance to GGX alpha squared. The original
 // surface remains unchanged for camera rays, ideal events and glass.
-void filter_probe_hit(inout Patch hit,Boundary boundary,float distance,float footprint){
+float probe_roughness_h(float alpha,float variance){
+    // Limit the regularization to alpha 0.3, and never narrow a lobe.
+    return sqrt(max(alpha,sqrt(min(.09,alpha*alpha+variance))));
+}
+float filter_probe_hit(inout Patch hit,Boundary boundary,float distance,float footprint,bool sample_sky){
     if(hit.m.rough<=0||hit.m.glass>0||
-       (hit.m.metal<=0&&!any(hit.m.spec>0)))return;
+       (hit.m.metal<=0&&!any(hit.m.spec>0)))return 0;
     float slope_sq=rcp(max(1.,float(level_info(0u).y)-1.));
     float angular_sine_sq=4*slope_sq/((1+slope_sq)*(1+slope_sq));
     float projected_scale=distance/max(footprint,1.e-12);
-    float variance=.5*slope_sq
-        +.25*projected_scale*projected_scale*angular_sine_sq*boundary.normal_change_sq;
+    float normal_variance=.25*projected_scale*projected_scale*angular_sine_sq*boundary.normal_change_sq;
     float alpha=hit.m.rough*hit.m.rough;
-    // Limit the regularization to alpha 0.3, and never narrow a lobe.
-    hit.m.rough=sqrt(max(alpha,sqrt(min(.09,alpha*alpha+variance))));
+    // Sample the sky's directional lobe explicitly. It still spans the
+    // variation in surface normals across the projected footprint [H68].
+    float sky_roughness=sample_sky?probe_sky_roughness(hit.m):0;
+    if(sky_roughness>0)sky_roughness=probe_roughness_h(alpha,normal_variance);
+    hit.m.rough=probe_roughness_h(alpha,.5*slope_sq+normal_variance);
+    return sky_roughness;
 }
 #endif
 
@@ -569,6 +642,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
     result.confidence=1;
 #endif
     PathH a=start;
+#if STAGE_trace_sample && HY_SHEET_GUIDES
+    a.straight_probe=probe;
+#endif
     PathH extra=(PathH)0;
     bool next_extra=false;
 #if HY_TRANSMISSION_STRATA
@@ -594,7 +670,14 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
         }
         bool first=probe&&a.event==0;
         if(!found){
-            if(!first)add_return_h(result,a,a.weight*sky_color(a.dir)*sky_weight_h(a));
+            bool direct_sky=first;
+#if STAGE_trace_sample
+            direct_sky=direct_sky||a.sky_gloss_sampled;
+#endif
+#if STAGE_trace_sample && HY_SHEET_GUIDES
+            direct_sky=direct_sky||(a.straight_probe&&LAMPS.w!=0u);
+#endif
+            if(!direct_sky)add_return_h(result,a,a.weight*sky_color(a.dir)*sky_weight_h(a));
         }else{
 #if OPTICAL_LIGHT_DENSITY
             if(a.light_receivers!=0u&&a.diffuse_events==0u)a.light_distance+=h.t;
@@ -663,6 +746,12 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                &&!beam_owns_emitter_h(a,start,h)
 #endif
             ){
+#if STAGE_trace_sample && HY_SHEET_GUIDES
+                // H65. Keep an emitter outside the direct proposal, and
+                // every path that reflected or refracted at a real interface.
+                bool direct_mesh=a.straight_probe&&emitter_mass_h(mesh_key_h(h))>0;
+                if(!direct_mesh){
+#endif
                 float3 emission=a.weight*hit.m.emit*mesh_weight_h(a,h);
 #if PARTITION_LENS_EMISSION
                 // Resolve camera-visible emitters at the refracted footprint.
@@ -673,11 +762,15 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 else
 #endif
                     add_return_h(result,a,emission);
+#if STAGE_trace_sample && HY_SHEET_GUIDES
+                }
+#endif
             }
             if((hit.m.flags&SURFACE_FLAT)==0 && any(a.weight>0)){
                 bool bounce=has_continuation(hit.m)&&a.event<event_limit();
 #if STAGE_trace_sample
-                if(first)filter_probe_hit(hit,info,h.t,footprint);
+                float sky_roughness=0;
+                if(first)sky_roughness=filter_probe_hit(hit,info,h.t,footprint,!in_fog&&a.medium.depth==0);
 #endif
                 bool keep_both=a.medium.depth>0&&face.op==2u&&!next_extra&&a.event+1u<event_limit();
                 float3 rho=diffuse_h(hit.m,hit.v);
@@ -794,7 +887,11 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     }
 #endif
                     add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
-                                                             diffuse_draws*matte_proposal,reflect_proposal,face,a.medium,in_fog
+                                                             diffuse_draws*matte_proposal,reflect_proposal,
+#if STAGE_trace_sample
+                                                             sky_roughness,
+#endif
+                                                             face,a.medium,in_fog
 #if DIELECTRIC_RETURN_MIS
                                                              ,sample_boundary,emitter_draw_weight
 #endif
@@ -886,6 +983,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                         psr.active=false;
 #endif
                     if(continue_path(a,hit,lobes,transmission,true)){
+#if STAGE_trace_sample
+                        a.sky_gloss_sampled=sky_roughness>0&&!transmission;
+#endif
 #if CAUSTIC_PROBE
                         a.beam_dispersion=a.beam_dispersion||info.dispersion!=0;
 #endif

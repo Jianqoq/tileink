@@ -205,6 +205,7 @@ impl Features {
     // A single filtered sample needs only the unfinished radiance split.
     pub(super) const fn local_cone(self) -> bool {
         self.single_sun
+            && !self.thin_glass
             && self.point_program.is_none()
             && match self.signals {
                 Signals::Color => !self.film_single || self.rtxpt,

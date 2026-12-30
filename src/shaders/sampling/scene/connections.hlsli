@@ -38,6 +38,9 @@ float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,f
     uint2 range=TI_RAW(info.z+half_page.y+rank).xy;
     if(h.prim>=range.y)return 0;
     registered=true;
+#if TI_PATH_SHEETS
+    if(pdf<0)return 0;
+#endif
     uint k=range.x+h.prim;
 #if TI_NEE_FEEDBACK
     ti_at_hit_id=k;
@@ -55,6 +58,9 @@ float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,f
 // Analytic panels are absent from the TLAS. Trace the complementary ray
 // against their compact index list without reselecting a random emitter.
 float3 ti_panels(float3 pos,float3 n,float3 dir,float distance,float pdf,bool atom,TiVolume medium){
+#if TI_PATH_SHEETS
+    if(pdf<0)return 0;
+#endif
     uint4 info=TI_RAW(3);
     float3 sum=0;
     [loop]for(uint i=0;i<info.z;i++){
@@ -143,6 +149,9 @@ struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
     float3 shadow_lift;
+#if TI_PATH_SHEETS
+    float3 sheet_emission;
+#endif
     // Competing direct sky probability on a continuation miss.
     uint id;
 #if TI_NEE_FEEDBACK
@@ -354,8 +363,9 @@ TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
 // PBRT 4e §9.5 and Mitsuba thindielectric (D57, D59). Sum all internal
 // returns of the parallel interfaces. Coverage and transmission are distinct:
 // an uncovered fraction passes untinted and a solid boundary still blocks.
-float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 direction,float distance,float exterior){
+float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 direction,float distance,float exterior,out float uncovered){
     float coverage=saturate(ti_coverage(id.x,id.y,uv,false));
+    uncovered=1-coverage;
     if(coverage==0)return 1;
     uint row=objects.Load(88+80*id.x);
     if(row>=TI_ROWS(0).y)return 1-coverage;
@@ -386,22 +396,23 @@ TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     if(c.weight>0){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
 #if TI_PATH_SHEETS
-        // Delta lights and analytic spheres cannot be hit by continuation
-        // rays. Mesh, panel and environment paths already sample the same
-        // straight connection via the BSDF. Do not count that energy twice.
-        if(c.ray.density==0 || c.ray.direct_only){
-            TiShadowSheet sheet;
-            sheet.tint=1;
-            sheet.exterior=exterior;
-            uint mask=settings.layout_info.z;
-            TiEmitterRay segment=ti_connection_shadow(c);
-            if(segment.distance_to_light<=0)c.weight=0;
-            else if(mask!=0u)c.weight*=ti_trace_transmittance(h.position+c.shadow_lift,segment.direction,0,
-                segment.distance_to_light,face,segment.endpoint,mask,departure,false,true,sheet);
-            c.ray.emission*=sheet.tint;
-        }else
-#endif
+        // Partition the straight edge by whether it traverses a dielectric
+        // closure. Holes retain ordinary BSDF/NEE MIS. Explicit connection
+        // integrates all covered, straight transmissions (Veach, §9).
+        TiShadowSheet sheet;
+        sheet.tint=1;
+        sheet.exterior=exterior;
+        sheet.uncovered=1;
+        uint mask=settings.layout_info.z;
+        TiEmitterRay segment=ti_connection_shadow(c);
+        if(segment.distance_to_light<=0)c.weight=0;
+        else if(mask!=0u)c.weight*=ti_trace_transmittance(h.position+c.shadow_lift,segment.direction,0,
+            segment.distance_to_light,face,segment.endpoint,mask,departure,false,true,sheet);
+        c.sheet_emission=c.ray.emission*max(0,sheet.tint-sheet.uncovered);
+        c.ray.emission*=sheet.uncovered;
+#else
         c.weight*=ti_connection_visibility(h,face,c,departure);
+#endif
     }
     return c;
 }
@@ -412,8 +423,18 @@ float3 ti_incident(TiConnection c,float pdf,TiVolume v){
     float w=r.density>0?(r.direct_only?1.0f:ti_power(r.density*c.mass,pdf))/r.density:
         (r.distance_to_light>3e38f?1:rcp(r.distance_to_light*r.distance_to_light));
     float factor=w*c.weight*r.cone;
+#if TI_PATH_SHEETS
+    // Same source and directional proposal, with no competing continuation.
+    float sheet_weight=r.density>0?rcp(r.density):w;
+    float3 light=r.emission*factor+c.sheet_emission*(sheet_weight*c.weight*r.cone);
+#if TI_CONNECTION_PROFILE
+    light*=ti_profile(c.id,-r.direction);
+#endif
+    return light*ti_beer(v,r.distance_to_light,true);
+#else
 #if TI_CONNECTION_PROFILE
     factor*=ti_profile(c.id,-r.direction);
 #endif
     return r.emission*factor*ti_beer(v,r.distance_to_light,true);
+#endif
 }

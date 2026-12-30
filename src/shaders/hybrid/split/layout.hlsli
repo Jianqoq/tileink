@@ -21,6 +21,7 @@ uint ticket_at(uint2 p){return RC_STORAGE.w+pixel_index(p)*8u;}
 uint field_at(uint probe,uint2 texel){
     return RC_STORAGE.z+16u*(probe*64u+texel.y*8u+texel.x);
 }
+uint probe_meta_at(uint probe){return RC_STORAGE.z+1024u*RC_TILE.w+48u*probe;}
 uint task_h(uint2 p){return p.x+256u*p.y;}
 struct ScaleH { uint lod; float blend; };
 ScaleH scales_h(float3 pos,float3 face){

@@ -69,7 +69,7 @@ impl Grid {
         }
         let map = hash.next_multiple_of(16);
         let index_bytes = narrow(
-            (u64::from(map) + u64::from(c.capacity) * 64 * 16).next_multiple_of(4096),
+            (u64::from(map) + u64::from(c.capacity) * (64 * 16 + 48)).next_multiple_of(4096),
             u32::MAX,
         )?;
         grid.extent = [bytes, index_bytes, map, 16 + SENSOR_BYTES];

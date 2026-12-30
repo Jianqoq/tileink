@@ -130,6 +130,9 @@ uint ti_sky_patch(float3 dir){
 // A continuation sees the original HDRI. Both MIS and the feedback
 // record need the same emitter that could have proposed this direction.
 float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,float3 n,uint2 pixel,uint event){
+#if TI_PATH_SHEETS
+    if(pdf<0)return 0;
+#endif
     if(atom)return beta*ti_environment(dir);
 #if TI_SKY_QUADS
     uint key=ti_sky_patch(dir);
@@ -1193,6 +1196,13 @@ float3 ti_reference(
                 origin=ti_scatter_origin(hit,x.through!=0u,m[8].w>0,view,bounce>0u && media.depth>0u);
             }
             eta=x.through!=0u && l.thin==0u?l.eta:1;
+#if TI_PATH_SHEETS
+            // Sign belongs to the outgoing MIS record, after compensating
+            // the scatter. Non-straight events start a new light path.
+            if(settings.layout_info.z!=0u && settings.region.z!=0u &&
+               x.delta!=0u && x.through!=0u && l.thin!=0u && m[8].z>0 && m[8].w<=0 &&
+               (!atom || prev_pdf<0))x.pdf=-x.pdf;
+#endif
         }
 #if TI_PIXEL_PROBE
         if(TI_CENTRAL_BAND && any(beta>0))path_layers[uint2(6,bounce+1u)]=float4(x.dir,1u+x.through+2u*x.delta);
