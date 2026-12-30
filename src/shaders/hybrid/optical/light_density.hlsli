@@ -6,6 +6,8 @@
 #define OPTICAL_MESH_END TI_RAW(OPTICAL_LIGHT_ROW+1u).x
 #define OPTICAL_LIGHT_HEADER (OPTICAL_LIGHT_BUCKETS*OPTICAL_LIGHT_SLOTS)
 #define OPTICAL_LIGHT_DEPTH 4u
+// A reverse light path may use one last reflection at the camera's depth cap.
+#define OPTICAL_TERMINAL_REFLECTION (1u<<16u)
 
 float optical_light_pitch(){
     return OPTICAL_LIGHT_TARGET.w/16;
@@ -49,7 +51,9 @@ float3 optical_light_density(float3 position,float3 normal,uint object,uint laye
                 float dist2=dot(delta,delta)*inverse_area;
                 if(dist2>=1)continue;
                 uint4 plane=optical_light_grid.Load4(at+16u);
-                if((plane.w&255u)>depth||(plane.w>>8u)>layers)continue;
+                uint steps=plane.w&255u;
+                if(steps>depth||((plane.w>>8u)&255u)>layers)continue;
+                if(steps==depth&&(plane.w&OPTICAL_TERMINAL_REFLECTION)==0u)continue;
                 float3 n=asfloat(plane.xyz);
                 if(dot(normal,n)<=.75||abs(dot(normal+n,delta))>.25*radius)continue;
                 float3 flux=asfloat(optical_light_grid.Load3(at+32u));

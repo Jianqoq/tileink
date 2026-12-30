@@ -36,6 +36,8 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 色散焦散的剩余彩斑、棱镜折射边界与单路 REBLUR 引导 | [焦散空间滤波与色散折射引导](hybrid-caustic-spatial-filter.md) |
 | 普通玻璃球焦散与粗糙介质透射噪声 | [展柜透射与普通玻璃焦散](hybrid-vitrine-sampling-and-caustic.md) |
 | 波纹玻璃反射或透射后的有限网格灯与漫反射接收面 | [粗糙玻璃后的有限面灯采样](hybrid-liquid-glass-light-path-guiding.md) |
+| 液态玻璃暗墙的多次漫反射到面灯 | [液态玻璃暗墙的第二次漫反射](hybrid-liquid-glass-diffuse-tail.md) |
+| 完整液态玻璃展柜四角颗粒、毛玻璃灯沿与球缘偏软 | [液态玻璃四角与毛玻璃边缘诊断](hybrid-vitrine-corner-inspection.md) |
 | 移动镜中物体、镜面彩噪与点光遮挡 | [平面镜接收面和点光阴影](hybrid-mirror-receiver-and-delta-shadows.md) |
 | 粗糙玻璃透射中的墙面亮点 | [内侧出口的菲涅耳分支与连灯 MIS](hybrid-rough-glass-exit-mis.md) |
 | 镜中软阴影与液态玻璃颗粒 | [镜中面光的命中距离和透射局部重建](hybrid-reconstruction-shadow-and-grain.md) |

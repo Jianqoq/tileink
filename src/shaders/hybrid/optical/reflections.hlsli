@@ -11,6 +11,11 @@ bool trace_lane(uint2 p,SurfaceH m){
 float3 source_color(uint k){
     return float3(k==1u,k==2u,k==3u);
 }
+#if CLOSED_MEDIA && !PRISM
+float transmission_slope_h(SurfaceH s,TiInterface face){
+    return s.rough*s.rough*abs(1-face.from_ior/face.to_ior);
+}
+#endif
 float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool transmission,uint stream,bool split_diffuse
 #if REFRACTION_PSR
     ,out float4 guided,out float4 guide
@@ -44,7 +49,10 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
 #endif
     PathH ray=new_path();
 #if OPTICAL_LIGHT_DENSITY
-    ray.light_receiver=transmission;
+    // H56. The first matte hit decides whether the entrance footprint
+    // permits another lookup at later matte receivers.
+    ray.light_receivers=uint(transmission);
+    ray.light_slope=transmission_slope_h(s.m,lobes.interface_state);
 #endif
 #if CLOSED_MEDIA && !PRISM
     ray.split_diffuse=split_diffuse;
@@ -164,8 +172,7 @@ void trace_optical(uint2 p){
                 // A projected GGX lobe narrower than a camera pixel needs
                 // no additional quadrature. Use its normal-incidence Snell
                 // slope so grazing rays do not change the sampling rate.
-                float alpha=s.m.rough*s.m.rough;
-                angular_width=alpha*abs(1-face.from_ior/face.to_ior);
+                angular_width=transmission_slope_h(s.m,face);
                 if(STRATIFY_TRANSMISSION && info.volume.rate==0 && face.op==1u &&
                    (s.m.flags&(SURFACE_SHEET|SURFACE_OPEN))==0u &&
                    angular_width*s.m.depth>pixel_width(s.m.depth))strata=4u;

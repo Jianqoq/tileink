@@ -61,6 +61,7 @@ void trace_optical_light(uint2 p){
     uint limit=min(OPTICAL_LIGHT_DEPTH,event_limit()-1u);
     bool rough=false;
     uint reverse_layers=0;
+    uint terminal_reflection=0;
     [loop]for(uint step=0u;step<=limit;++step){
         TiHit h;
         if(!scene_cast(ray,h))return;
@@ -76,7 +77,8 @@ void trace_optical_light(uint2 p){
             if(energy<=0||!isfinite(energy))return;
             uint at=optical_light_record(id);
             optical_light_grid.Store4(at,uint4(asuint(hit.x),h.obj));
-            optical_light_grid.Store4(at+16u,uint4(asuint(hit.ng),step|(reverse_layers<<8u)));
+            uint path=step|(reverse_layers<<8u)|terminal_reflection;
+            optical_light_grid.Store4(at+16u,uint4(asuint(hit.ng),path));
             optical_light_grid.Store3(at+32u,asuint(ray.weight));
             uint bucket=optical_light_bucket(int3(floor(optical_light_cell(hit.x))),h.obj);
             uint slot=mix_h(seed+401u)&(OPTICAL_LIGHT_SLOTS-1u);
@@ -94,6 +96,10 @@ void trace_optical_light(uint2 p){
         if(r+t<=0)return;
         float reflection=r/(r+t);
         bool through=uniform_h(dim+9u)>=reflection;
+        // No medium is attached to the emitter. On its first back-face hit
+        // the light walk infers an interior that the camera has entered.
+        if(step==0u&&face.op==3u&&hit.m.rough>0&&!through)
+            terminal_reflection=OPTICAL_TERMINAL_REFLECTION;
         // The user's layer limit is relative to the camera. Store the
         // count in reverse order and apply its remaining budget at lookup.
         ray.layers=0;

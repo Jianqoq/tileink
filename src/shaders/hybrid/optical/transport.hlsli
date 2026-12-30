@@ -18,9 +18,9 @@ struct PathH {
     uint event;
     uint diffuse_events;
 #if OPTICAL_LIGHT_DENSITY
-    uint light_depth,light_steps;
+    uint light_depth,light_steps,light_receivers;
+    float light_slope,light_distance;
     bool light_chain;
-    bool light_receiver;
 #endif
     bool crossed_clear;
 #if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
@@ -490,7 +490,11 @@ void filter_probe_hit(inout Patch hit,Boundary boundary,float distance,float foo
 // H50. At the depth cap a BSDF draw replaces, with equal probability,
 // the continuous light draw. Only endpoints also supported by that light
 // draw belong to this estimate. Do not continue shading another vertex.
-float3 terminal_boundary_light_h(PathH ray,Patch hit,TiInterface face,float2 xi,float footprint){
+float3 terminal_boundary_light_h(PathH ray,Patch hit,TiInterface face,float2 xi,float footprint
+#if OPTICAL_LIGHT_DENSITY
+                                 ,bool cached_mesh
+#endif
+){
     LobesH lobes=split_interface(hit,face,xi);
     ray.org=hit.x;
     ray.dir=lobes.bounce;
@@ -502,7 +506,11 @@ float3 terminal_boundary_light_h(PathH ray,Patch hit,TiInterface face,float2 xi,
         if(LAMPS.w==0||emitter_mass_h(LAMPS.x-1u)<=0)return 0;
         return 2*lobes.reflection*sky_color(ray.dir)*sky_weight_h(ray);
     }
-    if(emitter_mass_h(mesh_key_h(endpoint))<=0)return 0;
+    uint light_key=mesh_key_h(endpoint);
+#if OPTICAL_LIGHT_DENSITY
+    if(cached_mesh&&light_key<OPTICAL_MESH_END)return 0;
+#endif
+    if(emitter_mass_h(light_key)<=0)return 0;
     Patch light=decode_hit(endpoint,-ray.dir,footprint);
     TiVolume volume=ti_volume(ray.medium);
     return 2*lobes.reflection*ti_beer(volume,endpoint.t,true)*light.m.emit*mesh_weight_h(ray,endpoint);
@@ -547,6 +555,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
         if(!found){
             if(!first)add_return_h(result,a,a.weight*sky_color(a.dir)*sky_weight_h(a));
         }else{
+#if OPTICAL_LIGHT_DENSITY
+            if(a.light_receivers!=0u&&a.diffuse_events==0u)a.light_distance+=h.t;
+#endif
             Boundary info;
             Patch hit=decode_hit(h,-a.dir,footprint,false,info);
 #if REFRACTION_PSR && !PRISM
@@ -598,7 +609,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
             a.weight*=ti_beer(volume,h.t,true);
             if(!first&&any(hit.m.emit>0)
 #if OPTICAL_LIGHT_DENSITY
-               &&!(a.light_chain&&a.diffuse_events==1u&&a.light_steps>0u&&
+               &&!(a.light_chain&&a.light_steps>0u&&
                    mesh_key_h(h)<OPTICAL_MESH_END)
 #endif
 #if CAUSTIC_PROBE
@@ -676,16 +687,27 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     diffuse_draws=DIFFUSE_STRATA;
 #endif
 #if OPTICAL_LIGHT_DENSITY
-                bool cache_lobe=a.light_depth>a.light_steps&&a.diffuse_events==1u&&
+                bool cache_lobe=a.light_depth>a.light_steps&&
                     hit.m.glass>0&&(hit.m.flags&(SURFACE_SHEET|SURFACE_OPEN))==0;
-                bool cached_reflection=cache_lobe&&(a.light_chain||hit.m.rough>0);
-                if(a.light_receiver&&matte_proposal>0&&a.diffuse_events==0u&&hit.m.back==0&&
-                   a.layers<=LIMITS.y&&a.event+1u<event_limit()){
-                    // Count the diffuse step first. Subsequent closed-medium
-                    // steps exclusively own the corresponding mesh light.
-                    a.light_depth=min(OPTICAL_LIGHT_DEPTH,event_limit()-a.event-1u);
-                    float3 light=optical_light_density(hit.x,hit.ng,h.obj,LIMITS.y-a.layers,a.light_depth);
-                    add_return_h(result,a,a.weight*rho*light,true);
+                bool cached_terminal=cache_lobe&&terminal_boundary;
+                bool cached_reflection=cached_terminal||(bounce&&cache_lobe&&(a.light_chain||hit.m.rough>0));
+                if(hit.m.glass==0){
+                    // A new matte vertex starts a new emitter suffix. The
+                    // prior estimate only owned its consecutive glass steps.
+                    a.light_depth=0;
+                    a.light_steps=0;
+                    a.light_chain=false;
+                    // Project the entrance lobe over the actual distance to
+                    // the receiver. The camera-to-glass segment is upstream.
+                    if(a.light_receivers==1u&&a.diffuse_events==0u&&matte_proposal>0&&
+                       start.light_slope*a.light_distance<=pixel_width(hit.m.depth))
+                        a.light_receivers=event_limit();
+                    if(a.diffuse_events<a.light_receivers&&matte_proposal>0&&hit.m.back==0&&a.layers<=LIMITS.y){
+                        uint remaining_depth=event_limit()-a.event;
+                        a.light_depth=min(OPTICAL_LIGHT_DEPTH,remaining_depth);
+                        float3 light=optical_light_density(hit.x,hit.ng,h.obj,LIMITS.y-a.layers,remaining_depth);
+                        add_return_h(result,a,a.weight*rho*light,true);
+                    }
                 }
 #endif
                 if(any(rho>0)||hit.m.rough>0){
@@ -697,7 +719,12 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     reflect_proposal=reflect_proposal||terminal_boundary;
                     if(terminal_reflection){
                         float2 xi=sample_square(p,dim+4u,FRAME_NO);
-                        add_return_h(result,a,a.weight*terminal_boundary_light_h(a,hit,face,xi,footprint),true);
+                        float3 terminal=terminal_boundary_light_h(a,hit,face,xi,footprint
+#if OPTICAL_LIGHT_DENSITY
+                                                                 ,cached_terminal
+#endif
+                        );
+                        add_return_h(result,a,a.weight*terminal,true);
                     }
 #endif
                     add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
