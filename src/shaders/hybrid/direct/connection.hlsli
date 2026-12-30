@@ -222,8 +222,7 @@ float blocker_distance(Patch s,ShadowSegment ray,float miss){
     if(ti_closest_from(ray.origin,ray.dir,0,ray.distance,255u,s.primitive,hit))return hit.t;
     return miss;
 }
-Incident key_connection(Patch s,float2 u){
-    if(KEY_COLOR.w==0)return (Incident)0;
+TiEmitterRay key_emitter_h(float2 u){
     float radius=KEY_AXIS.w;
     float3 d=KEY_AXIS.xyz;
     float weight=1;
@@ -242,9 +241,20 @@ Incident key_connection(Patch s,float2 u){
         // uniform cap. Preserve normal irradiance in either case.
         weight=rcp(1-(DAYLIGHT_KEY?.45:.5)*cap);
     }
+    TiEmitterRay r=(TiEmitterRay)0;
+    r.direction=d;
+    r.distance_to_light=INF_H;
+    r.emission=KEY_COLOR.rgb*weight;
+    r.endpoint=~0u;
+    r.cone=1;
+    return r;
+}
+Incident key_connection(Patch s,float2 u){
+    if(KEY_COLOR.w==0)return (Incident)0;
+    TiEmitterRay key=key_emitter_h(u);
     // An optical path that escapes already sees the full solar disk.
     bool glossy=!DAYLIGHT_KEY||!optical_lobe(s.m);
-    return evaluate_connection(s,d,KEY_COLOR.rgb*weight,INF_H,~0u,glossy);
+    return evaluate_connection(s,key.direction,key.emission,key.distance_to_light,key.endpoint,glossy);
 }
 #if DAYLIGHT_PRIMARY
 // The sky occupies the final emitter range. Keep all earlier ranges,

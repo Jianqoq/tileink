@@ -20,6 +20,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 |---|---|
 | 重建分支首版、双后端 1080p、68 个场景和未通过项 | [混合光追重建检查点](hybrid-rebuild-v1.md) |
 | 混合光追的天空、网格灯与粗糙镜面二次反射，白炉与地面亮斑 | [二次光照与探针重建](hybrid-probe-lighting.md) |
+| 混合光追的体积入散射回归、窄聚光锥与雾中面灯软阴影 | [均匀介质入散射](hybrid-volume-restore.md) |
 | 主方向光 SIGMA、其余光源 ReSTIR DI、直接漫反射降噪对照 | [直接光分流与降噪](hybrid-direct-filters.md) |
 | 混合光追单面灯 SIGMA、解析照明和局部半影 | [单面灯阴影](hybrid-panel-sigma.md) |
 | 混合光追面灯半影固定斑块、联合选灯和灯面采样 | [半影拆层与三维提议](hybrid-panel-penumbra.md) |

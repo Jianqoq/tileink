@@ -28,7 +28,7 @@
 | 主方向光 | [从灯光列表分出](sampling/scene/hybrid/settings.rs)，也可由符合条件的内置日光太阳盘提供。有角半径且启用对应滤波时，SIGMA 处理单灯半影。[接触阴影](../../shaders/hybrid/visibility/ambient.hlsli)只补充同一盏灯的可见性。 |
 | 其余直接光 | [ReSTIR DI](../../shaders/hybrid/direct/restir.hlsli) 合并其余方向灯、局部灯、网格发光和环境光提议，在当前接收点查询最终样本的遮挡。直接漫反射默认用 REBLUR，旧桥接库和无 SDK 环境可回退到空间滤波。直接高光单独合成。 |
 | 间接漫反射 | [Split Radiance Cascades](../../shaders/hybrid/split/) 从表面发射射线，在当帧合并距离区间，卷积后插值得到辐照度。级联结果在[基础合成](../../shaders/hybrid/frame/lighting.hlsli)时加入。 |
-| 反射与透射 | [光学路径](../../shaders/hybrid/optical/)先尝试可用的屏幕空间反射，未命中时查询场景。REBLUR 可重建有噪反射。透射单独合成。 |
+| 反射与透射 | [光学路径](../../shaders/hybrid/optical/)先尝试可用的屏幕空间反射，未命中时查询场景。光学段积分闭合均匀介质的消光与入散射。REBLUR 可重建有噪反射。透射单独合成。 |
 | 最终输出 | [一次画面重建或关闭](sampling/scene/hybrid/reconstruction.rs)。[降噪器选择](sampling/scene/hybrid/denoise.rs)另按信号是否存在、用户设置和运行库可用性决定。 |
 
 [内置日光](sampling/scene/environment/daylight.rs)提供完整太阳盘和天光的分量。使用默认主光选择且没有解析方向光时，首交可将完全可见的太阳盘交给独立的阴影信号，其余环境直射光只采天光。背景、光学路径及探针保留完整的日光环境。普通 HDRI 和被大气地平线截断的太阳盘仍使用环境光采样。见[日光阴影验证](../../../docs/native/experiments/hybrid-daylight-shadows.md)。

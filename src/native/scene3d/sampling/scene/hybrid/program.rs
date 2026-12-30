@@ -424,6 +424,9 @@ fn build(
     }
     if matches!(stage, Probe(_) | Optics(..)) {
         source.push_str(shader!("optical/screen"));
+        if features.scattering {
+            source.push_str(shader!("optical/volume"));
+        }
         source.push_str(shader!("optical/transport"));
     }
     if matches!(

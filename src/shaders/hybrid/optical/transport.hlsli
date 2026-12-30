@@ -118,20 +118,28 @@ float mesh_weight_h(PathH a,TiHit hit){
     }
     return isfinite(density)?ti_power(a.pdf.x,emitter_mass_h(key)*density):1;
 }
+float3 incident_visibility_h(Patch s,Incident light,TiMedia media,bool in_fog){
+#if WITH_VOLUME
+    if(in_fog&&light.distance>0)
+        return volume_visibility_h(media,s.x,light.dir,light.distance,s.primitive,light.end,s.ng);
+#endif
+    return visibility_rgb(s,light);
+}
 // A probe or optical ray has no screen-space reservoir at its new receiver.
 // Draw independently there. The sampling measure is the same as at the lens.
-float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool compete,bool keep_both,TiInterface face){
+float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool compete,bool keep_both,
+                 TiInterface face,TiMedia media,bool in_fog){
     if((s.m.flags&SURFACE_FLAT)!=0)return 0;
     float3 L=0;
     // The daylight disk still belongs to the complete environment
     // distribution here. Its primary shadow signal owns no secondary light.
     if(KEY_COLOR.w!=0&&!DAYLIGHT_KEY){
         Incident k=key_connection(s,sample_square(pixel,stage+3u,sample_id));
-        L+=sum_incident(s,k)*visibility_rgb(s,k);
+        L+=sum_incident(s,k)*incident_visibility_h(s,k,media,in_fog);
     }
     [loop]for(uint i=0;i<LAMPS.y;++i){
         Incident delta=connection(s,make_sample(i,.5),true);
-        L+=sum_incident(s,delta)*visibility_rgb(s,delta);
+        L+=sum_incident(s,delta)*incident_visibility_h(s,delta,media,in_fog);
     }
     if(LAMPS.x>LAMPS.y){
         float inv;
@@ -150,7 +158,7 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,bool compete,bool
             }
             if(reflects)c.glossy*=ti_power(pdf/inv,reflection_pdf_h(s,c.dir));
         }
-        L+=sum_incident(s,c)*(inv*visibility_rgb(s,c));
+        L+=sum_incident(s,c)*(inv*incident_visibility_h(s,c,media,in_fog));
     }
     return sane(L);
 }
@@ -243,6 +251,18 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
             TiVolume volume=ti_volume(a.medium);
             // A missing entry means that this segment started inside.
             if(face.op==3u&&(hit.m.flags&SURFACE_OPEN)==0 && hit.m.glass>0)volume=info.volume;
+            bool in_fog=false;
+#if WITH_VOLUME
+            in_fog=a.medium.depth>0u&&volume.rate>0;
+            if(in_fog){
+                // Direct-only mode keeps one order. The remaining optical
+                // event budget bounds additional collisions in this segment.
+                uint orders=TI_RAW(31u).z>0u?max(1u,event_limit()-a.event):1u;
+                uint seed=mix_h(dimension_seed(p,stream+8u*a.event+401u)+FRAME_NO);
+                result.radiance+=a.weight*volume_scatter_h(a.medium,volume,a.org,a.dir,h.t,seed,orders);
+                result.exact=false;
+            }
+#endif
             a.weight*=ti_beer(volume,h.t,true);
             if(!first&&any(hit.m.emit>0))
                 result.radiance+=a.weight*hit.m.emit*mesh_weight_h(a,h);
@@ -255,7 +275,8 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 float3 rho=diffuse_h(hit.m,hit.v);
                 if(any(rho>0)||hit.m.rough>0){
                     uint dim=stream+8u*a.event;
-                    result.radiance+=a.weight*shade_hit(hit,p,dim,FRAME_NO,bounce&&hit.m.rough>0,keep_both,face);
+                    result.radiance+=a.weight*shade_hit(hit,p,dim,FRAME_NO,bounce&&hit.m.rough>0,
+                                                       keep_both,face,a.medium,in_fog);
                     if(any(rho>0)&&LAMPS.x>LAMPS.y)result.exact=false;
                 }
                 if(bounce){
