@@ -148,7 +148,8 @@ float ggx_ndf_h(float nh,float a2){
     float len=nh*nh*a2+max(0,1-nh*nh);
     return a2/(PI_H*len*len);
 }
-float3 spec_response(Patch s,float3 d){
+float3 spec_response(Patch s,float3 d,out float pdf){
+    pdf=0;
     float nv=dot(s.m.n,s.v);
     float nl=dot(s.m.n,d);
     if(nv<=0||nl<=0||s.m.rough<=0)return 0;
@@ -156,6 +157,11 @@ float3 spec_response(Patch s,float3 d){
     float nh=saturate(dot(h,s.m.n));
     float a=max(.001,s.m.rough*s.m.rough);
     float a2=a*a;
-    float kernel=ggx_ndf_h(nh,a2)*smith_exit_h(nl,a2)*smith_exit_h(nv,a2)/(4*nv);
+    // H73, Heitz. The directional PDF and the light response share the
+    // visible-normal distribution; the response also includes G1(d).
+    float ndf=ggx_ndf_h(nh,a2);
+    float g_view=smith_exit_h(nv,a2);
+    pdf=ndf*g_view/(4*nv);
+    float kernel=ndf*smith_exit_h(nl,a2)*g_view/(4*nv);
     return mirror_tint(s.m,dot(h,s.v))*kernel;
 }

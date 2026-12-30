@@ -557,6 +557,12 @@ fn build(
         source.push_str("#define TI_PREFIX 4\n#define TI_OPTICAL_INTERFACE_ONLY 1\n");
         if matches!(stage, Probe(_) | Optics(..)) {
             source.push_str("#define TI_RESOLVE_AT_MATERIAL 1\n");
+            if features.enclosed && !features.dispersion && point.is_none() {
+                // H73. Query materials have one immutable IOR per
+                // instance here. Wavelength-dependent and procedural
+                // paths retain the indices captured at each entrance.
+                source.push_str("#define HY_MEDIA_TOP_IOR 1\n");
+            }
         }
         source.push_str(QUERY);
         if matches!(stage, Optics(_, _, true, _)) && !layout.software {

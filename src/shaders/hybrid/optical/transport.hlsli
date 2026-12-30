@@ -112,13 +112,14 @@ LobesH interface_lobes_h(Patch s,TiInterface face,float3 h){
     lobes.interface_state=face;
     float nv=saturate(dot(s.v,h));
     float ratio=face.from_ior/face.to_ior;
-    float F=glass_f(transmitted_h(nv,ratio),s.m);
+    float fresnel=transmitted_h(nv,ratio);
+    float F=glass_f(fresnel,s.m);
     float3 refl=reflect(-s.v,h);
     float alpha=max(.001,s.m.rough*s.m.rough);
     float G=smith_exit_h(dot(s.m.n,refl),alpha*alpha);
     if(s.m.rough==0&&dot(s.m.n,refl)>0)G=1;
     float3 conductor=lerp(s.m.albedo,1,pow(1-nv,5));
-    float3 dielectric=lerp(s.m.spec*transmitted_h(nv,ratio),F,s.m.glass);
+    float3 dielectric=lerp(s.m.spec*fresnel,F,s.m.glass);
     lobes.reflection=G*lerp(dielectric,conductor,s.m.metal);
     lobes.bounce=refl;
     if(s.m.glass>0 && face.op!=4u && F<1){
@@ -157,8 +158,8 @@ float reflection_probability_h(LobesH lobes){
 LobesH incident_interface_h(Patch s,TiInterface face,Incident light){
     return interface_lobes_h(s,face,unit_h(s.v+light.dir,s.m.n));
 }
-float3 boundary_gloss_h(Patch s,Incident light,LobesH lobes){
-    return light.flux*reflection_pdf_h(s,light.dir)*lobes.reflection;
+float3 boundary_gloss_h(Incident light,LobesH lobes){
+    return light.flux*light.reflection_pdf*lobes.reflection;
 }
 #endif
 
@@ -311,7 +312,7 @@ float3 probe_sky_gloss(Patch s,float2 u){
         sky_pdf=ti_sky_density(dir);
     }
     Incident light=evaluate_connection(s,dir,radiance,INF_H,~0u,true);
-    float pdf=.5*(sky_pdf+reflection_pdf_h(s,dir));
+    float pdf=.5*(sky_pdf+light.reflection_pdf);
     if(pdf<=0||!any(light.glossy>0))return 0;
     // The dedicated edge ends at the sky without another material event.
     // A covered sheet or an opaque hit belongs to the regular continuation.
@@ -319,7 +320,7 @@ float3 probe_sky_gloss(Patch s,float2 u){
     return light.glossy*(visible/pdf);
 }
 #endif
-float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_proposal,float diffuse_proposal,bool keep_both,
+float3 shade_hit(Patch s,float3 rho,uint2 pixel,uint stage,uint sample_id,float glossy_proposal,float diffuse_proposal,bool keep_both,
 #if STAGE_trace_sample
                  float sky_roughness,
 #endif
@@ -355,9 +356,9 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
     if(KEY_COLOR.w!=0&&!DAYLIGHT_KEY){
         Incident k=key_connection(s,sample_square(pixel,stage+3u,sample_id));
 #if DIELECTRIC_RETURN_MIS
-        if(sample_boundary)k.glossy=boundary_gloss_h(s,k,incident_interface_h(s,face,k));
+        if(sample_boundary)k.glossy=boundary_gloss_h(k,incident_interface_h(s,face,k));
 #endif
-        float3 radiance=sum_incident(s,k);
+        float3 radiance=rho*k.irradiance+k.glossy;
         bool visibility_guide=false;
 #if REFRACTION_PSR
         visibility_guide=track&&confidence>0&&k.distance>0;
@@ -373,9 +374,9 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
     [loop]for(uint i=0;i<LAMPS.y;++i){
         Incident delta=connection(s,make_sample(i,.5),true);
 #if DIELECTRIC_RETURN_MIS
-        if(sample_boundary)delta.glossy=boundary_gloss_h(s,delta,incident_interface_h(s,face,delta));
+        if(sample_boundary)delta.glossy=boundary_gloss_h(delta,incident_interface_h(s,face,delta));
 #endif
-        float3 radiance=sum_incident(s,delta);
+        float3 radiance=rho*delta.irradiance+delta.glossy;
         bool visibility_guide=false;
 #if REFRACTION_PSR
         visibility_guide=track&&confidence>0&&delta.distance>0;
@@ -411,14 +412,14 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
             // H51. Resample the unshadowed mirror receiver signal before
             // tracing visibility. The light's texture participates in the
             // target; each candidate keeps its own solid-angle proposal.
-            float target=sample_target(c,s);
+            float target=sample_target(c,rho);
             float sum=target*inv;
             uint seed=dimension_seed(pixel,stage+677u)+sample_id*DIRECT_CFG.x;
             [loop]for(uint i=1u;i<DIRECT_CFG.x;++i){
                 float trial_inv;
                 SampleH trial=choose_light(pixel,stage+1024u*i,sample_id,trial_inv);
                 Incident value=connection(s,trial,true);
-                float trial_target=sample_target(value,s);
+                float trial_target=sample_target(value,rho);
                 float weight=trial_target*trial_inv;
                 if(weight<=0||!isfinite(weight))continue;
                 sum+=weight;
@@ -437,10 +438,10 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
 #if DIELECTRIC_RETURN_MIS
         if(sample_boundary){
             LobesH lobes=incident_interface_h(s,face,c);
-            c.glossy=boundary_gloss_h(s,c,lobes);
+            c.glossy=boundary_gloss_h(c,lobes);
             if(glossy_proposal>0&&pdf>0&&any(c.glossy>0)){
                 float probability=keep_both?1:reflection_probability_h(lobes);
-                c.glossy*=ti_power(pdf/inv,probability*glossy_proposal*reflection_pdf_h(s,c.dir));
+                c.glossy*=ti_power(pdf/inv,probability*glossy_proposal*c.reflection_pdf);
             }
         }else
 #endif
@@ -452,7 +453,7 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
                 LobesH l=interface_lobes_h(s,face,unit_h(s.v+c.dir,s.m.n));
                 reflects=!any(l.transmission>0);
             }
-            if(reflects)c.glossy*=ti_power(pdf/inv,glossy_proposal*reflection_pdf_h(s,c.dir));
+            if(reflects)c.glossy*=ti_power(pdf/inv,glossy_proposal*c.reflection_pdf);
         }
 #if DIELECTRIC_RETURN_MIS
         inv*=emitter_draw_weight;
@@ -461,7 +462,7 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
         if(cached_reflection&&pick.light>=LAMPS.z&&pick.light<OPTICAL_MESH_END)
             c.glossy=0;
 #endif
-        float3 radiance=sum_incident(s,c);
+        float3 radiance=rho*c.irradiance+c.glossy;
         bool receiver_guide=false;
 #if REFRACTION_PSR && defined(TI_OPAQUE_SCENE) && !HY_SHEET_GUIDES && !TI_NEE_EXCLUSIONS
         receiver_guide=split_delta&&c.distance>0&&any(c.irradiance>0);
@@ -743,22 +744,27 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #if STAGE_trace_sample && PRISM
             result.dispersed=result.dispersed||(hit.m.glass>0&&info.dispersion!=0);
 #endif
-            TiVolume volume=ti_volume(a.medium);
-            // A missing entry means that this segment started inside.
-            if(face.op==3u&&(hit.m.flags&SURFACE_OPEN)==0 && hit.m.glass>0)volume=info.volume;
+            TiVolume volume=(TiVolume)0;
             bool in_fog=false;
+            // A missing entry at a closed exit means the ray started
+            // inside. Every other empty-stack segment is in vacuum.
+            bool inferred_medium=face.op==3u&&(hit.m.flags&SURFACE_OPEN)==0&&hit.m.glass>0;
+            [branch]if(a.medium.depth>0u||inferred_medium){
+                if(inferred_medium)volume=info.volume;
+                else volume=ti_volume(a.medium);
 #if WITH_VOLUME
-            in_fog=a.medium.depth>0u&&volume.rate>0;
-            if(in_fog){
-                // Direct-only mode keeps one order. The remaining optical
-                // event budget bounds additional collisions in this segment.
-                uint orders=TI_RAW(31u).z>0u?max(1u,event_limit()-a.event):1u;
-                uint seed=mix_h(dimension_seed(p,stream+8u*a.event+401u)+FRAME_NO);
-                add_return_h(result,a,a.weight*volume_scatter_h(a.medium,volume,a.org,a.dir,h.t,seed,orders),true);
-                result.exact=false;
-            }
+                in_fog=a.medium.depth>0u&&volume.rate>0;
+                if(in_fog){
+                    // Direct-only mode keeps one order. The remaining optical
+                    // event budget bounds additional collisions in this segment.
+                    uint orders=TI_RAW(31u).z>0u?max(1u,event_limit()-a.event):1u;
+                    uint seed=mix_h(dimension_seed(p,stream+8u*a.event+401u)+FRAME_NO);
+                    add_return_h(result,a,a.weight*volume_scatter_h(a.medium,volume,a.org,a.dir,h.t,seed,orders),true);
+                    result.exact=false;
+                }
 #endif
-            a.weight*=ti_beer(volume,h.t,true);
+                a.weight*=ti_beer(volume,h.t,true);
+            }
             if(!first&&any(hit.m.emit>0)
 #if OPTICAL_LIGHT_DENSITY
                &&!(a.light_chain&&a.light_steps>0u&&
@@ -908,7 +914,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                         add_return_h(result,a,a.weight*terminal,true);
                     }
 #endif
-                    add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
+                    add_return_h(result,a,a.weight*shade_hit(hit,rho,p,dim,FRAME_NO,glossy_proposal,
                                                              diffuse_draws*matte_proposal,reflect_proposal,
 #if STAGE_trace_sample
                                                              sky_roughness,

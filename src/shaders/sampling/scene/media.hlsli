@@ -26,9 +26,14 @@ struct TiMedia {
 #endif
 #if TI_SINGLE_SOLID
     uint ids[1];
-    float indices[1];
 #else
     uint ids[8];
+#endif
+#if HY_MEDIA_TOP_IOR
+    float top_ior;
+#elif TI_SINGLE_SOLID
+    float indices[1];
+#else
     float indices[8];
 #endif
     uint depth;
@@ -65,9 +70,10 @@ void ti_push_instance(inout TiMedia m,uint id){
     m.ids[0]=id;
     m.depth++;
 }
+#endif
+#if TI_HIT_QUEUE || HY_MEDIA_TOP_IOR
 float ti_stack_ior(TiMedia m,uint i){
-    // can_queue_rays requires core maps. These cannot change the palette
-    // IOR, so the instance alone identifies it, including after a buried exit.
+    // Fixed per-instance IOR is a precondition for these layouts.
     uint row=objects.Load(88u+80u*m.ids[i]);
     return max(1.0f,read_image(0,int2(3,row)).z);
 }
@@ -76,7 +82,11 @@ float ti_stack_ior(TiMedia m,uint i){
 #define ti_stack_ior(stack,slot) stack.indices[slot]
 #endif
 float ti_current_ior(TiMedia m){
+#if HY_MEDIA_TOP_IOR
+    return m.depth>0u?m.top_ior:m.exterior;
+#else
     return m.depth>0u?ti_stack_ior(m,ti_media_top(m.depth)):m.exterior;
+#endif
 }
 // See pbr::Workflow::GlassBsdf and D91. Independent of the five
 // reconstruction bits, which must never change transport.
@@ -135,7 +145,7 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
 #endif
     return t;
 }
-#if !TI_HIT_QUEUE
+#if !TI_HIT_QUEUE && !HY_MEDIA_TOP_IOR
 #undef ti_stack_ior
 #endif
 // An oriented open interface refracts once. Its back face swaps the two
@@ -169,11 +179,19 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
 #if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
     if(t.op==4u)return false;
     if(t.op==2u){
+#if HY_MEDIA_TOP_IOR
+        // A buried exit keeps the active medium. An authored relative
+        // Glass BSDF can use a different interface ratio than the stack.
+        if(t.slot+1u==m.depth)
+            m.top_ior=m.depth>1u?ti_stack_ior(m,m.depth-2u):m.exterior;
+#endif
         m.depth--;
 #if !TI_SINGLE_SOLID
         [loop]for(uint i=t.slot;i<m.depth;i++){
             m.ids[i]=m.ids[i+1u];
+#if !HY_MEDIA_TOP_IOR
             m.indices[i]=m.indices[i+1u];
+#endif
         }
 #endif
     }
@@ -184,7 +202,11 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
         m.depth++;
         uint top=ti_media_top(m.depth);
         m.ids[top]=object_id;
+#if HY_MEDIA_TOP_IOR
+        m.top_ior=t.to_ior;
+#else
         m.indices[top]=t.to_ior;
+#endif
 #endif
     }
 #endif

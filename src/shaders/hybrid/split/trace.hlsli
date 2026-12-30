@@ -68,7 +68,7 @@ void trace_sample(uint2 p){
         Boundary boundary;
         Patch b=decode_hit(hit,-d,footprint,false,boundary);
         float sky_roughness=filter_probe_hit(b,boundary,hit.t,footprint,true);
-        light=shade_hit(b,p,37u,FRAME_NO,0,0,false,sky_roughness,(TiInterface)0,ti_media(1),false);
+        light=shade_hit(b,diffuse_h(b.m,b.v),p,37u,FRAME_NO,0,0,false,sky_roughness,(TiInterface)0,ti_media(1),false);
     }
 #endif
     // Deposit uses the distance sign to carry the inclusion probability.

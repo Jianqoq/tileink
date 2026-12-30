@@ -228,6 +228,7 @@
 | H70 | Wright、Narkowicz、Kelly，2022，Lumen。Epic Games，UE 5.9 性能指南。Stachowiak、Uludag，2015，Frostbite 随机屏幕空间反射。AMD GPUOpen，SSSR 1.5。NVIDIA，NRD、反射与折射说明、RTXGI SHaRC。另核对 Split RC v2 及实现说明。 | [Bistro 混合光追帧预算](experiments/bistro-hybrid-frame-budget.md)。各来源用于对照探针分帧更新、二次着色共用和低密度反射的约束。 |
 | H71 | Wright、Narkowicz、Kelly，2022，Lumen。Epic Games，UE 5.9 性能指南。NVIDIA RTXGI SHaRC 与 RTXPT。AMD GPUOpen，Radiance Caching、SSSR 1.5。Müller、Rousselle、Novák、Keller，2021。Karis，2013。Veach，1997。Pharr、Jakob、Humphreys，2023。 | [Bistro 次级着色与粗糙反射复用](experiments/bistro-hybrid-secondary-reuse.md)。各原始文献用于核对缓存足迹、视角相关照明、波瓣分配及概率补偿。 |
 | H72 | Freeman、Sannikov、Pitt-Francis，2026 v2，Split Radiance Cascades；Jack Tollenaar 的实现说明。Epic Games，UE 5.9，Lumen。AMD GPUOpen，SSSR 1.5 与 FidelityFX Denoiser。NVIDIA，NRD 与 DLSS。Walter、Marschner、Li、Torrance，2007。Pharr、Jakob、Humphreys，2023。Laine、Karras、Aila，2013。 | [Bistro 整帧工作量试验](experiments/bistro-hybrid-work-budget.md)。用于核对内部着色尺寸、角格和空间采样密度、粗糙反射缺样和折射方向分层。 |
+| H73 | Eric Heitz，2018/2019，Sampling the GGX Distribution of Visible Normals。Pharr、Jakob、Humphreys，PBRT 4e，2023。Juha Sjoholm，NVIDIA，2022。Laine、Karras、Aila，2013。Microsoft DXR 与 Khronos Vulkan。 | [次级命中着色复用](experiments/hybrid-secondary-shading-reuse.md)。核对同方向 GGX 项与 PDF、闭合介质状态和射线查询边界。 |
 
 ## 次级命中的光泽与漫反射
 

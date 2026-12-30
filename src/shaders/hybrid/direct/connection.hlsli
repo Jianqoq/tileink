@@ -19,6 +19,7 @@ struct SampleH {
 struct Incident {
     float3 irradiance;
     float3 glossy;
+    float reflection_pdf;
 #if DIELECTRIC_RETURN_MIS
     float3 flux;
 #endif
@@ -38,9 +39,12 @@ SampleH make_sample(uint key,float2 uv){
 float3 diffuse_response(SurfaceH s,float cosine){
     return cosine>=0?(1-s.back)*cosine:s.back*s.back_color*(-cosine);
 }
-float sample_target(Incident v,Patch s){
-    float3 x=diffuse_h(s.m,s.v)*v.irradiance+v.glossy;
+float sample_target(Incident v,float3 rho){
+    float3 x=rho*v.irradiance+v.glossy;
     return max(0,ti_luma(x));
+}
+float sample_target(Incident v,Patch s){
+    return sample_target(v,diffuse_h(s.m,s.v));
 }
 Incident evaluate_connection(Patch s,float3 dir,float3 flux,float t,uint2 end,bool finite_gloss){
     Incident result=(Incident)0;
@@ -54,7 +58,7 @@ Incident evaluate_connection(Patch s,float3 dir,float3 flux,float t,uint2 end,bo
     result.distance=t;
     result.end=end;
     result.irradiance=flux*diffuse_response(s.m,cos_shading)/PI_H;
-    if(finite_gloss)result.glossy=flux*spec_response(s,dir);
+    if(finite_gloss)result.glossy=flux*spec_response(s,dir,result.reflection_pdf);
     return result;
 }
 
