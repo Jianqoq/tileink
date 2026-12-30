@@ -7,12 +7,13 @@ void clear_caustic(uint2 pixel){
 #if STAGE_plan_caustic || STAGE_prefix_caustic || STAGE_trace_caustic
 static const uint guide_size_h=CAUSTIC_GUIDE_SIDE*CAUSTIC_GUIDE_SIDE;
 static const uint guide_trials_h=8u;
-uint guide_base_h(){return 12u*SIZE.x*SIZE.y;}
-uint guide_prefix_h(uint bin){return photon_grid.Load(guide_base_h()+4u*(guide_size_h+bin));}
+uint guide_base_h(uint family){return 12u*SIZE.x*SIZE.y+8u*guide_size_h*family;}
+uint guide_prefix_h(uint family,uint bin){return photon_grid.Load(guide_base_h(family)+4u*(guide_size_h+bin));}
 #endif
 
 #if STAGE_prefix_caustic
 void prefix_caustic(uint2 pixel){
+    uint base=guide_base_h(pixel.x);
     uint prefix=0;
     [loop]for(uint i=0;i<guide_size_h;++i){
         uint x=i%CAUSTIC_GUIDE_SIDE, y=i/CAUSTIC_GUIDE_SIDE;
@@ -23,18 +24,20 @@ void prefix_caustic(uint2 pixel){
             [unroll]for(int k=-1;k<=1;++k){
                 uint u=uint(clamp(int(x)+k,0,int(CAUSTIC_GUIDE_SIDE)-1));
                 uint v=(y+CAUSTIC_GUIDE_SIDE+uint(j))%CAUSTIC_GUIDE_SIDE;
-                score+=photon_grid.Load(guide_base_h()+4u*(u+v*CAUSTIC_GUIDE_SIDE));
+                score+=photon_grid.Load(base+4u*(u+v*CAUSTIC_GUIDE_SIDE));
             }
         }
         prefix+=score;
-        photon_grid.Store(guide_base_h()+4u*(guide_size_h+i),prefix);
+        photon_grid.Store(base+4u*(guide_size_h+i),prefix);
     }
 }
 #endif
 
 #if STAGE_plan_caustic || STAGE_trace_caustic
 #define CAUSTIC_OBSERVER settings.layout_info.x
-#define CAUSTIC_RGB (settings.layout_info.y!=0u)
+#define CAUSTIC_RGB ((settings.layout_info.y&1u)!=0u)
+#define CAUSTIC_CLEAR ((settings.layout_info.y&4u)!=0u)
+#define CAUSTIC_SEPARATE_POINT_GUIDE ((settings.layout_info.y&8u)!=0u)
 
 struct BeamSpectrum {
     uint band;
@@ -42,6 +45,14 @@ struct BeamSpectrum {
     float3 response;
 };
 static const uint wavelength_band_h=3u;
+static const uint clear_band_h=4u;
+
+BeamSpectrum clear_beam_h(){
+    BeamSpectrum result=(BeamSpectrum)0;
+    result.band=clear_band_h;
+    result.response=1;
+    return result;
+}
 
 BeamSpectrum rgb_beam_h(uint band){
     BeamSpectrum result=(BeamSpectrum)0;
@@ -96,19 +107,32 @@ float3 cone_direction_h(float4 cone,float2 square){
     return around_h(cone.xyz,float3(azimuth(square.y)*sqrt(max(0,1-z*z)),z));
 }
 
-bool photon_emitter_h(uint seed,out PathH path,out float3 power,out float3 normal,out float inverse_mass){
+bool photon_emitter_h(uint seed,uint family,out PathH path,out float3 power,out float3 normal,out float inverse_mass){
     path=new_path();
     power=0;
     normal=0;
     inverse_mass=0;
-    uint first=mesh_prefix_h(LAMPS.z);
-    uint last=mesh_prefix_h(settings.features.z);
+    uint first_key=CAUSTIC_CLEAR?0u:LAMPS.z,last_key=settings.features.z;
+    if(CAUSTIC_SEPARATE_POINT_GUIDE&&family<2u){
+        if(family==0u)first_key=LAMPS.z;
+        else last_key=LAMPS.z;
+    }
+    uint first=mesh_prefix_h(first_key);
+    uint last=mesh_prefix_h(last_key);
     if(last<=first)return false;
     uint mass=last-first;
     uint ticket=first+min(mass-1u,uint(uniform_h(seed)*float(mass)));
     uint key=ti_static_find_ticket(light_distribution,LAMPS.x,ticket);
     inverse_mass=float(mass)/TI_LOAD(light_distribution,ti_power_at(key)).z;
     float4 source=TI_LOAD(emitters,ti_emitter_at(key,0));
+    // H48. A delta point stores radiant intensity and has no area,
+    // emission normal, or endpoint triangle.
+    if(CAUSTIC_CLEAR&&source.w==1&&TI_LOAD(emitters,ti_emitter_at(key,3)).x==0){
+        path.org=TI_LOAD(emitters,ti_emitter_at(key,1)).xyz;
+        path.surface=~0u;
+        power=source.rgb;
+        return any(power>0);
+    }
     if(source.w!=4 && source.w!=5)return false;
     float3 edge_u=TI_LOAD(emitters,ti_emitter_at(key,2)).xyz;
     float3 edge_v=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
@@ -131,14 +155,19 @@ bool photon_emitter_h(uint seed,out PathH path,out float3 power,out float3 norma
 #if STAGE_trace_caustic
 float3 photon_direction_h(float3 origin,float3 normal,float2 square,uint seed,out float density,out float acceptance){
     float4 cone=photon_cone_h(origin);
-    float3 direction=cosine_h(square,normal);
-    density=max(0,dot(direction,normal))/PI_H;
+    bool point_source=all(normal==0);
+    float z=1-2*square.x;
+    float3 direction=point_source?float3(azimuth(square.y)*sqrt(max(0,1-z*z)),z):cosine_h(square,normal);
+    density=(point_source?.25:max(0,dot(direction,normal)))/PI_H;
     acceptance=1;
     if(cone.w==0)return direction;
     // The pilot is a proposal, with independent random draws in this pass.
     // A uniform cone and the cosine tail cover unseen directions and bands.
     const float guide_mass=.875;
-    uint total=guide_prefix_h(guide_size_h-1u);
+    // H48. Fit the angular distribution separately for area and point
+    // emitters so the success of one family does not drive the other's PDF.
+    uint family=uint(CAUSTIC_SEPARATE_POINT_GUIDE&&point_source);
+    uint total=guide_prefix_h(family,guide_size_h-1u);
     float learned_mass=total>0?.75:0;
     bool guided=uniform_h(seed+6u)<guide_mass;
     float2 uv=square;
@@ -148,7 +177,7 @@ float3 photon_direction_h(float3 origin,float3 normal,float2 square,uint seed,ou
             uint lo=0,hi=guide_size_h-1u;
             [loop]while(lo<hi){
                 uint mid=(lo+hi)/2u;
-                if(ticket<guide_prefix_h(mid))hi=mid;
+                if(ticket<guide_prefix_h(family,mid))hi=mid;
                 else lo=mid+1u;
             }
             uv=(float2(lo%CAUSTIC_GUIDE_SIDE,lo/CAUSTIC_GUIDE_SIDE)+square)/CAUSTIC_GUIDE_SIDE;
@@ -156,12 +185,12 @@ float3 photon_direction_h(float3 origin,float3 normal,float2 square,uint seed,ou
         direction=cone_direction_h(cone,uv);
     }
     float3 local=along_h(cone.xyz,direction);
-    density=(1-guide_mass)*max(0,dot(direction,normal))/PI_H;
+    density=(1-guide_mass)*(point_source?.25:max(0,dot(direction,normal)))/PI_H;
     if(guided||local.z>=1-cone.w){
         if(!guided)uv=float2((1-local.z)/cone.w,frac(atan2(local.y,local.x)/TAU_H));
         uint2 xy=min(uint2(saturate(uv)*CAUSTIC_GUIDE_SIDE),CAUSTIC_GUIDE_SIDE-1u);
         uint bin=xy.x+xy.y*CAUSTIC_GUIDE_SIDE;
-        uint mass=guide_prefix_h(bin)-(bin>0?guide_prefix_h(bin-1u):0);
+        uint mass=guide_prefix_h(family,bin)-(bin>0?guide_prefix_h(family,bin-1u):0);
         // Size the footprint by the expected density of deposits, not just
         // the launches. A uniform prior bounds the bandwidth at sparse bins.
         if(mass>0)acceptance=float(mass+1u)/float(9u*guide_trials_h+2u);
@@ -174,20 +203,35 @@ float3 photon_direction_h(float3 origin,float3 normal,float2 square,uint seed,ou
 bool launch_photon_h(uint2 cell,uint seed,out PathH path,out float3 flux,out TiFootprint beam){
     beam=(TiFootprint)0;
     uint count=PHOTON_EXTENT.x*PHOTON_EXTENT.y;
+    uint family=CAUSTIC_SEPARATE_POINT_GUIDE?(cell.x&1u):2u;
     float3 normal;
     float inverse_mass;
-    if(!photon_emitter_h(seed,path,flux,normal,inverse_mass))return false;
-    float2 square=(float2(cell)+float2(uniform_h(seed+4u),uniform_h(seed+5u)))/float2(PHOTON_EXTENT);
+    if(!photon_emitter_h(seed,family,path,flux,normal,inverse_mass))return false;
+    uint2 extent=PHOTON_EXTENT;
+    float footprint_mass=inverse_mass;
+    if(family<2u){
+        // Give each emission model a stratum of equally many walks.
+        // Keep the old power proposal's footprint scale independent
+        // of this reallocation. Only the flux uses the actual PDF.
+        uint point_mass=mesh_prefix_h(LAMPS.z);
+        uint total_mass=mesh_prefix_h(settings.features.z);
+        uint family_mass=family==0u?total_mass-point_mass:point_mass;
+        footprint_mass*=float(total_mass)/float(family_mass);
+        inverse_mass*=2;
+        cell.x>>=1u;
+        extent.x>>=1u;
+    }
+    float2 square=(float2(cell)+float2(uniform_h(seed+4u),uniform_h(seed+5u)))/float2(extent);
     float density,acceptance;
     path.dir=photon_direction_h(path.org,normal,square,seed,density,acceptance);
-    float cosine=saturate(dot(path.dir,normal));
+    float cosine=all(normal==0)?1:saturate(dot(path.dir,normal));
     if(cosine<=0||density<=0)return false;
     float inverse_density=(inverse_mass/float(count))/density;
     flux*=cosine*inverse_density;
     // Aim for 32 expected deposits per directional ellipse. For an isolated
     // area emitter this limits the density estimator's relative noise to
     // roughly 20% before clipping and occlusion. Keep the derivative local.
-    float spread=min(.1,sqrt((32./PI_H)*inverse_density/acceptance));
+    float spread=min(.1,sqrt((32./PI_H)*((footprint_mass/float(count))/density)/acceptance));
     beam.vx=spread*side_h(path.dir);
     beam.vy=cross(path.dir,beam.vx);
     return true;
@@ -262,6 +306,7 @@ bool trace_beam_h(PathH a,TiHit h,TiFootprint beam,BeamSpectrum spectrum,float3 
     bool dispersed=false;
     bool explicit_rgb=false;
     bool spectral=spectrum.band==wavelength_band_h;
+    bool clear=spectrum.band==clear_band_h;
     [loop]for(;;){
         Boundary boundary;
 #if STAGE_trace_caustic
@@ -275,13 +320,15 @@ bool trace_beam_h(PathH a,TiHit h,TiFootprint beam,BeamSpectrum spectrum,float3 
             // Mixed chains are owned by the original RGB estimator. A
             // pure Abbe chain is owned only by the wavelength estimator.
             bool owned=spectral||CAUSTIC_OBSERVER==0u||explicit_rgb;
-            bool landed=owned&&dispersed&&a.medium.depth==0&&beam_bends_h(incident,a.dir)&&beam_receiver_h(hit.m);
+            bool landed=owned&&(clear?!dispersed:dispersed)&&a.medium.depth==0&&
+                beam_bends_h(incident,a.dir)&&beam_receiver_h(hit.m);
 #if STAGE_trace_caustic
             if(landed)
                 splat_beam_h(hit,beam,flux*a.weight*spectrum.response);
 #endif
             return landed;
         }
+        if(clear&&boundary.dispersion!=0)return false;
         explicit_rgb=explicit_rgb||boundary.dispersion>0;
         if(spectral&&explicit_rgb)return false;
         float ior=spectral?max(1.,hit.m.ior-min(0.,boundary.dispersion)*spectrum.cauchy)
@@ -300,27 +347,32 @@ bool trace_beam_h(PathH a,TiHit h,TiFootprint beam,BeamSpectrum spectrum,float3 
 
 #if STAGE_plan_caustic
 void plan_caustic(uint2 cell){
+    uint family=cell.y/CAUSTIC_GUIDE_SIDE;
+    cell.y%=CAUSTIC_GUIDE_SIDE;
     uint bin=cell.x+cell.y*CAUSTIC_GUIDE_SIDE;
     uint survives=0;
     [loop]for(uint i=0;i<guide_trials_h;++i){
-        uint seed=mix_h((i*guide_size_h+bin)^mix_h(settings.options.x+0x5a413d27u));
+        uint seed=mix_h(((i+family*guide_trials_h)*guide_size_h+bin)^mix_h(settings.options.x+0x5a413d27u));
         PathH path;
         float3 power,normal;
         float inverse_mass;
-        if(!photon_emitter_h(seed,path,power,normal,inverse_mass))continue;
+        if(!photon_emitter_h(seed,family,path,power,normal,inverse_mass))continue;
         float4 cone=photon_cone_h(path.org);
         if(cone.w==0)continue;
         float2 uv=(float2(cell)+float2(uniform_h(seed+4u),uniform_h(seed+5u)))/CAUSTIC_GUIDE_SIDE;
         path.dir=cone_direction_h(cone,uv);
-        if(dot(path.dir,normal)<=0)continue;
+        if(any(normal!=0)&&dot(path.dir,normal)<=0)continue;
         BeamSpectrum spectrum;
-        if(CAUSTIC_OBSERVER!=0u&&(!CAUSTIC_RGB||(i&1u)==0u))
+        uint trial=CAUSTIC_CLEAR?i>>1u:i;
+        if(CAUSTIC_CLEAR&&((CAUSTIC_OBSERVER==0u&&!CAUSTIC_RGB)||(i&1u)==0u))
+            spectrum=clear_beam_h();
+        else if(CAUSTIC_OBSERVER!=0u&&(!CAUSTIC_RGB||(trial&1u)==0u))
             spectrum=wavelength_beam_h(uniform_h(seed+6u));
-        else spectrum=rgb_beam_h(i%3u);
+        else spectrum=rgb_beam_h(trial%3u);
         TiHit h;
         if(scene_cast(path,h)&&trace_beam_h(path,h,(TiFootprint)0,spectrum,0))++survives;
     }
-    photon_grid.Store(guide_base_h()+4u*bin,survives);
+    photon_grid.Store(guide_base_h(family)+4u*bin,survives);
 }
 #endif
 
@@ -339,6 +391,7 @@ void trace_caustic(uint2 cell){
     if(!beam_interface_h(first,boundary,interface_h(first,boundary,path.medium,1u)))return;
     beam.dx=ti_on_plane(h.t*beam.vx,path.dir,h.normal);
     beam.dy=ti_on_plane(h.t*beam.vy,path.dir,h.normal);
+    if(CAUSTIC_CLEAR)trace_beam_h(path,h,beam,clear_beam_h(),flux);
     if(CAUSTIC_RGB){
         [loop]for(uint band=0;band<3u;++band)
             if(flux[band]>0)trace_beam_h(path,h,beam,rgb_beam_h(band),flux);

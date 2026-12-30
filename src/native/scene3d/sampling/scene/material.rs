@@ -16,10 +16,11 @@ pub enum MaterialOutput {
 }
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CausticDispersion {
+pub(super) enum CausticMaterial {
     Off = 0,
     Rgb = 1,
     Abbe = 2,
+    Clear = 4,
 }
 #[expect(
     clippy::struct_excessive_bools,
@@ -43,6 +44,7 @@ pub(super) struct Evaluation {
     pub has_dispersion: bool,
     pub has_thin_glass: bool,
     pub may_have_mirror: bool,
+    pub may_have_delta_mirror: bool,
     pub standard: bool,
     pub simple_lobes: bool,
     pub no_scattering: bool,
@@ -64,7 +66,7 @@ pub(super) struct Evaluation {
     /// No hit can contribute local radiance, including unlit base color.
     pub dark_emission: bool,
     pub solid_rows: Vec<bool>,
-    pub dispersive_glass_rows: Vec<CausticDispersion>,
+    pub caustic_glass_rows: Vec<CausticMaterial>,
 }
 fn bind(b: &mut NativeShaderBatch, table: &Buffer, data: &[u8]) -> Result<Res> {
     let init = if table.state.initialized.get() {
@@ -837,6 +839,11 @@ impl Evaluation {
             may_have_mirror: materials
                 .iter()
                 .any(|m| m.metallic >= 1. || m.shader.is_some()),
+            may_have_delta_mirror: materials.iter().any(|m| {
+                m.shader.is_some()
+                    || m.metallic >= 1.
+                        && (m.roughness == 0. || m.maps[pbr::Slot::Surface as usize].is_some())
+            }),
             has_thin_glass: materials
                 .iter()
                 .any(|m| m.transmission > 0. && m.thickness == 0.),
@@ -858,12 +865,21 @@ impl Evaluation {
                 .iter()
                 .any(|m| m.transmission != 0. || m.diffuse_transmission != 0.),
             solid_rows: materials.iter().map(|m| m.thickness > 0.).collect(),
-            dispersive_glass_rows: materials
+            caustic_glass_rows: materials
                 .iter()
-                .map(|m| match m.dispersion_code() {
-                    code if code < 0. && clear_glass(m) => CausticDispersion::Abbe,
-                    code if code > 0. && clear_glass(m) => CausticDispersion::Rgb,
-                    _ => CausticDispersion::Off,
+                .map(|m| {
+                    if !clear_glass(m) {
+                        CausticMaterial::Off
+                    } else {
+                        let code = m.dispersion_code();
+                        if code < 0. {
+                            CausticMaterial::Abbe
+                        } else if code > 0. {
+                            CausticMaterial::Rgb
+                        } else {
+                            CausticMaterial::Clear
+                        }
+                    }
                 })
                 .collect(),
         })

@@ -33,7 +33,7 @@ bool reprojectable(Patch s,uint2 p,float2 motion,out int2 prior){
     return inside_view(prior)&&clip.w>0;
 }
 void reuse_draw(inout Reservoir a,Patch s,float4 value,float m,float xi){
-    if(value.x<1 || value.x>float(LAMPS.x)||m<=0)return;
+    if(value.x<=float(LAMPS.y) || value.x>float(LAMPS.x)||m<=0)return;
     SampleH sample=make_sample(uint(value.x)-1u,value.yz);
     Incident v=connection(s,sample,false);
     stream_draw(a,sample,sample_target(v,s),value.w,m,xi);
@@ -41,18 +41,18 @@ void reuse_draw(inout Reservoir a,Patch s,float4 value,float m,float xi){
 
 #if STAGE_initialize
 SampleH local_proposal(uint2 p,uint index,out float inv){
-    if(LAMPS.x==1u){
+    if(LAMPS.x==LAMPS.y+1u){
         inv=1.;
-        return make_sample(0u,sample_square(p,2u,index));
+        return make_sample(LAMPS.y,sample_square(p,2u,index));
     }
     // Choose a light, then sample its own aperture with two further draws.
     uint seed=mix_h(dimension_seed(p,2u)+index);
     float light=uniform_h(seed);
     float2 coordinates=float2(uniform_h(seed+1u),uniform_h(seed+2u));
 #if DAYLIGHT_PRIMARY
-    uint key=daylight_light(light,inv,0u);
+    uint key=daylight_light(light,inv,LAMPS.y);
 #else
-    uint key=ti_static_draw(light_distribution,LAMPS.x,light,inv,0u);
+    uint key=ti_static_draw(light_distribution,LAMPS.x,light,inv,LAMPS.y);
 #endif
     return make_sample(key,coordinates);
 }
@@ -80,7 +80,7 @@ void initialize(uint2 p){
         Patch s=decode_hit(hit,v,ti_camera_cone(hit.position).x,true,boundary);
         material=s.m;
         identity=uint2(hit.obj,boundary.material);
-        if(LAMPS.x!=0u && (s.m.flags&SURFACE_FLAT)==0){
+        if(LAMPS.x>LAMPS.y && (s.m.flags&SURFACE_FLAT)==0){
             uint n=DIRECT_CFG.x;
             uint first=FRAME_NO*n;
             uint key=dimension_seed(p,7u);
@@ -149,13 +149,21 @@ Reservoir merge_neighbors(uint2 p,Patch s,out float3 diagnostic){
 }
 void shade_lights(uint2 p){
     Patch s=from_screen(p);
-    float3 diffuse=0,specular=0;
+    float3 diffuse=0,unfiltered=0;
     float distance=0;
     KeyShadow key=(KeyShadow)0;
     key.visibility=1;
     if(s.m.depth>0 && (s.m.flags&SURFACE_FLAT)==0){
         key=directional_shadow(s,p);
-        if(LAMPS.x!=0u){
+        // H49 / D84. Point lights already have exact visibility at the
+        // sampled receiver. Combine this on the unfiltered direct channel.
+        if(VIEW_ID!=10u){
+            [loop]for(uint i=0;i<LAMPS.y;++i){
+                Incident delta=connection(s,make_sample(i,.5),false);
+                unfiltered+=sum_incident(s,delta)*visibility_rgb(s,delta);
+            }
+        }
+        if(LAMPS.x>LAMPS.y){
             float3 reuse;
             Reservoir r=merge_neighbors(p,s,reuse);
             if(r.target>0){
@@ -164,7 +172,7 @@ void shade_lights(uint2 p){
                 float3 visibility=visibility_rgb(s,light,ray);
                 float3 scale=estimate_weight(r)*visibility;
                 diffuse=light.irradiance*scale;
-                specular=light.glossy*scale;
+                unfiltered+=light.glossy*scale;
                 distance=light.distance;
                 if(!any(visibility>0))distance=blocker_distance(s,ray,distance);
             }
@@ -173,7 +181,7 @@ void shade_lights(uint2 p){
     }
     distance=min(distance,65504.);
     dst[p]=float4(sane(diffuse),distance);
-    secondary_out[p]=float4(sane(specular),distance);
+    secondary_out[p]=float4(sane(unfiltered),distance);
     moments_out[p]=float4(sane(key.illumination),key.visibility);
     moments_out[p+uint2(0,SIZE.y)]=float4(key.blocker,key.penumbra,float(key.filterable),0);
 }

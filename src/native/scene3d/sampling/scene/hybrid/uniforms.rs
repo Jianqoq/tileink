@@ -18,8 +18,8 @@ fn floats(row: [f32; 4]) -> [u32; 4] {
 }
 
 impl Input<'_> {
-    // Secondary shading still integrates a small analytic prefix. The
-    // primary reservoir samples the entire list, including these lights.
+    // A bounded set of delta lights is evaluated directly. The sample
+    // distribution for the remaining emitters is conditioned on this prefix.
     pub fn isolated(&self) -> u32 {
         let delta = self
             .lights

@@ -177,6 +177,9 @@ float3 glossy_weight(SurfaceH m){
 bool optical_lobe(SurfaceH m){
     return LIMITS.w!=0u && m.rough<=OPTICS.y && (m.glass>0||m.metal>0||any(m.spec>0));
 }
+bool planar_mirror_h(SurfaceH m){
+    return m.metal==1&&m.glass==0&&m.rough==0&&(m.flags&SURFACE_CURVED)==0u&&!any(m.emit>0);
+}
 #if HAVE_SCENE
 float3 sky_color_from(TI_IMAGE panorama,float3 d){
     float3 c=0;

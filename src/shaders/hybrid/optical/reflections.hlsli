@@ -11,7 +11,7 @@ bool trace_lane(uint2 p,SurfaceH m){
 float3 source_color(uint k){
     return float3(k==1u,k==2u,k==3u);
 }
-float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool transmission,uint stream
+float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool transmission,uint stream,bool split_diffuse
 #if REFRACTION_PSR
     ,out float4 guided,out float4 guide
 #if PRISM
@@ -31,15 +31,25 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
     spectral_receiver=(SpectralReceiverH)0;
 #endif
     PsrPathH psr=(PsrPathH)0;
-    psr.active=transmission&&psr_interface_h(s,info)&&lobes.interface_state.op==1u;
+    psr.mirror=(LIMITS.w&4u)!=0&&!transmission&&planar_mirror_h(s.m)&&dot(s.m.n,s.ng)>0.99999;
+    psr.active=psr.mirror||(transmission&&psr_interface_h(s,info)&&lobes.interface_state.op==1u);
     psr.previous=TI_RAW(55u).x!=0u;
-    if(psr.active)psr_push_h(psr,s,primary_hit(p),lobes.interface_state.from_ior/lobes.interface_state.to_ior);
+    if(psr.active)psr_push_h(psr,s,primary_hit(p),
+        psr.mirror?0:lobes.interface_state.from_ior/lobes.interface_state.to_ior);
 #endif
     PathH ray=new_path();
+#if CLOSED_MEDIA && !PRISM
+    ray.split_diffuse=split_diffuse;
+#endif
     if(!continue_path(ray,s,lobes,transmission))return 0;
     if(lobes.interface_state.op==3u&&(s.m.flags&SURFACE_OPEN)==0u&&s.m.glass>0)
         ray.weight*=ti_beer(info.volume,receiver(p,0u).w,true);
-    ReturnH record=follow_h(ray,p,stream,band,pixel_width(s.m.depth),!transmission,false
+    bool allow_screen=!transmission;
+#if REFRACTION_PSR
+    // A physical scene hit also supplies the real primitive and prior pose.
+    if(psr.mirror)allow_screen=false;
+#endif
+    ReturnH record=follow_h(ray,p,stream,band,pixel_width(s.m.depth),allow_screen,false
 #if REFRACTION_PSR
         ,psr
 #endif
@@ -54,6 +64,10 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
 #endif
     if(guide.z>0){
         guided=float4(record.guided,record.guide_distance>0?record.guide_distance:65504.);
+        if(psr.mirror){
+            if(!record.diffuse_receiver)guided.w=0;
+            if(record.confidence==0)guide.xy=2;
+        }
         return float4(record.radiance,record.confidence);
     }
     // H41. A smooth transmission can return a sharp emitter and a
@@ -109,7 +123,7 @@ void trace_optical(uint2 p){
             LobesH lobes=split_interface(s,face,u);
 #if !CONTINUE_GLASS
             if(optical_lobe(s.m)&&trace_lane(p,s.m)){
-                float4 value=optical_h(p,s,info,lobes,band,false,89u
+                float4 value=optical_h(p,s,info,lobes,band,false,89u,false
 #if REFRACTION_PSR
                     ,unused_signal,unused_guide
 #if PRISM
@@ -125,6 +139,12 @@ void trace_optical(uint2 p){
                 if(band==1u)mirror.w=value.w;
 #else
                 mirror=value;
+#endif
+#if REFRACTION_PSR
+                if(unused_guide.z>0&&band==1u){
+                    guided=unused_signal;
+                    guide=unused_guide;
+                }
 #endif
             }
 #endif
@@ -153,7 +173,7 @@ void trace_optical(uint2 p){
                         float2 cell=(jitter+float2(k&1u,k>>1u))*.5;
                         sample_lobes=split_interface(s,face,cell);
                     }
-                    float4 ray=optical_h(p,s,info,sample_lobes,band,true,stream
+                    float4 ray=optical_h(p,s,info,sample_lobes,band,true,stream,strata>1u
 #if REFRACTION_PSR
 #if PRISM
                         ,band_signal[band],band_guide[band],band_receiver[band]
@@ -227,8 +247,16 @@ void trace_optical(uint2 p){
 #endif
     }
 #if REFRACTION_PSR
+#if START_REFLECTION
+    if(s.m.glass==0){
+#elif CONTINUE_GLASS
+    if((LIMITS.w&4u)==0||s.m.glass>0){
+#else
+    {
+#endif
     psr_out[p]=guided;
     psr_out[p+uint2(0,SIZE.y)]=guide;
+    }
 #endif
 #if RECORD_REFRACTION_RECEIVER
     coverage_receivers_out[p]=coverage_receiver;

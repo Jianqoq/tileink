@@ -6,13 +6,20 @@ void prepare_display(uint2 p){
     float z=tag_h(p).w;
     float2 mv=motion_h(p)/float2(SIZE);
     float bias=0, optical_disagreement=0;
+#if DISPLAY_PSR
+    SurfaceH surface=surface_h(p);
+    float4 guide=TI_LOAD(optical_psr,p+uint2(0,SIZE.y));
+    if(planar_mirror_h(surface)&&guide.z>0){
+        z=guide.z;
+        mv=guide.xy;
+        if(any(abs(mv)>1))optical_disagreement=-1;
+    }
+#endif
 #if TRANSMISSION_BIAS
     // H39. Where two optical layers move differently, resolve their
     // discontinuity from the current camera sample. Include the one-pixel
     // junction even when the planar replay has no diffuse receiver there.
-    SurfaceH surface=surface_h(p);
     if(settings.options.z!=0u&&surface.glass>0&&surface.rough==0){
-        float4 guide=TI_LOAD(optical_psr,p+uint2(0,SIZE.y));
         float2 glass=mv*float2(SIZE);
         float own=guide.z>0?saturate(2*length(guide.xy*float2(SIZE)-glass)-1):0;
         optical_disagreement=own;
@@ -68,6 +75,11 @@ float3 validate_optical_history_h(uint2 p,float3 color){
 #endif
 void finish_display(uint2 p){
     float3 color=sane(TI_LOAD(hy_upscaled,p).rgb);
+#if VALIDATE_MIRROR_HISTORY
+    // Keep current radiance at a mirror disocclusion. DLAA can still
+    // retain history around a pixel even with an invalid motion vector.
+    if(TI_LOAD(display_motion,p).w<0)color=sane(TI_LOAD(hdr,p).rgb);
+#endif
 #if TRANSMISSION_BIAS
     float2 optical=TI_LOAD(display_motion,p).zw;
     float bias=optical.x;

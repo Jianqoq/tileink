@@ -25,13 +25,14 @@ pub(super) enum Reconstruction {
     External(Box<External>),
 }
 
-pub(super) struct OpticalCoverage {
+pub(super) struct OpticalGuides {
     pub psr: Res,
-    pub receivers: Res,
+    pub coverage: Option<Res>,
+    pub mirror_history: bool,
 }
 
-impl OpticalCoverage {
-    pub fn enabled(mode: Aa) -> bool {
+impl OpticalGuides {
+    pub fn supports_coverage(mode: Aa) -> bool {
         mode == Aa::SuperResolution(crate::scene3d::SuperResolution::Dlaa)
     }
 }
@@ -113,7 +114,7 @@ impl Reconstruction {
         frame: &mut Frame<'_>,
         input: &Input<'_>,
         [receivers, g, hdr, old_g]: [Res; 4],
-        refraction: Option<OpticalCoverage>,
+        optics: Option<OpticalGuides>,
     ) -> Result<()> {
         let request = if input.settings.temporal() {
             input.settings.anti_aliasing
@@ -147,17 +148,23 @@ impl Reconstruction {
                 let motion = b.overwrite_texture(&ext.motion)?;
                 let depth = b.overwrite_texture(&ext.depth)?;
                 let color = b.overwrite_texture(&ext.color)?;
-                let refraction = refraction.filter(|_| OpticalCoverage::enabled(ext.mode));
-                if let Some(coverage) = &refraction {
+                let coverage = optics
+                    .as_ref()
+                    .and_then(|optics| optics.coverage)
+                    .filter(|_| OpticalGuides::supports_coverage(ext.mode));
+                let mirror_history = optics
+                    .as_ref()
+                    .is_some_and(|optics| optics.mirror_history && input.output_size == frame.size);
+                if let Some(optics) = optics {
                     frame.multi(
                         b,
-                        Pass::Guides(true),
-                        &[receivers, g, hdr, coverage.psr, motion, depth, color],
+                        Pass::Guides(true, coverage.is_some()),
+                        &[receivers, g, hdr, optics.psr, motion, depth, color],
                     )?;
                 } else {
                     frame.multi(
                         b,
-                        Pass::Guides(false),
+                        Pass::Guides(false, false),
                         &[receivers, g, hdr, motion, depth, color],
                     )?;
                 }
@@ -192,16 +199,19 @@ impl Reconstruction {
                         images: Box::new([motion.0, depth.0, color.0, result.0]),
                     })
                     .map_err(NativeError::Recording)?;
-                if let Some(coverage) = refraction {
-                    frame.run(
-                        b,
-                        Pass::Reconstructed(true),
-                        &[result, hdr, motion, receivers, coverage.receivers],
-                        &ext.linear,
-                    )?;
-                } else {
-                    frame.run(b, Pass::Reconstructed(false), &[result], &ext.linear)?;
+                let mut inputs = vec![result];
+                if coverage.is_some() || mirror_history {
+                    inputs.extend([hdr, motion]);
                 }
+                if let Some(coverage) = coverage {
+                    inputs.extend([receivers, coverage]);
+                }
+                frame.run(
+                    b,
+                    Pass::Reconstructed(coverage.is_some(), mirror_history),
+                    &inputs,
+                    &ext.linear,
+                )?;
                 ext.last = Some(now);
             }
         }

@@ -9,7 +9,7 @@ struct PsrPlaneH {
 struct PsrPathH {
     PsrPlaneH planes[PSR_PLANES];
     uint length;
-    bool active,previous;
+    bool active,previous,mirror;
 };
 
 #if PRISM
@@ -186,4 +186,34 @@ float4 psr_guide_h(PsrPathH path,uint2 p,TiHit h,Patch hit){
     if(n.z<0)oct=(1-abs(oct.yx))*lerp(-1,1,step(0,oct));
     uint2 packed=uint2(round(saturate(oct*.5+.5)*4095));
     return float4(psr_motion_h(path,h,hit,x,pixel),depth_at(x),float(packed.x|(packed.y<<12u)));
+}
+
+// Panteleev (2020), Primary Surface Replacement. An exact planar mirror
+// maps the receiver back into camera space by reversing the reflection chain.
+float4 mirror_psr_guide_h(PsrPathH path,uint2 p,TiHit h,Patch hit,out bool stationary_receiver){
+    float3 x=hit.x,n=hit.m.n;
+    bool valid=false;
+    float3 prior=path.previous?psr_old_point_h(h,valid):hit.x;
+    float receiver_shift=length(prior-hit.x);
+    for(uint remaining=path.length;remaining>0;--remaining){
+        PsrPlaneH plane=path.planes[remaining-1];
+        x-=2*plane.n*dot(x-plane.x,plane.n);
+        n=reflect(n,plane.n);
+        if(valid)prior-=2*plane.previous_n*dot(prior-plane.previous_x,plane.previous_n);
+    }
+    if(dot(n,toward_eye(x))<0)n=-n;
+    float2 oct=n.xy/dot(1,abs(n));
+    if(n.z<0)oct=(1-abs(oct.yx))*lerp(-1,1,step(0,oct));
+    uint2 packed=uint2(round(saturate(oct*.5+.5)*4095));
+    float4 old_clip=project_h(float4(prior,1),16u);
+    float2 old_pixel=raster_h(old_clip);
+    float2 motion=0;
+    if(settings.options.z!=0u){
+        motion=2;
+        if(valid&&old_clip.w>0&&all(old_pixel>=0)&&all(old_pixel<float2(SIZE)))
+            motion=(old_pixel-(float2(p)+.5)+AA_OFFSETS.xy-AA_OFFSETS.zw)/float2(SIZE);
+    }
+    float depth=depth_at(x);
+    stationary_receiver=valid&&receiver_shift<.25*pixel_width(depth);
+    return float4(motion,depth,float(packed.x|(packed.y<<12u)));
 }

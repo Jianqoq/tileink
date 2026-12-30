@@ -221,10 +221,10 @@ fn hybrid_daylight_keeps_sky_in_solar_shadow() -> Result<()> {
     Ok(())
 }
 
-/// The combined reservoir chooses one source and still integrates the
-/// same illumination as evaluating each source in isolation.
+/// A small delta set is exact even when the sky is sampled. Above the
+/// budget it can share the reservoir without changing the expected energy.
 #[test]
-fn hybrid_delta_lights_and_sky_share_one_reservoir() -> Result<()> {
+fn hybrid_delta_lights_keep_exact_illumination_with_sampled_sky() -> Result<()> {
     let ctx = graphics::context()?;
     let device = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -273,14 +273,28 @@ fn hybrid_delta_lights_and_sky_share_one_reservoir() -> Result<()> {
             },
             ..direct_only()
         };
-        let mut draw = |cfg, lights: &[Light]| -> Result<_> {
+        let mut draw = |cfg: Settings, lights: &[Light]| -> Result<_> {
             renderer
                 .render(&scene, &target, View::default(), cfg, lights)?
                 .wait()?;
             let pixels = device.read_f32(renderer.linear().unwrap())?;
+            let isolated = lights.len() <= cfg.direct.candidates as usize;
+            if isolated && lights.len() == 2 {
+                let center = pixels[16 * 33 + 16];
+                assert!(
+                    (center[0] - 1.).abs() < 0.001,
+                    "{intersection:?}: {center:?}"
+                );
+                assert!(
+                    (center[1] - 0.25).abs() < 0.001,
+                    "{intersection:?}: {center:?}"
+                );
+            }
             let mut sum = [0.; 3];
             for pixel in pixels {
-                assert!(pixel[..3].iter().filter(|v| **v > 1.0e-6).count() <= 1);
+                if !isolated {
+                    assert!(pixel[..3].iter().filter(|v| **v > 1.0e-6).count() <= 1);
+                }
                 for (c, value) in sum.iter_mut().zip(pixel) {
                     *c += f64::from(value);
                 }
@@ -296,18 +310,31 @@ fn hybrid_delta_lights_and_sky_share_one_reservoir() -> Result<()> {
             draw(cfg, &lights[1..])?[1],
             draw(sky, &[])?[2],
         ];
-        let mut actual = [0.; 3];
-        for seed in 1..=16 {
-            let frame = draw(Settings { seed, ..sky }, &lights)?;
-            for (v, f) in actual.iter_mut().zip(frame) {
-                *v += f / 16.;
+        for candidates in [1, 4] {
+            let mut actual = [0.; 3];
+            for seed in 1..=16 {
+                let direct = Direct {
+                    candidates,
+                    ..sky.direct
+                };
+                let frame = draw(
+                    Settings {
+                        seed,
+                        direct,
+                        ..sky
+                    },
+                    &lights,
+                )?;
+                for (v, f) in actual.iter_mut().zip(frame) {
+                    *v += f / 16.;
+                }
             }
-        }
-        for (actual, expected) in actual.into_iter().zip(expected) {
-            assert!(
-                (actual - expected).abs() < expected * 0.065,
-                "{intersection:?}: {actual} vs {expected}"
-            );
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < expected * 0.065,
+                    "{intersection:?} ({candidates}): {actual} vs {expected}"
+                );
+            }
         }
     }
     ctx.check_validation()?;

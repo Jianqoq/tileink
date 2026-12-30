@@ -18,6 +18,9 @@ struct PathH {
     uint event;
     uint diffuse_events;
     bool crossed_clear;
+#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+    bool split_diffuse;
+#endif
 #if CAUSTIC_PROBE
     bool beam_chain;
     bool beam_dispersion;
@@ -51,6 +54,16 @@ struct ReturnH {
 #endif
 #endif
 };
+#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+struct DiffuseSplitH {
+    PathH path;
+    Patch hit;
+    float3 albedo;
+    float probability;
+    uint next,dimension,stream;
+};
+static const uint DIFFUSE_STRATA=4u;
+#endif
 void add_return_h(inout ReturnH r,PathH a,float3 radiance,bool stochastic=false){
 #if REFRACTION_PSR
     if(a.sampled||stochastic)r.guided+=radiance;
@@ -182,7 +195,8 @@ bool beam_bends_h(float3 incident,float3 outgoing){
 #endif
 #if CAUSTIC_PROBE
 bool beam_owns_emitter_h(PathH a,PathH start,TiHit hit){
-    if(!a.beam_chain||!a.beam_dispersion||a.medium.depth!=0u||!beam_bends_h(start.dir,a.dir))return false;
+    bool covered=a.beam_dispersion||(settings.layout_info.y&4u)!=0u;
+    if(!a.beam_chain||!covered||a.medium.depth!=0u||!beam_bends_h(start.dir,a.dir))return false;
     uint key=mesh_key_h(hit);
     if(key<LAMPS.z||key>=settings.features.z)return false;
     if(uint(TI_LOAD(emitters,ti_emitter_at(key,0u)).w)==5u)return true;
@@ -236,9 +250,12 @@ float diffuse_pdf_h(Patch s,float3 d){
 float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_proposal,float diffuse_proposal,bool keep_both,
                  TiInterface face,TiMedia media,bool in_fog
 #if REFRACTION_PSR
-                 ,bool track,inout float confidence
+                 ,bool track,inout float confidence,bool split_delta,out float3 exact
 #endif
 ){
+#if REFRACTION_PSR
+    exact=0;
+#endif
     if((s.m.flags&SURFACE_FLAT)!=0)return 0;
     float3 L=0;
     // The daylight disk still belongs to the complete environment
@@ -253,11 +270,16 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
     }
     [loop]for(uint i=0;i<LAMPS.y;++i){
         Incident delta=connection(s,make_sample(i,.5),true);
-        L+=sum_incident(s,delta)*incident_visibility_h(s,delta,media,in_fog
+        float3 radiance=sum_incident(s,delta)*incident_visibility_h(s,delta,media,in_fog
 #if REFRACTION_PSR
                                               ,track,confidence
 #endif
                                               );
+#if REFRACTION_PSR
+        if(split_delta)exact+=radiance;
+        else
+#endif
+            L+=radiance;
     }
     if(LAMPS.x>LAMPS.y){
         float inv;
@@ -384,6 +406,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
     PathH a=start;
     PathH extra=(PathH)0;
     bool next_extra=false;
+#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+    DiffuseSplitH split=(DiffuseSplitH)0;
+#endif
     uint remaining=event_limit()+1u;
     [loop]while(remaining>0){
         --remaining;
@@ -408,6 +433,24 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
         }else{
             Boundary info;
             Patch hit=decode_hit(h,-a.dir,footprint,false,info);
+#if REFRACTION_PSR
+            if(psr.active&&psr.mirror&&!planar_mirror_h(hit.m)){
+                if(hit.m.glass==0&&hit.m.back==0&&!has_continuation(hit.m)){
+                    bool stationary_receiver;
+                    result.guide=mirror_psr_guide_h(psr,p,h,hit,stationary_receiver);
+                    a.guided=result.guide.z>0&&result.guide.z<min(asfloat(TI_RAW(37u).x),65504.);
+                    if(!a.guided)result.guide=0;
+                    result.diffuse_receiver=any(diffuse_h(hit.m,hit.v)>0);
+                    if(a.guided&&stationary_receiver&&TI_RAW(55u).w!=0u){
+                        // H49. A stationary background can disocclude inside
+                        // the mirror as a foreground object's swept bound moves.
+                        ShadowSegment view_segment={a.org,a.dir,h.t};
+                        if(crosses_moving_caster_h(view_segment))result.confidence=0;
+                    }
+                }
+                psr.active=false;
+            }
+#endif
 #if RECORD_REFRACTION_RECEIVER
             if(psr.active && result.coverage_receiver.w==0 && !has_continuation(hit.m)){
                 result.coverage_receiver=float4(hit.x,coverage_receiver_key_h(h.obj,a.medium.depth>0));
@@ -478,18 +521,51 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 }
 #endif
                 float glossy_proposal=bounce&&hit.m.rough>0?1-matte_proposal:0;
+                float diffuse_draws=1;
+#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+                if(a.split_diffuse&&!next_extra&&matte_proposal>0&&a.diffuse_events==0u)
+                    diffuse_draws=DIFFUSE_STRATA;
+#endif
                 if(any(rho>0)||hit.m.rough>0){
-                    add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
-                                                             matte_proposal,keep_both,face,a.medium,in_fog
 #if REFRACTION_PSR
-                                                             ,a.guided&&a.diffuse_events==0u&&TI_RAW(55u).w!=0u,result.confidence
+                    float3 exact;
+#endif
+                    add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
+                                                             diffuse_draws*matte_proposal,keep_both,face,a.medium,in_fog
+#if REFRACTION_PSR
+                                                             ,a.guided&&a.diffuse_events==0u&&TI_RAW(55u).w!=0u,result.confidence,
+                                                             a.guided&&psr.mirror,exact
 #endif
                                                              ),true);
+#if REFRACTION_PSR
+                    result.radiance+=a.weight*exact;
+#endif
                     if(any(rho>0)&&LAMPS.x>LAMPS.y)result.exact=false;
                 }
                 bool matte_ray=matte_proposal>0&&sample_square(p,dim+6u,FRAME_NO).x<matte_proposal;
                 if(matte_ray){
-                    if(continue_diffuse_h(a,hit,rho,sample_square(p,dim+4u,FRAME_NO),matte_proposal))continue;
+                    float2 u=sample_square(p,dim+4u,FRAME_NO);
+#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+                    if(diffuse_draws>1){
+                        // H49. Four equal-measure cells in the cosine
+                        // sampler at this receiver. Keep the common eye
+                        // path and replay the unused samples after this ray.
+                        a.weight/=float(DIFFUSE_STRATA);
+                        a.split_diffuse=false;
+                        split.path=a;
+                        split.hit=hit;
+                        split.albedo=rho;
+                        split.probability=matte_proposal;
+                        split.next=1u;
+                        split.dimension=dim+4u;
+                        split.stream=stream;
+                        u*=.5;
+                    }
+#endif
+                    if(continue_diffuse_h(a,hit,rho,u,matte_proposal)){
+                        a.pdf.x*=diffuse_draws;
+                        continue;
+                    }
                 }else if(bounce){
                     float2 xi=sample_square(p,dim+4u,FRAME_NO);
                     LobesH lobes=split_interface(hit,face,xi);
@@ -523,7 +599,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #endif
 #if REFRACTION_PSR
                         if(psr.active){
-                            psr.active=psr_interface_h(hit,info)&&(hit.m.glass>0||!transmission);
+                            psr.active=psr.mirror?
+                                !transmission&&planar_mirror_h(hit.m)&&dot(hit.m.n,hit.ng)>0.99999:
+                                psr_interface_h(hit,info)&&(hit.m.glass>0||!transmission);
                             if(psr.active)psr_push_h(psr,hit,h,transmission?face.from_ior/face.to_ior:0);
                         }
 #endif
@@ -534,12 +612,29 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 }
             }
         }
-        if(!next_extra)break;
-        a=extra;
+        if(next_extra){
+            a=extra;
+            next_extra=false;
+#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+        }else if(split.next>0u&&split.next<DIFFUSE_STRATA){
+            bool continued=false;
+            [loop]while(split.next<DIFFUSE_STRATA&&!continued){
+                uint i=split.next++;
+                float2 xi=sample_square(p,split.dimension+64u*i,FRAME_NO);
+                xi=.5*(xi+float2(i&1u,i>>1u));
+                a=split.path;
+                continued=continue_diffuse_h(a,split.hit,split.albedo,xi,split.probability);
+                if(continued){
+                    a.pdf.x*=float(DIFFUSE_STRATA);
+                    stream=split.stream+512u*i;
+                }
+            }
+            if(!continued)break;
+#endif
+        }else break;
 #if REFRACTION_PSR
         psr.active=false;
 #endif
-        next_extra=false;
         remaining=event_limit()-a.event+1u;
     }
     result.radiance=sane(result.radiance);

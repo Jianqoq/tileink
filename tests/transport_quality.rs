@@ -549,6 +549,7 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
         };
         if let Some(r) = &mut cfg.reflections {
             r.max_optical_bounces = std::num::NonZeroU32::new(BOUNCES);
+            r.clear_caustics = case.caustics;
         }
         cfg.filters.nrd.common.frame_time_ms = 16.;
         for (index, (cut, view, t)) in case.views().enumerate() {

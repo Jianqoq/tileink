@@ -30,7 +30,9 @@ Hybrid rays retain their departure primitive even in cutout scenes. Unknown micr
 
 Diffuse receivers in a mirror sample mesh lights reflected by the last perfect plane. Visibility is checked on both legs. Finite mirror extent and tint are preserved, and unregistered emitters retain ordinary path sampling.
 
-Guides follow successive perfect mirrors to a diffuse receiver and unfold position, normal and motion in reverse order. Emissive or rough reflectors keep their optical path.
+With specular NRD enabled, guides follow successive ideal planar mirrors to a diffuse receiver and unfold its position, normal and motion in reverse order. External antialiasing also uses these guides. At native resolution, disoccluded mirror pixels with invalid history use the current composed signal.
+
+For a small set of zero-radius analytic lights, the renderer evaluates exact visibility for each light and composites the contribution directly. ReSTIR DI and direct-light denoising handle the remaining emitters. When the set exceeds the candidate budget the renderer samples the whole distribution.
 
 For a diffuse object inside rough glass, four stratified samples of the first diffuse direction reduce grain from infrequent emitter hits. These continuations cost extra only on affected paths. Directly seen emitters retain the refractive guide.
 

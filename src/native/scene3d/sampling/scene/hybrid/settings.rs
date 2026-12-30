@@ -163,6 +163,9 @@ pub struct Reflections {
     /// following homogeneous segment. Direct scattering remains enabled.
     /// `None` retains the finite walk bound derived from `transmission_layers`.
     pub max_optical_bounces: Option<std::num::NonZeroU32>,
+    /// Trace focusing paths through clear, non-dispersive volumes from
+    /// point and mesh emitters. Dispersive caustics have their own activation.
+    pub clear_caustics: bool,
 }
 impl Default for Reflections {
     fn default() -> Self {
@@ -173,6 +176,7 @@ impl Default for Reflections {
             min_rate: 0.25,
             transmission_layers: 4,
             max_optical_bounces: None,
+            clear_caustics: false,
         }
     }
 }

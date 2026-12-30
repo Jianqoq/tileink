@@ -34,6 +34,8 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 棱镜全内反射外瓣、与级联的计能归属和最小场景 | [光源侧全内反射焦散](hybrid-caustic-tir.md) |
 | 色散焦散铺点拉纹、同批光子和等面积重建 | [焦散铺点的投影面积与条纹](hybrid-caustic-footprint.md) |
 | 色散焦散的剩余彩斑、棱镜折射边界与单路 REBLUR 引导 | [焦散空间滤波与色散折射引导](hybrid-caustic-spatial-filter.md) |
+| 普通玻璃球焦散与粗糙介质透射噪声 | [展柜透射与普通玻璃焦散](hybrid-vitrine-sampling-and-caustic.md) |
+| 移动镜中物体、镜面彩噪与点光遮挡 | [平面镜接收面和点光阴影](hybrid-mirror-receiver-and-delta-shadows.md) |
 | 主方向光 SIGMA、其余光源 ReSTIR DI、直接漫反射降噪对照 | [直接光分流与降噪](hybrid-direct-filters.md) |
 | 混合光追单面灯 SIGMA、解析照明和局部半影 | [单面灯阴影](hybrid-panel-sigma.md) |
 | 混合光追面灯半影固定斑块、联合选灯和灯面采样 | [半影拆层与三维提议](hybrid-panel-penumbra.md) |

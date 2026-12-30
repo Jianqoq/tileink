@@ -47,10 +47,10 @@ pub(super) enum Pass {
     },
     Optics(bool, OpticalPass, bool, bool),
     Resolve(bool, bool, bool, bool),
-    Compose(bool, bool),
+    Compose(bool, bool, bool),
     Temporal,
-    Guides(bool),
-    Reconstructed(bool),
+    Guides(bool, bool),
+    Reconstructed(bool, bool),
 }
 
 #[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
@@ -102,7 +102,7 @@ impl LightingTypes {
             return Self {
                 format: self.format,
                 dispersion: self.dispersion
-                    && matches!(pass, Resolve(true, true, ..) | Compose(true, true)),
+                    && matches!(pass, Resolve(true, true, ..) | Compose(true, true, _)),
                 ..Self::default()
             };
         }
@@ -114,7 +114,7 @@ impl LightingTypes {
         );
         self.daylight &= matches!(pass, GBuffer(_) | Direct(_));
         if self.daylight
-            || matches!(pass, Reconstructed(true))
+            || matches!(pass, Reconstructed(true, _))
             || matches!(pass, CausticPilot | CausticTrace)
             || (matches!(pass, GBuffer(_) | Direct(_)) && self.proposals == Proposals::Pool)
         {
@@ -149,7 +149,7 @@ impl Pass {
                 | Self::CausticPilot
                 | Self::CausticTrace
                 | Self::Optics(..)
-                | Self::Reconstructed(true)
+                | Self::Reconstructed(true, _)
         )
     }
     pub fn grid(self) -> bool {
@@ -196,15 +196,15 @@ impl Pass {
             Resolve(..) => ("prepare_reflections", "Hybrid specular resolve"),
             Compose(..) => ("combine_layers", "Hybrid optical composition"),
             Temporal => ("tsr", "Hybrid temporal reconstruction"),
-            Guides(_) => ("prepare_display", "Hybrid reconstruction guides"),
-            Reconstructed(_) => ("finish_display", "Hybrid reconstruction output"),
+            Guides(..) => ("prepare_display", "Hybrid reconstruction guides"),
+            Reconstructed(..) => ("finish_display", "Hybrid reconstruction output"),
         }
     }
     pub fn buffer_only(self) -> bool {
         self.grid() && !matches!(self, Self::Probe(_) | Self::Lookup)
             || matches!(
                 self,
-                Self::Guides(_)
+                Self::Guides(..)
                     | Self::CausticClear
                     | Self::CausticPilot
                     | Self::CausticPrefix
@@ -299,25 +299,31 @@ impl Pass {
                     }
                 }
             }
-            Compose(nrd, psr) => {
+            Compose(nrd, psr, caustic) => {
                 a.extend(["receivers", "gb", "base", "reflected", "transmitted"]);
                 a.push(if nrd { "hy_filtered" } else { "resolved" });
                 if psr {
                     a.push("optical_psr");
                 }
+                if caustic {
+                    a.push("photon_grid");
+                }
             }
             Temporal => a.extend(["receivers", "gb", "hdr", "old_g", "previous_hdr"]),
-            Guides(virtual_hit) => {
+            Guides(virtual_hit, _) => {
                 a.extend(["receivers", "gb", "hdr"]);
                 if virtual_hit {
                     a.push("optical_psr");
                 }
                 a.extend(["hy_motion_out", "hy_depth_out", "hy_hdr_out"]);
             }
-            Reconstructed(refraction) => {
+            Reconstructed(refraction, mirror_history) => {
                 a.push("hy_upscaled");
+                if refraction || mirror_history {
+                    a.extend(["hdr", "display_motion"]);
+                }
                 if refraction {
-                    a.extend(["hdr", "display_motion", "receivers", "coverage_receivers"]);
+                    a.extend(["receivers", "coverage_receivers"]);
                 }
             }
         }
@@ -395,7 +401,7 @@ fn build(
         "REFRACTION_PSR",
         matches!(
             stage,
-            Optics(_, _, true, _) | Resolve(true, true, _, _) | Compose(true, true)
+            Optics(_, _, true, _) | Resolve(true, true, _, _) | Compose(true, true, _)
         ),
     );
     define("HISTORY", matches!(stage, GBuffer(true)));
@@ -407,14 +413,19 @@ fn build(
             stage,
             Ambient(true, _)
                 | Resolve(true, _, _, _)
-                | Compose(true, _)
+                | Compose(true, ..)
                 | Base { diffuse: true, .. }
         ),
     );
     define("INDIRECT", matches!(stage, Base { indirect: true, .. }));
+    define("DISPLAY_PSR", matches!(stage, Guides(true, _)));
+    define(
+        "VALIDATE_MIRROR_HISTORY",
+        matches!(stage, Reconstructed(_, true)),
+    );
     define(
         "TRANSMISSION_BIAS",
-        matches!(stage, Guides(true) | Reconstructed(true)),
+        matches!(stage, Guides(true, true) | Reconstructed(true, _)),
     );
     define(
         "RECORD_REFRACTION_RECEIVER",
@@ -448,6 +459,7 @@ fn build(
         features.caustic && matches!(stage, GBuffer(_)),
     );
     define("CAUSTIC_IMAGE", matches!(stage, Base { caustic: true, .. }));
+    define("CAUSTIC_REFLECTION", matches!(stage, Compose(_, _, true)));
     define("HAS_MIRROR", features.mirrors);
     define("TI_NO_SCATTERING", !features.scattering);
     define("TI_FLAT_SKY", features.proposals == Proposals::ConstantSky);
@@ -546,7 +558,7 @@ fn build(
         }
         source.push_str(shader!("optical/transport"));
     }
-    if stage == Reconstructed(true) {
+    if matches!(stage, Reconstructed(true, _)) {
         source.push_str(shader!("optical/transport"));
         source.push_str(shader!("optical/coverage"));
     }
@@ -555,7 +567,7 @@ fn build(
         ShadowSignal
             | DiffuseSignal
             | Resolve(true, _, _, _)
-            | Compose(true, _)
+            | Compose(true, ..)
             | Ambient(true, _)
             | Base { diffuse: true, .. }
     ) {
@@ -574,7 +586,7 @@ fn build(
         Base { .. } => shader!("frame/lighting"),
         Optics(..) => shader!("optical/reflections"),
         Resolve(..) | Compose(..) => shader!("optical/composite"),
-        Temporal | Guides(_) | Reconstructed(_) => shader!("reconstruction/display"),
+        Temporal | Guides(..) | Reconstructed(..) => shader!("reconstruction/display"),
     });
     let body = format!(
         "if(all(p<uint2({}u,{}u))) {label}(p);\n}}\n",
@@ -716,6 +728,7 @@ mod tests {
                     indirect: true,
                     caustic: true,
                 },
+                Pass::Compose(true, true, true),
             ] {
                 let kernel = build(stage, [32, 32], scene, None, types.for_pass(stage)).unwrap();
                 check(&kernel, stage.function().1);
@@ -850,8 +863,17 @@ mod tests {
             };
             for stage in [
                 Pass::Optics(false, optical, true, true),
-                Pass::Reconstructed(true),
-            ] {
+                Pass::Guides(true, false),
+                Pass::Reconstructed(true, true),
+                Pass::Reconstructed(false, true),
+            ]
+            .into_iter()
+            .chain((!software).then_some(Pass::Optics(
+                false,
+                OpticalPass::Reflect,
+                true,
+                false,
+            ))) {
                 let types = LightingTypes {
                     enclosed: true,
                     ..Default::default()
@@ -970,13 +992,14 @@ mod tests {
                 Pass::Resolve(false, false, false, false),
                 Pass::Resolve(true, true, true, true),
                 Pass::Resolve(true, true, true, false),
-                Pass::Compose(false, false),
-                Pass::Compose(true, true),
+                Pass::Compose(false, false, false),
+                Pass::Compose(true, true, false),
                 Pass::Temporal,
-                Pass::Guides(false),
-                Pass::Guides(true),
-                Pass::Reconstructed(false),
-                Pass::Reconstructed(true),
+                Pass::Guides(false, false),
+                Pass::Guides(true, false),
+                Pass::Guides(true, true),
+                Pass::Reconstructed(false, false),
+                Pass::Reconstructed(true, false),
             ] {
                 let kernel = build(stage, [17, 13], scene, None, LightingTypes::default()).unwrap();
                 check(&kernel, stage.function().1);

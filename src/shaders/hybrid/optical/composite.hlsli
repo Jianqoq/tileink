@@ -112,15 +112,16 @@ void prepare_reflections(uint2 p){
 #endif
     float4 guide=refraction_guide_h(p);
     if(guide.z>0){
-        float roughness;
-        response=optical_response_h(m,p,false,1,roughness);
+        bool mirror=planar_mirror_h(m);
+        float roughness=1;
+        if(!mirror)response=optical_response_h(m,p,false,1,roughness);
         float4 stochastic=TI_LOAD(optical_psr,p);
         m.depth=guide.z;
         m.n=refraction_normal_h(guide.w);
         m.rough=roughness;
         m.glass=0;
 #if OPTICAL_SHADOW_MOTION
-        float confidence=refraction_confidence_h(p,guide,through.w);
+        float confidence=mirror?data.w:refraction_confidence_h(p,guide,through.w);
 #if HAVE_CONFIDENCE_OUT
         hy_confidence_out[p]=confidence;
 #else
@@ -128,7 +129,7 @@ void prepare_reflections(uint2 p){
         if(confidence==0)guide.xy=2;
 #endif
 #endif
-        guides_h(p,m,guide.xy,guide.w<0?3u:0u);
+        guides_h(p,m,guide.xy,mirror?1u:guide.w<0?3u:0u);
         hy_signal_out[p]=reblur_signal(stochastic.rgb/response,stochastic.w,m.depth,m.rough);
         return;
     }
@@ -161,6 +162,43 @@ void prepare_reflections(uint2 p){
 }
 #endif
 #if STAGE_combine_layers
+#if CAUSTIC_REFLECTION
+// H48. Follow the already traced first mirror segment to its receiver.
+// The photon grid is irradiance before material, so its diffuse term can
+// be evaluated for this ray from the same visible surface.
+float3 reflected_caustic_h(uint2 p,SurfaceH m,float distance){
+    distance=abs(distance);
+    if(m.rough!=0||m.glass<=0||(m.flags&SURFACE_FRONT)==0u||
+       distance<=0||distance>=65504.)return 0;
+    float3 origin=position_h(p).xyz;
+    float3 view=toward_eye(origin);
+    float3 direction=reflect(-view,m.n);
+    float3 hit=origin+distance*direction;
+    float4 clip=project_h(float4(hit,1),12u);
+    if(clip.w<=0)return 0;
+    float2 sample_position=raster_h(clip)-.5;
+    if(any(sample_position<0)||any(sample_position>=float2(SIZE)-1))return 0;
+    int2 start=int2(floor(sample_position));
+    float2 f=frac(sample_position);
+    float tolerance=.5*pixel_width(depth_at(hit));
+    float3 irradiance=0;
+    [unroll]for(int y=0;y<=1;++y){
+        [unroll]for(int x=0;x<=1;++x){
+            uint2 q=uint2(start+int2(x,y));
+            float4 position=position_h(q);
+            float3 normal=geom_h(q);
+            if(position.w==0||dot(normal,direction)>=0||
+               abs(dot(normal,position.xyz-hit))>tolerance)continue;
+            SurfaceH receiver=surface_h(q);
+            if((receiver.flags&SURFACE_BEAM_RECEIVER)==0u)continue;
+            float2 w=lerp(1-f,f,float2(x,y));
+            float3 photons=asfloat(photon_grid.Load3(12u*pixel_index(q)));
+            irradiance+=w.x*w.y*diffuse_h(receiver,-direction)*photons;
+        }
+    }
+    return mirror_tint(m,saturate(dot(m.n,view)))*irradiance;
+}
+#endif
 void combine_layers(uint2 p){
     SurfaceH m=surface_h(p);
     float4 raw=TI_LOAD(reflected,p);
@@ -174,8 +212,12 @@ void combine_layers(uint2 p){
 #if EXTERNAL
 #if REFRACTION_PSR
         if(refraction_guide_h(p).z>0){
-            float unused;
-            t+=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,false,1,unused);
+            if(planar_mirror_h(m)){
+                if(fallback.w>0)r+=unpack_reblur(TI_LOAD(hy_filtered,p))*glossy_weight(m);
+            }else{
+                float unused;
+                t+=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,false,1,unused);
+            }
         }else
 #endif
         if(filter_glass_h(m,through.w)
@@ -203,6 +245,9 @@ void combine_layers(uint2 p){
         r=TI_LOAD(resolved,p).rgb;
 #endif
     }
+#if CAUSTIC_REFLECTION
+    if(VIEW_ID==0u)r+=reflected_caustic_h(p,m,raw.w);
+#endif
     float3 c=TI_LOAD(base,p).rgb;
     if(VIEW_ID==0u)c+=r+t;
     if(VIEW_ID==14u||VIEW_ID==15u)c=r;
