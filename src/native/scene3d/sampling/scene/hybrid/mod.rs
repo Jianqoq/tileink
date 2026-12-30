@@ -69,6 +69,7 @@ impl<'a> World<'a> {
     }
 }
 
+mod caustic_observer;
 mod denoise;
 mod frame;
 mod probes;

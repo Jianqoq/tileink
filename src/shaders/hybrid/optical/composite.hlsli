@@ -107,6 +107,9 @@ void prepare_reflections(uint2 p){
     hy_confidence_out[p]=1;
 #endif
 #if REFRACTION_PSR
+#if PRISM
+    float4 partition=TI_LOAD(optical_psr,p);
+#endif
     float4 guide=refraction_guide_h(p);
     if(guide.z>0){
         float roughness;
@@ -130,14 +133,20 @@ void prepare_reflections(uint2 p){
         return;
     }
 #endif
-    if(filter_glass_h(m,through.w)){
+    if(filter_glass_h(m,through.w)
+#if REFRACTION_PSR && PRISM
+        &&partition.w!=UNFILTERED_SPECTRAL_TRANSMISSION
+#endif
+    ){
         bool include_reflection=data.w>=0;
         float roughness;
         response=optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),roughness);
         m.rough=roughness;
         float3 noisy=through.rgb;
 #if REFRACTION_PSR
+#if !PRISM
         float4 partition=TI_LOAD(optical_psr,p);
+#endif
         if(partition.w<0)noisy=partition.rgb;
 #endif
         data.rgb=(include_reflection?data.rgb:0)+noisy;
@@ -169,7 +178,11 @@ void combine_layers(uint2 p){
             t+=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,false,1,unused);
         }else
 #endif
-        if(filter_glass_h(m,through.w)){
+        if(filter_glass_h(m,through.w)
+#if REFRACTION_PSR && PRISM
+            &&fallback.w!=UNFILTERED_SPECTRAL_TRANSMISSION
+#endif
+        ){
             float unused;
             bool include_reflection=raw.w>=0;
             float3 exact=0;

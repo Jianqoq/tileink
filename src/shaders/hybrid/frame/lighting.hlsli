@@ -67,6 +67,9 @@ void shade_base(uint2 p){
 #if INDIRECT
         gi=rho*TI_LOAD(bounce,p).xyz;
 #endif
+#if CAUSTIC_IMAGE
+        gi+=rho*asfloat(photon_grid.Load3(12u*pixel_index(p)));
+#endif
     }
     switch(VIEW_ID){
         case 1:c=m.depth;break;

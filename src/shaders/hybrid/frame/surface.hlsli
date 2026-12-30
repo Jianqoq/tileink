@@ -18,7 +18,10 @@ struct Boundary {
 
 // Shared by planar PSR and subpixel visibility queries.
 bool psr_interface_h(Patch s,Boundary b){
-    return s.m.rough==0 && b.dispersion==0 && b.volume.rate==0 &&
+    return s.m.rough==0 && b.volume.rate==0 &&
+#if !REFRACTION_PSR || !PRISM
+        b.dispersion==0 &&
+#endif
         (s.m.flags&(SURFACE_CURVED|SURFACE_SHEET|SURFACE_OPEN))==0u &&
         dot(s.m.n,s.ng)>0.99999;
 }
@@ -26,6 +29,13 @@ float coverage_receiver_key_h(uint object,bool enclosed){
     return (enclosed?-1.:1.)*float(object+1u);
 }
 
+#if CAUSTIC_PRIMARY || STAGE_plan_caustic || STAGE_trace_caustic
+bool beam_receiver_h(SurfaceH s){
+    return s.glass==0 && s.back==0 && s.metal<1 && any(s.albedo>0);
+}
+#endif
+
+#if HAVE_HITS
 TiHit primary_hit(uint2 p){
     TiHit h=(TiHit)0;
     float4 id=receiver(p,1);
@@ -38,17 +48,15 @@ TiHit primary_hit(uint2 p){
     h.position=position_h(p).xyz;
     return h;
 }
-Patch decode_hit(TiHit h,float3 v,float diameter,bool camera,out Boundary glass){
+#endif
+Patch decode_footprint_h(TiHit h,float3 v,float diameter,TiFootprint fp,out Boundary glass,out float3 dn[2]){
     Patch s=(Patch)0;
     s.x=h.position;s.ng=h.normal;s.v=v;
     s.primitive=uint2(h.obj,h.prim);
     s.bary=h.uv;
     glass=(Boundary)0;
-    TiFootprint fp=(TiFootprint)0;
-    if(camera)fp=ti_camera_frame(h.position,v,h.normal);
     float4 a[16];
     float4 uv;
-    float3 dn[2];
     if(!ti_path_material(h,v,diameter,fp,dn,a,uv))return s;
     SurfaceH m=(SurfaceH)0;
     m.depth=depth_at(s.x);
@@ -75,6 +83,10 @@ Patch decode_hit(TiHit h,float3 v,float diameter,bool camera,out Boundary glass)
         m.albedo=0;m.glass=0;m.spec=0;m.metal=0;
         m.flags|=SURFACE_FLAT;
     }
+#if CAUSTIC_PRIMARY
+    // Classify before quantizing the G-buffer's transmission coefficients.
+    if(beam_receiver_h(m))m.flags|=SURFACE_BEAM_RECEIVER;
+#endif
     float normal_change_sq=dot(dn[0],dn[0])+dot(dn[1],dn[1]);
     if(normal_change_sq>1e-16)m.flags|=SURFACE_CURVED;
 #if STAGE_trace_sample
@@ -83,6 +95,12 @@ Patch decode_hit(TiHit h,float3 v,float diameter,bool camera,out Boundary glass)
     glass.material=uint(a[14].x);
     s.m=m;
     return s;
+}
+Patch decode_hit(TiHit h,float3 v,float diameter,bool camera,out Boundary glass){
+    TiFootprint fp=(TiFootprint)0;
+    if(camera)fp=ti_camera_frame(h.position,v,h.normal);
+    float3 dn[2];
+    return decode_footprint_h(h,v,diameter,fp,glass,dn);
 }
 Patch decode_hit(TiHit h,float3 v,float diameter){
     Boundary unused;

@@ -10,6 +10,8 @@ use crate::scene3d::sampling::{
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+pub(super) const CAUSTIC_GUIDE_SIDE: u32 = 32;
+
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 pub(super) enum OpticalPass {
     Unified,
@@ -34,7 +36,15 @@ pub(super) enum Pass {
     Merge,
     Convolve,
     Lookup,
-    Base { diffuse: bool, indirect: bool },
+    CausticClear,
+    CausticPilot,
+    CausticPrefix,
+    CausticTrace,
+    Base {
+        diffuse: bool,
+        indirect: bool,
+        caustic: bool,
+    },
     Optics(bool, OpticalPass, bool, bool),
     Resolve(bool, bool, bool, bool),
     Compose(bool, bool),
@@ -80,6 +90,7 @@ pub(super) struct LightingTypes {
     pub enclosed: bool,
     pub sheets: bool,
     pub dispersion: bool,
+    pub caustic: bool,
     pub mirrors: bool,
     pub daylight: bool,
     pub format: SurfaceLayout,
@@ -90,10 +101,13 @@ impl LightingTypes {
         if !pass.scene() {
             return Self {
                 format: self.format,
+                dispersion: self.dispersion
+                    && matches!(pass, Resolve(true, true, ..) | Compose(true, true)),
                 ..Self::default()
             };
         }
         self.ray_generation &= matches!(pass, Probe(_) | Optics(..));
+        self.caustic &= matches!(pass, GBuffer(_) | Probe(_));
         self.scattering &= matches!(
             pass,
             Probe(false) | Optics(_, OpticalPass::Unified | OpticalPass::Continue, ..)
@@ -101,6 +115,7 @@ impl LightingTypes {
         self.daylight &= matches!(pass, GBuffer(_) | Direct(_));
         if self.daylight
             || matches!(pass, Reconstructed(true))
+            || matches!(pass, CausticPilot | CausticTrace)
             || (matches!(pass, GBuffer(_) | Direct(_)) && self.proposals == Proposals::Pool)
         {
             self.proposals = Proposals::Direct;
@@ -131,6 +146,8 @@ impl Pass {
             Self::GBuffer(_)
                 | Self::Direct(_)
                 | Self::Probe(_)
+                | Self::CausticPilot
+                | Self::CausticTrace
                 | Self::Optics(..)
                 | Self::Reconstructed(true)
         )
@@ -167,6 +184,10 @@ impl Pass {
             Merge => ("merge_cones", "Split cone merge"),
             Convolve => ("integrate_normals", "Split irradiance"),
             Lookup => ("read_irradiance", "Split gather"),
+            CausticClear => ("clear_caustic", "Hybrid caustic clear"),
+            CausticPilot => ("plan_caustic", "Hybrid caustic pilot"),
+            CausticPrefix => ("prefix_caustic", "Hybrid caustic distribution"),
+            CausticTrace => ("trace_caustic", "Hybrid caustic light paths"),
             Base { .. } => ("shade_base", "Hybrid light composition"),
             Optics(_, OpticalPass::Continue, ..) => {
                 ("trace_optical", "Hybrid optical continuation")
@@ -184,6 +205,10 @@ impl Pass {
             || matches!(
                 self,
                 Self::Guides(_)
+                    | Self::CausticClear
+                    | Self::CausticPilot
+                    | Self::CausticPrefix
+                    | Self::CausticTrace
                     | Self::ShadowSignal
                     | Self::DiffuseSignal
                     | Self::Resolve(true, _, _, _)
@@ -231,13 +256,22 @@ impl Pass {
             Ascend | Descend | Merge | Convolve => a.push("receivers"),
             Seed | Probe(_) | Lookup => a.extend(["receivers", "gb"]),
             Deposit => a.extend(["receivers", "gb", "samples"]),
-            Base { diffuse, indirect } => {
+            CausticClear | CausticPilot | CausticPrefix => a.push("photon_grid"),
+            CausticTrace => a.extend(["receivers", "gb", "photon_grid"]),
+            Base {
+                diffuse,
+                indirect,
+                caustic,
+            } => {
                 a.extend(["receivers", "gb", "sun", "visibility", "di", "glints"]);
                 if diffuse {
                     a.push("hy_filtered");
                 }
                 if indirect {
                     a.push("bounce");
+                }
+                if caustic {
+                    a.push("photon_grid");
                 }
             }
             Optics(_, kind, psr, coverage) => {
@@ -405,6 +439,15 @@ fn build(
     define("CLOSED_MEDIA", features.enclosed);
     define("HY_SHEET_GUIDES", features.sheets);
     define("PRISM", features.dispersion);
+    define(
+        "CAUSTIC_PROBE",
+        features.caustic && matches!(stage, Probe(_)),
+    );
+    define(
+        "CAUSTIC_PRIMARY",
+        features.caustic && matches!(stage, GBuffer(_)),
+    );
+    define("CAUSTIC_IMAGE", matches!(stage, Base { caustic: true, .. }));
     define("HAS_MIRROR", features.mirrors);
     define("TI_NO_SCATTERING", !features.scattering);
     define("TI_FLAT_SKY", features.proposals == Proposals::ConstantSky);
@@ -426,6 +469,21 @@ fn build(
     define("EXTENDED_IDS", features.format == SurfaceLayout::Full);
     let label = stage.function().0;
     writeln!(source, "#define STAGE_{label} 1").unwrap();
+    if stage == CausticTrace {
+        writeln!(
+            source,
+            "#define PHOTON_EXTENT uint2({}u,{}u)",
+            size[0], size[1]
+        )
+        .unwrap();
+    }
+    if matches!(stage, CausticPilot | CausticPrefix | CausticTrace) {
+        writeln!(source, "#define CAUSTIC_GUIDE_SIDE {CAUSTIC_GUIDE_SIDE}u").unwrap();
+    }
+    if matches!(stage, CausticPilot | CausticTrace) {
+        let knots = super::caustic_observer::D65_RGB.len();
+        writeln!(source, "#define CAUSTIC_OBSERVER_KNOTS {knots}u").unwrap();
+    }
     if scene {
         inputs.extend(["emitters", "light_distribution", "sky"]);
         if pooled {
@@ -478,7 +536,7 @@ fn build(
     if stage.grid() {
         source.push_str(shader!("split/layout"));
     }
-    if matches!(stage, Probe(_) | Optics(..)) {
+    if matches!(stage, Probe(_) | Optics(..) | CausticPilot | CausticTrace) {
         source.push_str(shader!("optical/screen"));
         if features.scattering {
             source.push_str(shader!("optical/volume"));
@@ -512,6 +570,7 @@ fn build(
         Probe(_) => shader!("split/trace"),
         Deposit => shader!("split/deposit"),
         Merge | Convolve | Lookup => shader!("split/integrate"),
+        CausticClear | CausticPilot | CausticPrefix | CausticTrace => shader!("optical/caustic"),
         Base { .. } => shader!("frame/lighting"),
         Optics(..) => shader!("optical/reflections"),
         Resolve(..) | Compose(..) => shader!("optical/composite"),
@@ -603,6 +662,64 @@ mod tests {
             };
             let kernel = build(stage, [73, 51], scene, None, LightingTypes::default()).unwrap();
             check(&kernel, stage.function().1);
+        }
+    }
+
+    #[test]
+    fn hybrid_spectral_observer_integrates_to_neutral_white() {
+        let data = super::super::caustic_observer::D65_RGB;
+        assert_eq!(data.first().unwrap()[3], 0.);
+        assert_eq!(data.last().unwrap()[3], 1.);
+        let mut integral = [0.0f64; 3];
+        for [lo, hi] in data.array_windows::<2>() {
+            assert!(hi[3] > lo[3]);
+            assert!(lo.iter().chain(hi).all(|v| v.is_finite()));
+            for (channel, sum) in integral.iter_mut().enumerate() {
+                *sum += 0.5 * (f64::from(lo[channel]) + f64::from(hi[channel]));
+            }
+        }
+        for (channel, value) in integral.into_iter().enumerate() {
+            assert!((value - 1.).abs() < 1.0e-6);
+            assert!(data.iter().any(|v| v[channel] < 0.));
+        }
+    }
+
+    #[test]
+    fn hybrid_caustic_stages_compile_for_both_traversals() {
+        for software in [true, false] {
+            let scene = Layout {
+                meshes: 2,
+                software,
+                ..Layout::default()
+            };
+            let types = LightingTypes {
+                enclosed: true,
+                dispersion: true,
+                caustic: true,
+                ..LightingTypes::default()
+            };
+            let optics = if software {
+                OpticalPass::Unified
+            } else {
+                OpticalPass::Continue
+            };
+            for stage in [
+                Pass::CausticClear,
+                Pass::CausticPilot,
+                Pass::CausticPrefix,
+                Pass::CausticTrace,
+                Pass::Optics(false, optics, true, false),
+                Pass::GBuffer(false),
+                Pass::Probe(true),
+                Pass::Base {
+                    diffuse: false,
+                    indirect: true,
+                    caustic: true,
+                },
+            ] {
+                let kernel = build(stage, [32, 32], scene, None, types.for_pass(stage)).unwrap();
+                check(&kernel, stage.function().1);
+            }
         }
     }
 
@@ -831,18 +948,22 @@ mod tests {
                 Pass::Base {
                     diffuse: true,
                     indirect: true,
+                    caustic: false,
                 },
                 Pass::Base {
                     diffuse: true,
                     indirect: false,
+                    caustic: false,
                 },
                 Pass::Base {
                     diffuse: false,
                     indirect: true,
+                    caustic: false,
                 },
                 Pass::Base {
                     diffuse: false,
                     indirect: false,
+                    caustic: false,
                 },
                 Pass::Optics(false, OpticalPass::Unified, true, true),
                 Pass::Optics(true, OpticalPass::Unified, false, false),

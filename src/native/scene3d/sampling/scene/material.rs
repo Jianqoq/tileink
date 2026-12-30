@@ -14,6 +14,13 @@ pub enum MaterialOutput {
     Full,
     Core,
 }
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CausticDispersion {
+    Off = 0,
+    Rgb = 1,
+    Abbe = 2,
+}
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Volume, transmission, lobe and texture specialization have independent proofs."
@@ -57,6 +64,7 @@ pub(super) struct Evaluation {
     /// No hit can contribute local radiance, including unlit base color.
     pub dark_emission: bool,
     pub solid_rows: Vec<bool>,
+    pub dispersive_glass_rows: Vec<CausticDispersion>,
 }
 fn bind(b: &mut NativeShaderBatch, table: &Buffer, data: &[u8]) -> Result<Res> {
     let init = if table.state.initialized.get() {
@@ -789,6 +797,15 @@ impl Evaluation {
             && materials
                 .iter()
                 .all(|m| m.thickness == 0. || m.attenuation_distance == f32::INFINITY);
+        let clear_glass = |m: &pbr::Material| {
+            m.thickness > 0.
+                && !m.open_interface
+                && m.transmission > 0.
+                && m.scatter_distance == f32::INFINITY
+                && (m.roughness == 0.
+                    || m.maps[pbr::Slot::Surface as usize].is_some()
+                    || m.shader.is_some())
+        };
         Ok(Self {
             program: atlas.program.clone(),
             revision: std::rc::Rc::new(()),
@@ -810,15 +827,7 @@ impl Evaluation {
             has_closed_volumes: materials
                 .iter()
                 .any(|m| m.thickness > 0. && !m.open_interface),
-            has_clear_glass: materials.iter().any(|m| {
-                m.thickness > 0.
-                    && !m.open_interface
-                    && m.transmission > 0.
-                    && m.scatter_distance == f32::INFINITY
-                    && (m.roughness == 0.
-                        || m.maps[pbr::Slot::Surface as usize].is_some()
-                        || m.shader.is_some())
-            }),
+            has_clear_glass: materials.iter().any(clear_glass),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
             has_dispersion: materials
                 .iter()
@@ -849,6 +858,14 @@ impl Evaluation {
                 .iter()
                 .any(|m| m.transmission != 0. || m.diffuse_transmission != 0.),
             solid_rows: materials.iter().map(|m| m.thickness > 0.).collect(),
+            dispersive_glass_rows: materials
+                .iter()
+                .map(|m| match m.dispersion_code() {
+                    code if code < 0. && clear_glass(m) => CausticDispersion::Abbe,
+                    code if code > 0. && clear_glass(m) => CausticDispersion::Rgb,
+                    _ => CausticDispersion::Off,
+                })
+                .collect(),
         })
     }
     pub fn image(&self) -> Option<&NativeTexture> {

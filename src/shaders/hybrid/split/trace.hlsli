@@ -15,14 +15,34 @@ void trace_sample(uint2 p){
     float3 d=direction_h(p,a.m.n);
     float distance=INF_H;
     float3 light=0;
-#if TRACE_MIRROR || HAS_MIRROR || CLOSED_MEDIA || HY_SHEET_GUIDES
+#if TRACE_MIRROR || HAS_MIRROR || CLOSED_MEDIA || HY_SHEET_GUIDES || PRISM
     PathH path=new_path();
     path.org=a.x;
     path.dir=d;
     path.surface=a.primitive;
-    ReturnH radiance=follow_h(path,p,37u,1u,pixel_width(a.m.depth),false,true);
+#if CAUSTIC_PROBE
+    path.beam_chain=(a.m.flags&SURFACE_BEAM_RECEIVER)!=0u&&dot(d,a.ng)>0;
+#endif
+    float footprint=pixel_width(a.m.depth);
+#if PRISM
+    // H42. The first segment is common to all bands. Only replay a walk
+    // that encountered dispersion, using the same direction and draws.
+    uint bands=1u;
+    [loop]for(uint i=0u;i<bands;++i){
+        uint band=i==0u?1u:(i==1u?0u:2u);
+        ReturnH radiance=follow_h(path,p,37u,band,footprint,false,true);
+        if(i==0u){
+            distance=radiance.distance;
+            light=radiance.radiance;
+            if(radiance.dispersed)bands=3u;
+        }
+        light[band]=radiance.radiance[band];
+    }
+#else
+    ReturnH radiance=follow_h(path,p,37u,1u,footprint,false,true);
     distance=radiance.distance;
     light=radiance.radiance;
+#endif
 #else
     TiHit hit;
     if(closest_h(a,d,hit)){

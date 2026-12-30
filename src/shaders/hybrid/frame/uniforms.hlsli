@@ -114,12 +114,14 @@ struct SurfaceH{
 };
 static const uint SURFACE_CURVED=1u;
 static const float DIFFUSE_TRANSMISSION_OFFSET=65536.;
+static const float UNFILTERED_SPECTRAL_TRANSMISSION=-2.;
 static const uint STRATIFIED_TRANSMISSION_BIT=1u<<23u;
 static const uint SURFACE_SHEET=2u;
 static const uint SURFACE_FLAT=4u;
 static const uint SURFACE_FRONT=8u;
 static const uint SURFACE_TRANSPORT=16u;
 static const uint SURFACE_OPEN=32u;
+static const uint SURFACE_BEAM_RECEIVER=64u;
 float4 surface_tag(Texture2D<float4> image,uint2 p){return TI_LOAD(image,tile_pos(p,0));}
 SurfaceH load_surface(Texture2D<float4> image,uint2 p){
     float4 a=surface_tag(image,p);

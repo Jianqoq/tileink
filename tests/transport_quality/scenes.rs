@@ -1197,7 +1197,26 @@ fn glass_optics(out: &mut Vec<Case>) {
     s.sky = [0.006; 3];
     s.add(quad(-0.86 * Y, 10. * X, -12. * Z), [0.67; 3], Matte, 0.);
     s.panel([0., 0.35, -2.5], 10., 5., [0.22; 3], Matte);
+    add_dispersive_prism(&mut s);
+    // A slit between two opaque baffles limits light incident on the prism.
+    for (y, height) in [(-0.28, 1.20), (0.82, 0.90)] {
+        s.add(
+            block(vec3(-1.19, y, 0.), vec3(0.10, height, 1.85)),
+            BLACK,
+            Matte,
+            0.,
+        );
+    }
+    s.add(
+        quad(vec3(-2.25, 0.345, 0.), 0.055 * Y, 0.80 * Z),
+        [800.; 3],
+        Emit,
+        0.,
+    );
+    out.push(s);
+}
 
+fn add_dispersive_prism(s: &mut Case) {
     let triangle = [
         vec3(-0.88, -0.79, 0.),
         vec3(0.88, -0.79, 0.),
@@ -1222,17 +1241,37 @@ fn glass_optics(out: &mut Vec<Case>) {
     if let Some(glass) = s.objects.last_mut() {
         glass.abbe = Some(12.);
     }
-    // A slit between two opaque baffles limits light incident on the prism.
-    for (y, height) in [(-0.28, 1.20), (0.82, 0.90)] {
-        s.add(
-            block(vec3(-1.19, y, 0.), vec3(0.10, height, 1.85)),
-            BLACK,
-            Matte,
-            0.,
+}
+
+fn glass_dispersion_internal_reflection(out: &mut Vec<Case>) {
+    let mut s = Case::new("glass_dispersion_internal_reflection");
+    s.eye = [2.5, 2.6, 5.4];
+    s.fov = 0.67;
+    s.pitch = -0.48;
+    s.yaw = 0.34;
+    s.caustics = true;
+    s.sky = [0.003; 3];
+    s.add(quad(-0.86 * Y, 10. * X, -12. * Z), [0.67; 3], Matte, 0.);
+    add_dispersive_prism(&mut s);
+    // An off-axis slit sends light towards the closed prism's end face.
+    // The internal return reaches a separate part of the matte floor.
+    let [bottom, top, left, right] = [0.31, 0.38, 0.085, 0.175];
+    let mut stop = Geometry::default();
+    for (y0, y1, z0, z1) in [
+        (-0.86, bottom, -1.3, 1.3),
+        (top, 1.2, -1.3, 1.3),
+        (bottom, top, -1.3, left),
+        (bottom, top, right, 1.3),
+    ] {
+        stop.face(
+            vec3(-1.19, (y0 + y1) * 0.5, (z0 + z1) * 0.5),
+            (y1 - y0) * Y,
+            (z1 - z0) * Z,
         );
     }
+    s.add(stop, BLACK, Matte, 0.);
     s.add(
-        quad(vec3(-2.25, 0.345, 0.), 0.055 * Y, 0.80 * Z),
+        quad(vec3(-2.25, 0.345, -0.33), 0.07 * Y, 0.18 * Z),
         [800.; 3],
         Emit,
         0.,
@@ -1396,6 +1435,7 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
         refraction_reconstruction(out);
         nested_water(out);
         glass_optics(out);
+        glass_dispersion_internal_reflection(out);
     }),
     ("mirrors", |out| {
         mirrors(out);

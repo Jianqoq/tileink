@@ -1,18 +1,52 @@
 //! Frame graph for independent direct, visibility, indirect and optical signals.
 //! Every cross-stage dependency is an explicit resource in the native batch.
 use super::{
-    super::{GpuLights, GpuVisibility, Layout, paths::scratch},
-    Denoiser, Light, Mat4, Result, SamplingDevice, Settings, View, ViewMode, World, denoise,
-    invalid, pbr,
+    super::{GpuLights, GpuVisibility, Layout, material::CausticDispersion, paths::scratch},
+    Denoiser, Light, Mat4, Result, SamplingDevice, Settings, View, ViewMode, World,
+    caustic_observer, denoise, invalid, pbr,
     probes::Grid,
-    program::{LightingTypes, OpticalPass, Pass, Programs, Proposals, SurfaceLayout},
+    program::{
+        CAUSTIC_GUIDE_SIDE, LightingTypes, OpticalPass, Pass, Programs, Proposals, SurfaceLayout,
+    },
     reconstruction::{OpticalCoverage, Reconstruction},
+    tree::Box3,
     view::History,
 };
 use crate::native::runtime::reconstruction::nrd_sdk::Signal;
 use crate::scene3d::sampling::resident::texture;
 use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeSubmission, NativeTexture};
 use std::time::Instant;
+
+// The bound only guides emission. The cosine proposal keeps support when
+// device-updated geometry has no current host-side bound.
+fn photon_target(
+    world: &dyn super::super::TraceScene,
+    dispersive: &[CausticDispersion],
+) -> Option<[f32; 4]> {
+    let mut target: Option<Box3> = None;
+    for instance in world.instances() {
+        if dispersive
+            .get(instance.material)
+            .copied()
+            .unwrap_or(CausticDispersion::Off)
+            == CausticDispersion::Off
+            || instance.policy.mask == 0
+        {
+            continue;
+        }
+        let mesh = &world.meshes()[instance.slot];
+        let [low, high] = match &mesh.pose {
+            Some(pose) => pose.bounds.get()?,
+            None => mesh.local_bounds,
+        };
+        let bounds = Box3 { low, high }.world(instance.model).ok()?;
+        target = Some(target.map_or(bounds, |b| b.union(bounds)));
+    }
+    let bounds = target?;
+    let center = 0.5 * bounds.low + 0.5 * bounds.high;
+    let radius = (bounds.high - center).length() + center.abs().max_element() * (8. * f32::EPSILON);
+    (radius.is_finite() && radius > 0.).then_some(center.extend(radius).to_array())
+}
 
 pub(super) struct Input<'a> {
     pub settings: &'a Settings,
@@ -316,6 +350,36 @@ impl Frame<'_> {
         self.dispatch(b, Pass::Convolve, grid.octahedra(), &geom[..1], None, None)?;
         self.run(b, Pass::Lookup, &geom, &gi.irradiance)
     }
+
+    fn trace_caustics(
+        &mut self,
+        b: &mut NativeShaderBatch,
+        geom: [Res; 2],
+        bytes: usize,
+    ) -> Result<Res> {
+        let photons = scratch(b, bytes)?;
+        self.multi(b, Pass::CausticClear, &[photons])?;
+        if self.constants[5][3] != 0 {
+            self.dispatch(
+                b,
+                Pass::CausticPilot,
+                [CAUSTIC_GUIDE_SIDE; 2],
+                &[photons],
+                None,
+                None,
+            )?;
+            self.dispatch(b, Pass::CausticPrefix, [1, 1], &[photons], None, None)?;
+        }
+        self.dispatch(
+            b,
+            Pass::CausticTrace,
+            [512, 512],
+            &[geom[0], geom[1], photons],
+            None,
+            None,
+        )?;
+        Ok(photons)
+    }
 }
 
 impl Pipeline {
@@ -433,6 +497,60 @@ impl Pipeline {
         let sky_fraction = daylight.map_or(1., |(_, fraction)| fraction);
         let mut uniforms =
             input.uniforms(hits, palette, &lights, grid, self.active, sky_fraction)?;
+        let mesh_end = lights.keys.meshes.last().map_or(0, |(_, range)| range.end);
+        let allow_caustics = cfg.indirect.levels != 0
+            && matches!(cfg.view, ViewMode::Beauty | ViewMode::Indirect)
+            && cfg.reflections.is_some_and(|r| r.transmission_layers > 0)
+            && palette.has_dispersion
+            && palette.has_clear_glass
+            && palette.no_scattering
+            && mesh_end > lights.keys.analytic;
+        let caustic_glass = if allow_caustics {
+            world
+                .instances()
+                .iter()
+                .filter(|i| i.policy.mask != 0)
+                .fold(0u32, |mask, instance| {
+                    let mode = palette
+                        .dispersive_glass_rows
+                        .get(instance.material)
+                        .copied()
+                        .unwrap_or(CausticDispersion::Off);
+                    mask | mode as u32
+                })
+        } else {
+            0
+        };
+        let caustic = caustic_glass != 0;
+        let caustic_bytes = if caustic {
+            uniforms.settings[5][2] = mesh_end;
+            // In these passes layout_info.xy carries the observer table and
+            // the legacy RGB path flag. No observer data is uploaded otherwise.
+            if caustic_glass & CausticDispersion::Abbe as u32 != 0 {
+                uniforms.settings[4][0] = uniforms.raw.len() as u32;
+                uniforms
+                    .raw
+                    .extend(caustic_observer::D65_RGB.map(|row| row.map(f32::to_bits)));
+            }
+            uniforms.settings[4][1] = caustic_glass & CausticDispersion::Rgb as u32;
+            let guide_bytes =
+                if let Some(target) = photon_target(world, &palette.dispersive_glass_rows) {
+                    uniforms.settings[5][3] = uniforms.raw.len() as u32;
+                    uniforms.raw.push(target.map(f32::to_bits));
+                    8 * CAUSTIC_GUIDE_SIDE * CAUSTIC_GUIDE_SIDE
+                } else {
+                    0
+                };
+            let bytes = size[0]
+                .checked_mul(size[1])
+                .and_then(|size| size.checked_mul(12))
+                .and_then(|bytes| bytes.checked_add(guide_bytes))
+                .ok_or_else(|| invalid("hybrid caustic buffer exceeds 32-bit addressing"))?;
+            self.peak_scratch += u64::from(bytes);
+            bytes as usize
+        } else {
+            0
+        };
         let pooled = uniforms.secondary_sampled
             && lights.active > cfg.direct.candidates
             && (cfg.reflections.is_some() || cfg.indirect.levels != 0);
@@ -445,7 +563,6 @@ impl Pipeline {
         let psr = cfg.view == ViewMode::Beauty
             && specular == Denoiser::Nrd
             && palette.has_clear_glass
-            && !palette.has_dispersion
             && cfg.indirect.levels > 0
             && cfg.reflections.is_some_and(|r| r.transmission_layers > 0);
         if let Some(o) = &mut self.optics {
@@ -534,6 +651,7 @@ impl Pipeline {
                 enclosed: palette.has_closed_volumes,
                 sheets: palette.has_thin_glass,
                 dispersion: palette.has_dispersion,
+                caustic,
                 mirrors: palette.may_have_mirror,
                 ray_generation: !layout.software
                     && device.context.adapter.supports_local_ray_generation(size),
@@ -608,11 +726,15 @@ impl Pipeline {
         if let Some(gi) = &self.gi {
             lighting.push(frame.integrate(&mut b, [receivers, g], grid, gi)?);
         }
+        if caustic {
+            lighting.push(frame.trace_caustics(&mut b, [receivers, g], caustic_bytes)?);
+        }
         let base = frame.run(
             &mut b,
             Pass::Base {
                 diffuse: diffuse == Denoiser::Nrd,
                 indirect: self.gi.is_some(),
+                caustic,
             },
             &lighting,
             &self.base,
@@ -650,6 +772,7 @@ impl Pipeline {
             let coverage = if let Some(psr) = psr_out.filter(|_| {
                 cfg.temporal()
                     && input.output_size == size
+                    && !palette.has_dispersion
                     && OpticalCoverage::enabled(cfg.anti_aliasing)
             }) {
                 let receivers = b.overwrite_texture(&o.resolved)?;

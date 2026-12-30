@@ -18,6 +18,10 @@ struct PathH {
     uint event;
     uint diffuse_events;
     bool crossed_clear;
+#if CAUSTIC_PROBE
+    bool beam_chain;
+    bool beam_dispersion;
+#endif
 #if REFRACTION_PSR
     bool guided;
     bool sampled;
@@ -31,6 +35,9 @@ struct ReturnH {
     uint source;
     bool exact;
     bool diffuse_receiver;
+#if STAGE_trace_sample && PRISM
+    bool dispersed;
+#endif
 #if RECORD_REFRACTION_RECEIVER
     float4 coverage_receiver;
 #endif
@@ -39,6 +46,9 @@ struct ReturnH {
     float4 guide;
     float guide_distance;
     float confidence;
+#if PRISM
+    SpectralReceiverH spectral_receiver;
+#endif
 #endif
 };
 void add_return_h(inout ReturnH r,PathH a,float3 radiance,bool stochastic=false){
@@ -51,13 +61,15 @@ void add_return_h(inout ReturnH r,PathH a,float3 radiance,bool stochastic=false)
 uint event_limit(){
     return LIMITS.z>0?LIMITS.z:2u*LIMITS.y+4u;
 }
-TiInterface interface_h(Patch hit,Boundary info,TiMedia medium,uint band){
+TiInterface interface_ior_h(Patch hit,TiMedia medium,float ior){
     SurfaceH s=hit.m;
     bool front=(s.flags&SURFACE_FRONT)!=0;
     bool solid=(s.flags&SURFACE_SHEET)==0;
     uint type=((s.flags&SURFACE_OPEN)!=0?16u:0u)|((s.flags&SURFACE_TRANSPORT)!=0?TI_GLASS_BSDF:0u);
-    float ior=ti_band_ior(s.ior,info.dispersion,band);
     return ti_surface_boundary(medium,hit.primitive.x,front,ior,solid,float(type));
+}
+TiInterface interface_h(Patch hit,Boundary info,TiMedia medium,uint band){
+    return interface_ior_h(hit,medium,ti_band_ior(hit.m.ior,info.dispersion,band));
 }
 LobesH interface_lobes_h(Patch s,TiInterface face,float3 h){
     LobesH lobes=(LobesH)0;
@@ -115,20 +127,23 @@ float sky_weight_h(PathH a){
     float conditional=TI_RAW(42u).w!=0?a.pdf.y:ti_sky_density(a.dir);
     return ti_power(a.pdf.x,emitter_mass_h(LAMPS.x-1u)*conditional);
 }
-float mesh_weight_h(PathH a,TiHit hit){
-    if(a.pdf.x<=0)return 1;
+uint mesh_key_h(TiHit hit){
     // Shared mesh_hit_index layout. The bit mask identifies a TLAS slot,
     // then the primitive gives the triangle in that instance's light range.
     uint block=hit.obj>>6u;
-    if(block>=TI_RAW(41u).w)return 1;
+    if(block>=TI_RAW(41u).w)return ~0u;
     uint4 page=TI_POINT_ROW(TI_POINT_COUNT+block);
     uint2 half_page=(hit.obj&32u)!=0u?page.yw:page.xz;
     uint bit=1u<<(hit.obj&31u);
-    if((half_page.x&bit)==0)return 1;
+    if((half_page.x&bit)==0)return ~0u;
     uint rank=countbits(half_page.x&(bit-1u));
     uint2 range=TI_POINT_ROW(TI_POINT_COUNT+half_page.y+rank).xy;
-    if(hit.prim>=range.y)return 1;
-    uint key=range.x+hit.prim;
+    return hit.prim<range.y?range.x+hit.prim:~0u;
+}
+float mesh_weight_h(PathH a,TiHit hit){
+    if(a.pdf.x<=0)return 1;
+    uint key=mesh_key_h(hit);
+    if(key==~0u)return 1;
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0u)).w);
     MeshConeH cone=mesh_cone_h(key,kind,a.org);
     float density;
@@ -141,6 +156,41 @@ float mesh_weight_h(PathH a,TiHit hit){
     }
     return isfinite(density)?ti_power(a.pdf.x,emitter_mass_h(key)*density):1;
 }
+#if CAUSTIC_PROBE || STAGE_plan_caustic || STAGE_trace_caustic
+// H43. Both transport directions use the same measurable path domain.
+bool beam_interface_h(Patch h,Boundary b,TiInterface face){
+    return h.m.glass>0 && h.m.rough==0 && b.volume.rate==0 &&
+           (face.op==1u || face.op==2u);
+}
+// H45. The emitter walk and the reversed probe own the same delta paths.
+// A blocked or zero-weight transmission is not by itself total reflection.
+bool beam_step_h(Patch hit,Boundary boundary,LobesH lobes,bool transmit,uint depth){
+    TiInterface face=lobes.interface_state;
+    if(!beam_interface_h(hit,boundary,face))return false;
+    if(transmit)return true;
+    if(depth==0u||face.from_ior<=face.to_ior||dot(lobes.bounce,hit.ng)<=0)return false;
+    float cosine=saturate(dot(hit.v,hit.m.n));
+    float ratio=face.from_ior/face.to_ior;
+    return (1-cosine*cosine)*ratio*ratio>=1;
+}
+bool beam_bends_h(float3 incident,float3 outgoing){
+    // A plane-parallel slab preserves the far-field direction. Retain its
+    // broad transmitted light in the probes and ignore roundoff in reversals.
+    float3 d=outgoing-incident;
+    return dot(d,d)>1.e-8;
+}
+#endif
+#if CAUSTIC_PROBE
+bool beam_owns_emitter_h(PathH a,PathH start,TiHit hit){
+    if(!a.beam_chain||!a.beam_dispersion||a.medium.depth!=0u||!beam_bends_h(start.dir,a.dir))return false;
+    uint key=mesh_key_h(hit);
+    if(key<LAMPS.z||key>=settings.features.z)return false;
+    if(uint(TI_LOAD(emitters,ti_emitter_at(key,0u)).w)==5u)return true;
+    float3 u=TI_LOAD(emitters,ti_emitter_at(key,2u)).xyz;
+    float3 v=TI_LOAD(emitters,ti_emitter_at(key,3u)).xyz;
+    return dot(cross(u,v),a.dir)<0;
+}
+#endif
 #if REFRACTION_PSR
 // H39. An old shadow may disappear even when the current ray is unoccluded.
 // Include both ends of the caster's motion when testing visibility history.
@@ -364,6 +414,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
             }
 #endif
             TiInterface face=interface_h(hit,info,a.medium,band);
+#if STAGE_trace_sample && PRISM
+            result.dispersed=result.dispersed||(hit.m.glass>0&&info.dispersion!=0);
+#endif
             TiVolume volume=ti_volume(a.medium);
             // A missing entry means that this segment started inside.
             if(face.op==3u&&(hit.m.flags&SURFACE_OPEN)==0 && hit.m.glass>0)volume=info.volume;
@@ -380,7 +433,11 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
             }
 #endif
             a.weight*=ti_beer(volume,h.t,true);
-            if(!first&&any(hit.m.emit>0))
+            if(!first&&any(hit.m.emit>0)
+#if CAUSTIC_PROBE
+               &&!beam_owns_emitter_h(a,start,h)
+#endif
+            )
                 add_return_h(result,a,a.weight*hit.m.emit*mesh_weight_h(a,h));
             if((hit.m.flags&SURFACE_FLAT)==0 && any(a.weight>0)){
                 bool bounce=has_continuation(hit.m)&&a.event<event_limit();
@@ -405,6 +462,11 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     // their stochastic lighting in the reconstructed signal.
                     if(psr.active&&!bounce&&hit.m.back==0&&hit.m.metal==0&&!any(hit.m.spec>0)){
                         result.guide=psr_guide_h(psr,p,h,hit);
+#if PRISM
+                        result.spectral_receiver.position=hit.x;
+                        result.spectral_receiver.normal=hit.ng;
+                        result.spectral_receiver.object=h.obj;
+#endif
                         // H39. Equal virtual depth and normal can straddle a
                         // real change in incoming-light visibility at a pane.
                         if(a.medium.depth>0u)result.guide.w=-result.guide.w-1;
@@ -437,8 +499,16 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     // exit is free in the layer budget but consumes depth.
                     if(keep_both&&transmission&&any(lobes.reflection>0)){
                         extra=a;
+#if CAUSTIC_PROBE
+                        // Partial Fresnel returns remain in the probe estimate.
+                        extra.beam_chain=false;
+#endif
                         next_extra=continue_path(extra,hit,lobes,false,true);
                     }
+#if CAUSTIC_PROBE
+                    if(a.beam_chain)
+                        a.beam_chain=beam_step_h(hit,info,lobes,transmission,a.medium.depth);
+#endif
 #if REFRACTION_PSR
                     // The first clear-glass reconstruction covers a
                     // camera outside the solid and a single medium at
@@ -448,6 +518,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                         psr.active=false;
 #endif
                     if(continue_path(a,hit,lobes,transmission,true)){
+#if CAUSTIC_PROBE
+                        a.beam_dispersion=a.beam_dispersion||info.dispersion!=0;
+#endif
 #if REFRACTION_PSR
                         if(psr.active){
                             psr.active=psr_interface_h(hit,info)&&(hit.m.glass>0||!transmission);

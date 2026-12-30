@@ -28,6 +28,12 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 清玻璃介质边界与移动遮挡的光学历史 | [光路边界与移动遮挡](hybrid-refraction-shadow-history.md) |
 | 原生 DLAA 下移动清玻璃的边缘覆盖与颗粒 | [局部折射覆盖](hybrid-refraction-coverage.md) |
 | 清玻璃的浅矩形和嵌套水槽中的透射断线 | [折射重建](hybrid-refraction-reconstruction.md) |
+| 三棱镜照到漫反射地面时丢失色散 | [级联探针的色散焦散](hybrid-dispersive-caustics.md) |
+| 混合光追的网格灯色散焦散、发射引导和光束重建 | [独立光源侧焦散](hybrid-caustic-beams.md) |
+| 棱镜连续波长采样、焦散边界诊断和双后端开销 | [连续波长的光源侧焦散](hybrid-spectral-caustics.md) |
+| 棱镜全内反射外瓣、与级联的计能归属和最小场景 | [光源侧全内反射焦散](hybrid-caustic-tir.md) |
+| 色散焦散铺点拉纹、同批光子和等面积重建 | [焦散铺点的投影面积与条纹](hybrid-caustic-footprint.md) |
+| 色散焦散的剩余彩斑、棱镜折射边界与单路 REBLUR 引导 | [焦散空间滤波与色散折射引导](hybrid-caustic-spatial-filter.md) |
 | 主方向光 SIGMA、其余光源 ReSTIR DI、直接漫反射降噪对照 | [直接光分流与降噪](hybrid-direct-filters.md) |
 | 混合光追单面灯 SIGMA、解析照明和局部半影 | [单面灯阴影](hybrid-panel-sigma.md) |
 | 混合光追面灯半影固定斑块、联合选灯和灯面采样 | [半影拆层与三维提议](hybrid-panel-penumbra.md) |

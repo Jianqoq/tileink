@@ -14,6 +14,9 @@ float3 source_color(uint k){
 float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool transmission,uint stream
 #if REFRACTION_PSR
     ,out float4 guided,out float4 guide
+#if PRISM
+    ,out SpectralReceiverH spectral_receiver
+#endif
 #endif
 #if RECORD_REFRACTION_RECEIVER
     ,out float4 coverage_receiver
@@ -24,6 +27,9 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
 #endif
 #if REFRACTION_PSR
     guided=0;guide=0;
+#if PRISM
+    spectral_receiver=(SpectralReceiverH)0;
+#endif
     PsrPathH psr=(PsrPathH)0;
     psr.active=transmission&&psr_interface_h(s,info)&&lobes.interface_state.op==1u;
     psr.previous=TI_RAW(55u).x!=0u;
@@ -43,6 +49,9 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
 #endif
 #if REFRACTION_PSR
     guide=record.guide;
+#if PRISM
+    spectral_receiver=record.spectral_receiver;
+#endif
     if(guide.z>0){
         guided=float4(record.guided,record.guide_distance>0?record.guide_distance:65504.);
         return float4(record.radiance,record.confidence);
@@ -72,6 +81,14 @@ void trace_optical(uint2 p){
     float4 guided=0,guide=0;
 #if !CONTINUE_GLASS
     float4 unused_signal,unused_guide;
+#if PRISM
+    SpectralReceiverH unused_receiver;
+#endif
+#endif
+#if PRISM && !START_REFLECTION
+    float4 band_signal[3], band_guide[3];
+    SpectralReceiverH band_receiver[3];
+    float confidence=1;
 #endif
 #endif
     Patch s=from_screen(p);
@@ -95,6 +112,9 @@ void trace_optical(uint2 p){
                 float4 value=optical_h(p,s,info,lobes,band,false,89u
 #if REFRACTION_PSR
                     ,unused_signal,unused_guide
+#if PRISM
+                    ,unused_receiver
+#endif
 #endif
 #if RECORD_REFRACTION_RECEIVER
                     ,coverage_receiver
@@ -135,7 +155,11 @@ void trace_optical(uint2 p){
                     }
                     float4 ray=optical_h(p,s,info,sample_lobes,band,true,stream
 #if REFRACTION_PSR
+#if PRISM
+                        ,band_signal[band],band_guide[band],band_receiver[band]
+#else
                         ,guided,guide
+#endif
 #endif
 #if RECORD_REFRACTION_RECEIVER
                         ,coverage_receiver
@@ -174,12 +198,33 @@ void trace_optical(uint2 p){
 #if PRISM
                 glass[band]=value[band];
                 if(band==1u)glass.w=value.w;
+#if REFRACTION_PSR
+                if(band_guide[band].z>0)confidence=min(confidence,value.w);
+#endif
 #else
                 glass=value;
 #endif
             }
 #endif
         }
+#if PRISM && REFRACTION_PSR && !START_REFLECTION
+        if(s.m.glass>0&&LIMITS.y!=0&&VIEW_ID!=15u){
+            float3 stochastic=float3(band_signal[0].r,band_signal[1].g,band_signal[2].b);
+            if(spectral_guide_agrees_h(band_receiver[1],band_guide[1],band_receiver[0],band_guide[0])&&
+               spectral_guide_agrees_h(band_receiver[1],band_guide[1],band_receiver[2],band_guide[2])){
+                guide=band_guide[1];
+                guided=float4(stochastic,band_signal[1].w);
+                glass.w=confidence;
+            }else if(psr_interface_h(s,info)){
+                // H47. One NRD signal cannot describe different spectral
+                // endpoints. Leave this transmission out of that signal.
+                glass.rgb+=stochastic;
+                guided.w=UNFILTERED_SPECTRAL_TRANSMISSION;
+            }else if(any(float3(band_signal[0].w,band_signal[1].w,band_signal[2].w)<0)){
+                guided=float4(stochastic,-1);
+            }
+        }
+#endif
     }
 #if REFRACTION_PSR
     psr_out[p]=guided;

@@ -12,6 +12,21 @@ struct PsrPathH {
     bool active,previous;
 };
 
+#if PRISM
+struct SpectralReceiverH {
+    float3 position, normal;
+    uint object;
+};
+bool spectral_guide_agrees_h(SpectralReceiverH a,float4 guide_a,
+                             SpectralReceiverH b,float4 guide_b){
+    float footprint=pixel_width(depth_at(a.position));
+    return guide_a.z>0&&guide_b.z>0&&a.object==b.object&&
+        (guide_a.w<0)==(guide_b.w<0)&&dot(a.normal,b.normal)>0.999&&
+        abs(dot(a.normal,b.position-a.position))<=footprint&&
+        all(abs((guide_a.xy-guide_b.xy)*float2(SIZE))<=1.);
+}
+#endif
+
 #if !HY_SOFTWARE
 float3 psr_old_triangle_point_h(TiHit h,out bool valid){
     uint object;

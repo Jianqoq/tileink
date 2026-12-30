@@ -65,7 +65,7 @@ These are the specific contracts cited by the linked 2D or shared reports. Links
 
 The [Earth sky model](src/native/scene3d/sampling/scene/environment/daylight.rs) adapts [Blender 5.3.1 sky integration](https://github.com/blender/blender/blob/6dba84d904e6/intern/sky/source/sky_multiple_scattering.cpp) by Fernando García Liñán and Blender Authors. See the [MIT notice](src/native/scene3d/sampling/scene/environment/sky-LICENSE-MIT.txt) and D96 below.
 
-The [dispersion calibration](docs/native/spectral-calibration.md) uses CIE 1931 standard observer and D65 measurements (CIE, 2019, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)). Only calculated channel moments are used. The source data are not bundled.
+The [dispersion calibration](docs/native/spectral-calibration.md) uses CIE 1931 standard observer and D65 measurements (CIE, 2019, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)). Tileink uses calculated channel moments and a separate, derived D65-weighted observer table under CC BY-SA 4.0. The source CSV files are not bundled.
 
 See the [3D research credits](docs/native/research-credits.md) for the full author lists, primary sources, scope of use, and comparisons that did not ship. The [experiment index](docs/native/experiments/README.md) separates Tileink measurements from research results. The same attribution rules apply to shared 2D and 3D code.
 
@@ -78,7 +78,7 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | [3D visual review](docs/native/snapshot-review.md) | M1, M5, S3, S5, H1, H3, G1, G2, A7, A18, L6, D1, D2, D5, D27, D35, D57, D59, D76–D113 |
 | BRDFs, sampling and path weights | S1–S5 |
 | Direct lighting and resampling | L1–L6 |
-| Indirect illumination, screen tracing, occlusion, backend selection and [hybrid rebuild](docs/native/hybrid-rebuild.md) with [3D pipeline diagrams](src/native/scene3d/README.md) | H1–H41 |
+| Indirect illumination, screen tracing, occlusion, backend selection and [hybrid rebuild](docs/native/hybrid-rebuild.md) with [3D pipeline diagrams](src/native/scene3d/README.md) | H1–H47 |
 | Shared lighting at secondary hits and sampling multiple lobes | G1–G3 |
 | Earlier experiments, including antialiasing, atmospheric and surface transport, path reuse, and GPU execution | [A1–A26](docs/native/research-credits.md#旧实验和技术报告的文献索引) |
 | Receiver-local light sampling for hybrid reflections | [Bistro receiver experiment](docs/native/experiments/bistro-hybrid-receiver-lighting.md#研究与署名) |
