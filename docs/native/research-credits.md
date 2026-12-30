@@ -227,6 +227,7 @@
 | H69 | Freeman、Sannikov、Pitt-Francis，2026，Split RC v2。Tollenaar，Split RC 实现说明。Veach，1997，光路采样。Pharr 等，PBRT。Zirr 等，2018，亮点重加权。 | [Bistro 路缘的探针光路与观测数权重](experiments/bistro-curb-probe-support.md)。报告记录作者原文和独立实现的范围。 |
 | H70 | Wright、Narkowicz、Kelly，2022，Lumen。Epic Games，UE 5.9 性能指南。Stachowiak、Uludag，2015，Frostbite 随机屏幕空间反射。AMD GPUOpen，SSSR 1.5。NVIDIA，NRD、反射与折射说明、RTXGI SHaRC。另核对 Split RC v2 及实现说明。 | [Bistro 混合光追帧预算](experiments/bistro-hybrid-frame-budget.md)。各来源用于对照探针分帧更新、二次着色共用和低密度反射的约束。 |
 | H71 | Wright、Narkowicz、Kelly，2022，Lumen。Epic Games，UE 5.9 性能指南。NVIDIA RTXGI SHaRC 与 RTXPT。AMD GPUOpen，Radiance Caching、SSSR 1.5。Müller、Rousselle、Novák、Keller，2021。Karis，2013。Veach，1997。Pharr、Jakob、Humphreys，2023。 | [Bistro 次级着色与粗糙反射复用](experiments/bistro-hybrid-secondary-reuse.md)。各原始文献用于核对缓存足迹、视角相关照明、波瓣分配及概率补偿。 |
+| H72 | Freeman、Sannikov、Pitt-Francis，2026 v2，Split Radiance Cascades；Jack Tollenaar 的实现说明。Epic Games，UE 5.9，Lumen。AMD GPUOpen，SSSR 1.5 与 FidelityFX Denoiser。NVIDIA，NRD 与 DLSS。Walter、Marschner、Li、Torrance，2007。Pharr、Jakob、Humphreys，2023。Laine、Karras、Aila，2013。 | [Bistro 整帧工作量试验](experiments/bistro-hybrid-work-budget.md)。用于核对内部着色尺寸、角格和空间采样密度、粗糙反射缺样和折射方向分层。 |
 
 ## 次级命中的光泽与漫反射
 

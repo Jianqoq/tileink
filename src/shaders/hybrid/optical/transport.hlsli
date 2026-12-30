@@ -655,11 +655,12 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
     [loop]while(remaining>0){
         --remaining;
 #if (STAGE_trace_sample || STAGE_trace_optical) && !CONTINUE_GLASS && !PRISM
-        // H71, Veach and PBRT. Keep the first two secondary vertices and
-        // sample the remaining path once, relative to its entrance throughput.
-        // Scale the entire surviving suffix without changing its MIS proposals.
+        // H71, H72, Veach and PBRT. Sample the suffix once. Keep the
+        // first indirect probe vertex and the first two reflection vertices.
+        // Scale the surviving suffix without changing its MIS proposals.
+        uint thinning_event=probe?1u:3u;
         bool thin=allow_suffix_roulette&&(LIMITS.w&1u)!=0u&&VIEW_ID==0u&&
-            a.event==2u+uint(!probe)&&a.layers==0u&&a.medium.depth==0u&&
+            a.event==thinning_event&&a.layers==0u&&a.medium.depth==0u&&
             !a.crossed_clear&&!next_extra;
 #if REFRACTION_PSR
         thin=thin&&!psr.mirror&&!a.guided;

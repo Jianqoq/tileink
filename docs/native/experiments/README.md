@@ -65,6 +65,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | Bistro 路缘闪斑、网格发光体的镜面回返和稀疏探针权重 | [间接光闪斑的逐帧光路诊断](bistro-curb-probe-support.md) |
 | Bistro 120 FPS、追踪与首交成本下限 | [混合光追的帧预算](bistro-hybrid-frame-budget.md) |
 | Bistro 次级着色、光学深度与实际通量 | [次级着色与粗糙反射复用](bistro-hybrid-secondary-reuse.md) |
+| Bistro 原生帧预算、DLSS 上采样及分层射线调度 | [整帧工作量试验](bistro-hybrid-work-budget.md) |
 | Bistro、玻璃长路径、线程负载、RayGen、SER 和候选光源重放 | [混合光追的工作分配与开销](bistro-hybrid-lanes.md) |
 | Bistro、薄玻璃、镜面去噪、次级命中和间接光 | [混合光追的反射和透射](bistro-hybrid-transport.md) |
 | Bistro 混合光追、栏杆与路桩、菜单牌投影、网格灯采样 | [光源遮挡与降噪](bistro-hybrid-shadows.md) |
