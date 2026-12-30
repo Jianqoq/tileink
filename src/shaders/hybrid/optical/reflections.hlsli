@@ -65,7 +65,7 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
     ray.light_receivers=uint(transmission);
     ray.light_slope=transmission_slope_h(s.m,lobes.interface_state);
 #endif
-#if CLOSED_MEDIA && !PRISM
+#if HY_TRANSMISSION_STRATA
     ray.split_diffuse=split_diffuse;
 #endif
     if(!continue_path(ray,s,lobes,transmission))return 0;

@@ -9,7 +9,10 @@ struct LobesH {
     float3 through;
     TiInterface interface_state;
 };
-#define PARTITION_LENS_EMISSION (STAGE_trace_optical && REFRACTION_PSR && CLOSED_MEDIA && !PRISM)
+// The reflection-only entry always starts with one sample. Only the
+// transmission entry can spawn multiple lens or diffuse strata.
+#define HY_TRANSMISSION_STRATA (STAGE_trace_optical && !START_REFLECTION && CLOSED_MEDIA && !PRISM)
+#define PARTITION_LENS_EMISSION (HY_TRANSMISSION_STRATA && REFRACTION_PSR)
 struct PathH {
     float3 org;
     float3 dir;
@@ -28,7 +31,7 @@ struct PathH {
     bool light_chain;
 #endif
     bool crossed_clear;
-#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+#if HY_TRANSMISSION_STRATA
     bool split_diffuse;
 #endif
 #if CAUSTIC_PROBE
@@ -68,7 +71,7 @@ struct ReturnH {
 #endif
 #endif
 };
-#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+#if HY_TRANSMISSION_STRATA
 struct DiffuseSplitH {
     PathH path;
     Patch hit;
@@ -294,6 +297,8 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
 #endif
     if((s.m.flags&SURFACE_FLAT)!=0)return 0;
     float3 L=0;
+    // A zero unshadowed contribution needs no visibility query [H62].
+    // Keep any query used for motion confidence or a mirror receiver guide.
     // The daylight disk still belongs to the complete environment
     // distribution here. Its primary shadow signal owns no secondary light.
     if(KEY_COLOR.w!=0&&!DAYLIGHT_KEY){
@@ -301,22 +306,36 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
 #if DIELECTRIC_RETURN_MIS
         if(sample_boundary)k.glossy=boundary_gloss_h(s,k,incident_interface_h(s,face,k));
 #endif
-        L+=sum_incident(s,k)*incident_visibility_h(s,k,media,in_fog
+        float3 radiance=sum_incident(s,k);
+        bool visibility_guide=false;
 #if REFRACTION_PSR
-                                              ,track,confidence
+        visibility_guide=track&&confidence>0&&k.distance>0;
 #endif
-                                              );
+        [branch]if(any(radiance!=0)||visibility_guide){
+            L+=radiance*incident_visibility_h(s,k,media,in_fog
+#if REFRACTION_PSR
+                                             ,track,confidence
+#endif
+                                             );
+        }
     }
     [loop]for(uint i=0;i<LAMPS.y;++i){
         Incident delta=connection(s,make_sample(i,.5),true);
 #if DIELECTRIC_RETURN_MIS
         if(sample_boundary)delta.glossy=boundary_gloss_h(s,delta,incident_interface_h(s,face,delta));
 #endif
-        float3 radiance=sum_incident(s,delta)*incident_visibility_h(s,delta,media,in_fog
+        float3 radiance=sum_incident(s,delta);
+        bool visibility_guide=false;
 #if REFRACTION_PSR
-                                              ,track,confidence
+        visibility_guide=track&&confidence>0&&delta.distance>0;
 #endif
-                                              );
+        [branch]if(any(radiance!=0)||visibility_guide){
+            radiance*=incident_visibility_h(s,delta,media,in_fog
+#if REFRACTION_PSR
+                                             ,track,confidence
+#endif
+                                             );
+        }
 #if REFRACTION_PSR
         if(split_delta)exact+=radiance;
         else
@@ -388,9 +407,19 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
         if(cached_reflection&&pick.light>=LAMPS.z&&pick.light<OPTICAL_MESH_END)
             c.glossy=0;
 #endif
+        float3 radiance=sum_incident(s,c);
+        bool receiver_guide=false;
+#if REFRACTION_PSR && defined(TI_OPAQUE_SCENE) && !HY_SHEET_GUIDES && !TI_NEE_EXCLUSIONS
+        receiver_guide=split_delta&&c.distance>0&&any(c.irradiance>0);
+#endif
+        bool visibility_guide=false;
+#if REFRACTION_PSR
+        visibility_guide=track&&confidence>0&&c.distance>0;
+#endif
+        [branch]if(!any(radiance!=0)&&!receiver_guide&&!visibility_guide)return sane(L);
         float3 visible;
 #if REFRACTION_PSR && defined(TI_OPAQUE_SCENE) && !HY_SHEET_GUIDES && !TI_NEE_EXCLUSIONS
-        if(split_delta&&c.distance>0&&any(c.irradiance>0)){
+        if(receiver_guide){
             ShadowSegment shadow;
             visible=visibility_rgb(s,c,shadow);
             if(track&&confidence>0&&crosses_moving_caster_h(shadow))confidence=0;
@@ -406,7 +435,7 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
                                       ,track,confidence
 #endif
                                       );
-        L+=sum_incident(s,c)*(inv*visible);
+        L+=radiance*(inv*visible);
     }
     return sane(L);
 }
@@ -466,10 +495,10 @@ bool continue_diffuse_h(inout PathH a,Patch s,float3 rho,float2 u,float probabil
 #endif
     return true;
 }
-bool scene_cast(PathH a,out TiHit h){
+bool scene_cast(PathH a,out TiHit h,bool locate=true){
     uint entry=a.medium.depth>0?a.medium.ids[ti_media_top(a.medium.depth)]:~0u;
     if(!ti_trace_from(a.org,a.dir,0,INF_H,255u,a.surface,entry,h))return false;
-    ti_resolve_geometry(h,a.dir,true);
+    if(locate)ti_resolve_geometry(h,a.dir,true);
     return true;
 }
 // A delta chain does not acquire a wider footprint just because its
@@ -542,7 +571,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
     PathH a=start;
     PathH extra=(PathH)0;
     bool next_extra=false;
-#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+#if HY_TRANSMISSION_STRATA
     DiffuseSplitH split=(DiffuseSplitH)0;
 #endif
     uint remaining=event_limit()+1u;
@@ -554,7 +583,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
         if(allow_screen&&a.event==1u)screen_found=screen_cast(from_screen(p),a.dir,h);
 #endif
         bool found=screen_found;
-        if(!screen_found)found=scene_cast(a,h);
+        if(!screen_found)found=scene_cast(a,h,false);
 #if REFRACTION_PSR
         if(a.guided&&result.guide_distance==0)
             result.guide_distance=found?max(1.e-7,h.t):65504.;
@@ -574,7 +603,10 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
             a.lens_span+=a.lens_slope*h.t;
 #endif
             Boundary info;
-            Patch hit=decode_hit(h,-a.dir,footprint,false,info);
+            float3 dn[2];
+            // World hits can reuse the posed vertices loaded for material
+            // interpolation. A screen hit already has its resolved geometry.
+            Patch hit=decode_footprint_h(h,-a.dir,footprint,(TiFootprint)0,info,dn,!screen_found);
 #if REFRACTION_PSR && !PRISM
             if(psr.active&&psr.rough_transmission)
                 psr.radius+=h.t*psr.spread;
@@ -697,7 +729,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 // needs a reflected proposal. Otherwise rare mesh-light
                 // connections in the narrow GGX peak get their full weight
                 // and seed a bright reconstructed patch.
-#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+#if HY_TRANSMISSION_STRATA
                 // H59. A broad camera ray can see a finite emitter by
                 // reflecting at a glass exit before its first matte vertex.
                 // Use the actual interior BSDF and the same lobe probability
@@ -716,7 +748,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 if(terminal_boundary)glossy_proposal=1;
 #endif
                 float diffuse_draws=1;
-#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+#if HY_TRANSMISSION_STRATA
                 if(a.split_diffuse&&!next_extra&&matte_proposal>0&&a.diffuse_events==0u)
                     diffuse_draws=DIFFUSE_STRATA;
 #endif
@@ -782,7 +814,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 bool matte_ray=matte_proposal>0&&sample_square(p,dim+6u,FRAME_NO).x<matte_proposal;
                 if(matte_ray){
                     float2 u=sample_square(p,dim+4u,FRAME_NO);
-#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+#if HY_TRANSMISSION_STRATA
                     if(diffuse_draws>1){
                         // H49. Four equal-measure cells in the cosine
                         // sampler at this receiver. Keep the common eye
@@ -883,7 +915,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
         if(next_extra){
             a=extra;
             next_extra=false;
-#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+#if HY_TRANSMISSION_STRATA
         }else if(split.next>0u&&split.next<DIFFUSE_STRATA){
             bool continued=false;
             [loop]while(split.next<DIFFUSE_STRATA&&!continued){

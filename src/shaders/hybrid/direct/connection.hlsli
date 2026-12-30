@@ -151,6 +151,14 @@ Incident connection(Patch s,SampleH draw,bool secondary){
 float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 direction,float distance){
     float opacity=saturate(ti_coverage(id.x,id.y,uv,false));
     if(opacity==0)return 1;
+    uint row=objects.Load(88u+80u*id.x);
+    if(row>=TI_ROWS(0).y)return 1-opacity;
+#if !TI_POINT_PROGRAM
+    // A transmission map scales the base factor. At zero the covered area
+    // blocks the ray without evaluating the blocker geometry or textures.
+    // Keep procedural transmission and fractional alpha on their existing paths.
+    [branch]if(read_image(0,int2(8,row)).z==0)return 1-opacity;
+#endif
     TiHit h=(TiHit)0;
     h.t=distance; h.obj=id.x; h.prim=id.y; h.uv=uv;
     ti_resolve_geometry(h,direction,true);

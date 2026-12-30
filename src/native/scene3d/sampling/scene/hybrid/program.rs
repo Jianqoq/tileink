@@ -489,8 +489,6 @@ fn build(
         "TI_POINT_EMISSION",
         point.is_some_and(|p| p.emission.is_some()),
     );
-    define("TI_CORE_REPEAT", features.surface == Surface::CoreRepeat);
-    define("TI_BASIC_VERTICES", features.basic_vertices);
     define("TI_INTEGRATE", scene);
     define("HAVE_SIGNAL_OUT", inputs.contains(&"hy_signal_out"));
     define("HAVE_CONFIDENCE_OUT", inputs.contains(&"hy_confidence_out"));
@@ -499,6 +497,17 @@ fn build(
         matches!(stage, Resolve(true, true, true, _)),
     );
     define("EXTENDED_IDS", features.format == SurfaceLayout::Full);
+    if features.surface == Surface::CoreRepeat {
+        source.push_str(
+            "#define FIXED_MATERIAL 1\n#define TI_CORE_MAPS 1\n#define TI_CORE_REPEAT 1\n",
+        );
+    }
+    if features.basic_vertices {
+        source.push_str("#define TI_BASIC_VERTEX 1\n#define TI_UNIFORM_POSE_STRIDE 1\n");
+    }
+    if features.cutouts == Cutouts::IndexedBlock {
+        source.push_str("#define TI_INDEXED_CUTOUTS 1\n#define TI_BLOCK_CUTOUTS 1\n");
+    }
     let label = stage.function().0;
     writeln!(source, "#define STAGE_{label} 1").unwrap();
     if features.optical_light_density || matches!(stage, OpticalLightClear | OpticalLightTrace) {
@@ -544,6 +553,9 @@ fn build(
         }
         layout.append_inputs(&mut inputs, true);
         source.push_str("#define TI_PREFIX 4\n#define TI_OPTICAL_INTERFACE_ONLY 1\n");
+        if matches!(stage, Probe(_) | Optics(..)) {
+            source.push_str("#define TI_RESOLVE_AT_MATERIAL 1\n");
+        }
         source.push_str(QUERY);
         if matches!(stage, Optics(_, _, true, _)) && !layout.software {
             source.push_str(shared!("motion"));
@@ -960,6 +972,52 @@ mod tests {
                 let kernel = build(stage, [24, 16], layout, None, features)
                     .unwrap_or_else(|error| panic!("{stage:?}, software={software}: {error}"));
                 check(&kernel, stage.function().1);
+            }
+        }
+    }
+
+    #[test]
+    fn hybrid_probe_emits_only_verified_geometry_and_material_specializations() {
+        let layout = Layout {
+            meshes: 8,
+            pages: 1,
+            masks: 1,
+            opacity: true,
+            transport_masks: true,
+            ..Default::default()
+        };
+        let general = LightingTypes {
+            sheets: true,
+            enclosed: true,
+            ray_generation: true,
+            ..Default::default()
+        };
+        let specialized = LightingTypes {
+            surface: Surface::CoreRepeat,
+            cutouts: Cutouts::IndexedBlock,
+            basic_vertices: true,
+            ..general
+        };
+        let stage = Pass::Probe(true);
+        for (features, enabled) in [(general, false), (specialized, true)] {
+            let kernel = build(stage, [24, 16], layout, None, features.for_pass(stage)).unwrap();
+            check(&kernel, stage.function().1);
+            let crate::shared::shader::ShaderKernelCode::Source { native, .. } =
+                &kernel.passes()[0].kernel.code
+            else {
+                unreachable!()
+            };
+            let source = native.get().unwrap().text(false).unwrap();
+            for flag in [
+                "#define FIXED_MATERIAL 1",
+                "#define TI_CORE_MAPS 1",
+                "#define TI_CORE_REPEAT 1",
+                "#define TI_BASIC_VERTEX 1",
+                "#define TI_UNIFORM_POSE_STRIDE 1",
+                "#define TI_INDEXED_CUTOUTS 1",
+                "#define TI_BLOCK_CUTOUTS 1",
+            ] {
+                assert_eq!(source.contains(flag), enabled, "{flag}");
             }
         }
     }

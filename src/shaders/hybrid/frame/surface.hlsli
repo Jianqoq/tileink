@@ -52,15 +52,19 @@ TiHit primary_hit(uint2 p){
     return h;
 }
 #endif
-Patch decode_footprint_h(TiHit h,float3 v,float diameter,TiFootprint fp,out Boundary glass,out float3 dn[2]){
+Patch decode_footprint_h(inout TiHit h,float3 v,float diameter,TiFootprint fp,out Boundary glass,out float3 dn[2],bool rebuild){
     Patch s=(Patch)0;
-    s.x=h.position;s.ng=h.normal;s.v=v;
+    s.v=v;
     s.primitive=uint2(h.obj,h.prim);
     s.bary=h.uv;
     glass=(Boundary)0;
     float4 a[16];
     float4 uv;
-    if(!ti_path_material(h,v,diameter,fp,dn,a,uv))return s;
+    float3 departure;
+    bool valid=ti_path_material(h,v,diameter,fp,dn,a,uv,departure,rebuild);
+    if(rebuild&&!valid)ti_resolve_geometry(h,-v,true);
+    s.x=h.position;s.ng=h.normal;
+    if(!valid)return s;
     SurfaceH m=(SurfaceH)0;
     m.depth=depth_at(s.x);
     m.n=dot(a[12].xyz,v)>0 && dot(a[12].xyz,s.ng)>0?normalize(a[12].xyz):s.ng;
@@ -98,6 +102,9 @@ Patch decode_footprint_h(TiHit h,float3 v,float diameter,TiFootprint fp,out Boun
     glass.material=uint(a[14].x);
     s.m=m;
     return s;
+}
+Patch decode_footprint_h(TiHit h,float3 v,float diameter,TiFootprint fp,out Boundary glass,out float3 dn[2]){
+    return decode_footprint_h(h,v,diameter,fp,glass,dn,false);
 }
 Patch decode_hit(TiHit h,float3 v,float diameter,bool camera,out Boundary glass){
     TiFootprint fp=(TiFootprint)0;

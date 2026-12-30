@@ -6,8 +6,8 @@ use super::{
     caustic_observer, denoise, invalid, pbr,
     probes::Grid,
     program::{
-        CAUSTIC_GUIDE_SIDE, LightingTypes, OPTICAL_LIGHT_BUCKETS, OPTICAL_LIGHT_EXTENT,
-        OPTICAL_LIGHT_SLOTS, OpticalPass, Pass, Programs, Proposals, SurfaceLayout,
+        CAUSTIC_GUIDE_SIDE, Cutouts, LightingTypes, OPTICAL_LIGHT_BUCKETS, OPTICAL_LIGHT_EXTENT,
+        OPTICAL_LIGHT_SLOTS, OpticalPass, Pass, Programs, Proposals, Surface, SurfaceLayout,
     },
     reconstruction::{OpticalGuides, Reconstruction},
     tree::Box3,
@@ -695,6 +695,7 @@ impl Pipeline {
         };
         let mut scene = world.bind(&mut b)?;
         palette.append(&mut b, &mut scene)?;
+        let opacity = world.opacity();
         let mut frame = Frame {
             programs: &mut self.programs,
             size,
@@ -717,9 +718,24 @@ impl Pipeline {
                 caustic,
                 mirrors: palette.may_have_mirror,
                 optical_light_density: optical_light_target.is_some(),
+                // Reuse the palette and geometry proofs from the shared transport
+                // code. This keeps unused material and vertex paths out of the
+                // large probe and optical shaders [H61].
+                surface: if palette.core_repeat && palette.program.is_none() {
+                    Surface::CoreRepeat
+                } else {
+                    Surface::General
+                },
+                cutouts: if !layout.software && opacity.block_cutouts && opacity.has_uv_table() {
+                    Cutouts::IndexedBlock
+                } else {
+                    Cutouts::General
+                },
+                basic_vertices: matches!(input.world, World::Device(geometry)
+                    if geometry.stream_slots == 0
+                        && geometry.vertex_fetch != super::super::VertexFetch::General),
                 ray_generation: !layout.software
                     && device.context.adapter.supports_local_ray_generation(size),
-                ..LightingTypes::default()
             },
             separate_optical_media: glass_psr || mirror_psr,
             config: b.buffer(bytemuck::bytes_of(&uniforms.settings).to_vec())?,
