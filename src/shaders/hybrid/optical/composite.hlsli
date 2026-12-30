@@ -199,6 +199,41 @@ float3 reflected_caustic_h(uint2 p,SurfaceH m,float distance){
     return mirror_tint(m,saturate(dot(m.n,view)))*irradiance;
 }
 #endif
+#if EXTERNAL
+// H51. A small spatial filter of the demodulated diffuse return.
+// Reuse the stratification depth and diffuse support. The radiance
+// ratio also limits cross-talk at unresolved receiver boundaries.
+float3 diffuse_transmission_sample_h(uint2 p,SurfaceH front,float4 reflection,float4 through){
+    float3 center=unpack_reblur(TI_LOAD(hy_filtered,p));
+    if(front.rough==0||reflection.w<HALF_H||TI_RAW(42u).w==0||
+       through.w<float(STRATIFIED_TRANSMISSION_BIT))return center;
+    float support=diffuse_guide_h(through.w);
+    float distance=transmission_distance_h(through.w);
+    if(support==0||distance<=0)return center;
+    float pixel=max(1.e-7,pixel_width(front.depth+distance));
+    float3 sum=4*center;
+    float weight=4;
+    [unroll]for(int y=-1;y<=1;++y){
+        [unroll]for(int x=-1;x<=1;++x){
+            if(x==0&&y==0)continue;
+            int2 q=int2(p)+int2(x,y);
+            if(!inside_view(q))continue;
+            float4 neighbor=TI_LOAD(transmitted,q);
+            if(neighbor.w<float(STRATIFIED_TRANSMISSION_BIT)||TI_LOAD(reflected,q).w<HALF_H)continue;
+            float other_distance=transmission_distance_h(neighbor.w);
+            float span=pixel*(2+abs(x)+abs(y));
+            float w=1-saturate(abs(distance-other_distance)/span);
+            w*=diffuse_guide_h(neighbor.w)*(3-abs(x)-abs(y));
+            float3 value=unpack_reblur(TI_LOAD(hy_filtered,q));
+            float3 ratio=min(center,value)/max(1.e-8,max(center,value));
+            w*=max(ratio.x,max(ratio.y,ratio.z));
+            sum+=w*value;
+            weight+=w;
+        }
+    }
+    return lerp(center,sum/weight,support);
+}
+#endif
 void combine_layers(uint2 p){
     SurfaceH m=surface_h(p);
     float4 raw=TI_LOAD(reflected,p);
@@ -231,7 +266,8 @@ void combine_layers(uint2 p){
 #if REFRACTION_PSR
             if(fallback.w<0)exact=t;
 #endif
-            t=exact+unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),unused);
+            t=exact+diffuse_transmission_sample_h(p,m,raw,through)*
+                optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),unused);
             if(include_reflection)r=0;
         }else{
 #if REFRACTION_PSR

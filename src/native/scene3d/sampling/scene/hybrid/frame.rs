@@ -589,6 +589,9 @@ impl Pipeline {
         let psr = nrd_guides && (glass_psr || mirror_psr);
         if mirror_psr {
             uniforms.raw[22][3] |= 1 << 2;
+            if input.lights.has_mapped_mesh_lights() {
+                uniforms.raw[22][3] |= 1 << 3;
+            }
         }
         if let Some(o) = &mut self.optics {
             if psr && o.psr.is_none() {

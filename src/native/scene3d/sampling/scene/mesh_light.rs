@@ -88,6 +88,10 @@ impl Sources {
 }
 
 impl GpuLights {
+    pub(super) const fn has_mapped_mesh_lights(&self) -> bool {
+        self.extra.mapped
+    }
+
     // Use one eligibility rule for Path and Hybrid. A camera-only mesh
     // cannot illuminate the rest of the world via explicit sampling.
     pub(in crate::native::scene3d) fn sync_material_lights(

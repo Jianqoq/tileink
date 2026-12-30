@@ -269,7 +269,7 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
                   ,bool sample_boundary,float emitter_draw_weight
 #endif
 #if REFRACTION_PSR
-                 ,bool track,inout float confidence,bool split_delta,out float3 exact
+                 ,bool track,inout float confidence,bool split_delta,out float3 exact,inout float receiver_distance
 #endif
 ){
 #if REFRACTION_PSR
@@ -315,6 +315,31 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
         SampleH pick=choose_light(pixel,stage,sample_id,inv);
         float pdf;
         Incident c=connection(s,pick,true,pdf);
+#if REFRACTION_PSR
+        bool mapped_emitters=(LIMITS.w&8u)!=0u;
+        if(mapped_emitters&&split_delta&&glossy_proposal==0&&diffuse_proposal==0&&DIRECT_CFG.x>1u){
+            // H51. Resample the unshadowed mirror receiver signal before
+            // tracing visibility. The light's texture participates in the
+            // target; each candidate keeps its own solid-angle proposal.
+            float target=sample_target(c,s);
+            float sum=target*inv;
+            uint seed=dimension_seed(pixel,stage+677u)+sample_id*DIRECT_CFG.x;
+            [loop]for(uint i=1u;i<DIRECT_CFG.x;++i){
+                float trial_inv;
+                SampleH trial=choose_light(pixel,stage+1024u*i,sample_id,trial_inv);
+                Incident value=connection(s,trial,true);
+                float trial_target=sample_target(value,s);
+                float weight=trial_target*trial_inv;
+                if(weight<=0||!isfinite(weight))continue;
+                sum+=weight;
+                if(uniform_h(seed+i)*sum<weight){
+                    c=value;
+                    target=trial_target;
+                }
+            }
+            inv=target>0?sum/(target*float(DIRECT_CFG.x)):0;
+        }
+#endif
         // Delta lights have no competing BSDF hit. Each continuous lobe
         // is weighted against the probability of actually drawing it.
         if(diffuse_proposal>0&&pdf>0)
@@ -342,11 +367,25 @@ float3 shade_hit(Patch s,uint2 pixel,uint stage,uint sample_id,float glossy_prop
 #if DIELECTRIC_RETURN_MIS
         inv*=emitter_draw_weight;
 #endif
-        L+=sum_incident(s,c)*(inv*incident_visibility_h(s,c,media,in_fog
-#if REFRACTION_PSR
-                                              ,track,confidence
+        float3 visible;
+#if REFRACTION_PSR && defined(TI_OPAQUE_SCENE) && !HY_SHEET_GUIDES && !TI_NEE_EXCLUSIONS
+        if(split_delta&&c.distance>0&&any(c.irradiance>0)){
+            ShadowSegment shadow;
+            visible=visibility_rgb(s,c,shadow);
+            if(track&&confidence>0&&crosses_moving_caster_h(shadow))confidence=0;
+            // H51. A planar mirror gives NRD the virtual diffuse receiver.
+            // Its direct-light guide starts there. For a blocked sample,
+            // use the nearest blocker, and use the source distance if lit.
+            float distance=any(visible>0)?shadow.distance:blocker_distance(s,shadow,shadow.distance);
+            receiver_distance=clamp(distance,1.e-7,65504.);
+        }else
 #endif
-                                              ));
+        visible=incident_visibility_h(s,c,media,in_fog
+#if REFRACTION_PSR
+                                      ,track,confidence
+#endif
+                                      );
+        L+=sum_incident(s,c)*(inv*visible);
     }
     return sane(L);
 }
@@ -620,7 +659,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #endif
 #if REFRACTION_PSR
                                                              ,a.guided&&a.diffuse_events==0u&&TI_RAW(55u).w!=0u,result.confidence,
-                                                             a.guided&&psr.mirror,exact
+                                                             a.guided&&psr.mirror,exact,result.guide_distance
 #endif
                                                              ),true);
 #if REFRACTION_PSR
