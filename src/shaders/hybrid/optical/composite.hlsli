@@ -28,7 +28,7 @@ float transmission_distance_h(float tag){
     if(tag>=float(STRATIFIED_TRANSMISSION_BIT))return f16tof32(uint(tag)&32767u);
     return tag>=DIFFUSE_TRANSMISSION_OFFSET?tag-DIFFUSE_TRANSMISSION_OFFSET:tag;
 }
-float3 optical_response_h(SurfaceH m,uint2 p,bool include_reflection,float diffuse_fraction,out float roughness){
+float3 optical_response_h(SurfaceH m,uint2 p,bool include_reflection,float diffuse_fraction,out float roughness,float internal_reflection=0){
     float nv=saturate(dot(m.n,toward_eye(position_h(p).xyz)));
     float eta=rcp(max(1,m.ior));
     float ct=sqrt(saturate(1-(1-nv*nv)*eta*eta));
@@ -44,9 +44,14 @@ float3 optical_response_h(SurfaceH m,uint2 p,bool include_reflection,float diffu
     float span=ct-eta*nv;
     float j=min(1,span*span/max(1.e-8,4*nv*ct));
     float r_weight=ti_luma(r),t_weight=ti_luma(t);
-    // D106. Diffuse receiver lighting retains the wider footprint.
+    // D106/H58. Subpixel diffuse receivers retain their wider guide.
     float peak=j*(r_weight+t_weight)/max(1.e-8,j*r_weight+t_weight);
-    roughness=m.rough*pow(max(1.e-8,lerp(peak,1,diffuse_fraction)),.25);
+    float area=max(1.e-8,lerp(peak,1,diffuse_fraction));
+    // H59. Mixture densities add in solid angle. Estimate the equivalent
+    // aperture from their weighted peak density, rather than letting a
+    // small reflected tail enlarge the main transmitted image.
+    area/=(1-internal_reflection)+internal_reflection*area;
+    roughness=m.rough*pow(area,.25);
     return max(1.e-4,r+t);
 }
 #endif
@@ -140,18 +145,28 @@ void prepare_reflections(uint2 p){
 #endif
     ){
         bool include_reflection=data.w>=0;
+        float t=transmission_distance_h(abs(through.w));
+        float diffuse_support=diffuse_guide_h(through.w);
+        // H58. Once the camera-side refraction spans multiple pixels, the
+        // Snell-mapped lobe controls reconstruction. Diffuse scattering at
+        // the receiver does not widen that lobe (Walter et al., 2007).
+        float refraction_span=m.rough*m.rough*abs(1-rcp(max(1,m.ior)))*t;
+        float pixels=refraction_span/max(1.e-8,pixel_width(m.depth+t));
+        float diffuse_guide=diffuse_support*(1-saturate(pixels-1));
+        float reflected_fraction=0;
+#if REFRACTION_PSR && !PRISM
+        float4 partition=TI_LOAD(optical_psr,p);
+        reflected_fraction=saturate(LENS_EMISSION_PARTITION-partition.w);
+#endif
         float roughness;
-        response=optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),roughness);
+        response=optical_response_h(m,p,include_reflection,diffuse_guide,roughness,reflected_fraction);
         m.rough=roughness;
         float3 noisy=through.rgb;
 #if REFRACTION_PSR
-#if !PRISM
-        float4 partition=TI_LOAD(optical_psr,p);
-#endif
         if(partition.w<0)noisy=partition.rgb;
 #endif
         data.rgb=(include_reflection?data.rgb:0)+noisy;
-        float r=include_reflection?abs(data.w):0,t=transmission_distance_h(abs(through.w));
+        float r=include_reflection?abs(data.w):0;
         data.w=r<=0?t:t<=0?r:min(r,t);
     }
     guides_h(p,m);
@@ -237,6 +252,37 @@ float3 resolve_refracted_diffuse_h(uint2 p,float4 guide,float3 center){
     return sum/total;
 }
 #endif
+#if REFRACTION_PSR
+float3 resolve_lens_emission_h(uint2 p,SurfaceH lens,float4 through){
+    float3 origin=position_h(p).xyz;
+    float3 normal=geom_h(p);
+    float extent=max(1.e-8,pixel_width(lens.depth));
+    // The radius is measured in pixels at the first hit inside the
+    // refracted GGX lobe. Twice its slope scale covers 80% of the
+    // normal-incidence slope distribution (Walter et al., 2007).
+    float distance=transmission_distance_h(through.w);
+    float slope=lens.rough*lens.rough*abs(1-rcp(max(1,lens.ior)));
+    float projected=distance*slope/max(1.e-8,pixel_width(lens.depth+distance));
+    int radius=clamp(int(ceil(2*projected)),1,4);
+    float3 sum=through.rgb;
+    float total=1;
+    [loop]for(int y=-radius;y<=radius;++y){
+        [loop]for(int x=-radius;x<=radius;++x){
+            if(x==0&&y==0)continue;
+            int2 q=int2(p)+int2(x,y);
+            if(!inside_view(q)||TI_LOAD(optical_psr,q).w>LENS_EMISSION_PARTITION)continue;
+            float3 delta=position_h(q).xyz-origin;
+            float agree=saturate(dot(normal,geom_h(q)));
+            float plane=1-saturate(abs(dot(normal,delta))/extent);
+            float2 footprint=1-abs(float2(x,y))/float(radius+1);
+            float w=plane*agree*footprint.x*footprint.y;
+            sum+=w*TI_LOAD(transmitted,q).rgb;
+            total+=w;
+        }
+    }
+    return sum/total;
+}
+#endif
 // H51. A small spatial filter of the demodulated diffuse return.
 // Reuse the stratification depth and diffuse support. The radiance
 // ratio also limits cross-talk at unresolved receiver boundaries.
@@ -303,7 +349,8 @@ void combine_layers(uint2 p){
             bool include_reflection=raw.w>=0;
             float3 exact=0;
 #if REFRACTION_PSR
-            if(fallback.w<0)exact=t;
+            if(fallback.w<=LENS_EMISSION_PARTITION)exact=resolve_lens_emission_h(p,m,through);
+            else if(fallback.w<0)exact=t;
 #endif
             t=exact+diffuse_transmission_sample_h(p,m,raw,through)*
                 optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),unused);

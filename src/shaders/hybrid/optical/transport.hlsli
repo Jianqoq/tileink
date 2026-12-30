@@ -9,9 +9,14 @@ struct LobesH {
     float3 through;
     TiInterface interface_state;
 };
+#define PARTITION_LENS_EMISSION (STAGE_trace_optical && REFRACTION_PSR && CLOSED_MEDIA && !PRISM)
 struct PathH {
     float3 org;
     float3 dir;
+#if PARTITION_LENS_EMISSION
+    float lens_slope;
+    float lens_span;
+#endif
     float3 weight;
     uint2 surface;
     uint layers;
@@ -39,6 +44,10 @@ struct PathH {
 };
 struct ReturnH {
     float3 radiance;
+#if PARTITION_LENS_EMISSION
+    float3 visible_emission;
+    float entrance_reflection;
+#endif
     float distance;
     uint source;
     bool exact;
@@ -430,6 +439,9 @@ bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit,bool second
 #if REFRACTION_PSR
     a.sampled=a.sampled||at.m.rough>0;
 #endif
+#if PARTITION_LENS_EMISSION
+    if(!transmit)a.lens_slope=0;
+#endif
     a.surface=at.primitive;
     ++a.event;
     return true;
@@ -558,6 +570,9 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #if OPTICAL_LIGHT_DENSITY
             if(a.light_receivers!=0u&&a.diffuse_events==0u)a.light_distance+=h.t;
 #endif
+#if PARTITION_LENS_EMISSION
+            a.lens_span+=a.lens_slope*h.t;
+#endif
             Boundary info;
             Patch hit=decode_hit(h,-a.dir,footprint,false,info);
 #if REFRACTION_PSR && !PRISM
@@ -615,8 +630,18 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #if CAUSTIC_PROBE
                &&!beam_owns_emitter_h(a,start,h)
 #endif
-            )
-                add_return_h(result,a,a.weight*hit.m.emit*mesh_weight_h(a,h));
+            ){
+                float3 emission=a.weight*hit.m.emit*mesh_weight_h(a,h);
+#if PARTITION_LENS_EMISSION
+                // Resolve camera-visible emitters at the refracted footprint.
+                // Illumination and reflected emitters remain stochastic.
+                if(a.lens_slope>0&&a.diffuse_events==0u&&hit.m.glass==0&&
+                   a.lens_span>pixel_width(hit.m.depth))
+                    result.visible_emission+=emission;
+                else
+#endif
+                    add_return_h(result,a,emission);
+            }
             if((hit.m.flags&SURFACE_FLAT)==0 && any(a.weight>0)){
                 bool bounce=has_continuation(hit.m)&&a.event<event_limit();
 #if STAGE_trace_sample
@@ -672,7 +697,16 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 // needs a reflected proposal. Otherwise rare mesh-light
                 // connections in the narrow GGX peak get their full weight
                 // and seed a bright reconstructed patch.
-                bool sample_boundary=((a.crossed_clear&&a.diffuse_events>0u)||first)&&
+#if STAGE_trace_optical && CLOSED_MEDIA && !PRISM
+                // H59. A broad camera ray can see a finite emitter by
+                // reflecting at a glass exit before its first matte vertex.
+                // Use the actual interior BSDF and the same lobe probability
+                // in the two competing MIS densities (Walter et al., Veach).
+                bool camera_exit=a.split_diffuse&&a.diffuse_events==0u&&face.op==2u;
+#else
+                bool camera_exit=false;
+#endif
+                bool sample_boundary=((a.crossed_clear&&a.diffuse_events>0u)||first||camera_exit)&&
                     hit.m.rough>0&&hit.m.glass>0&&(hit.m.flags&(SURFACE_SHEET|SURFACE_OPEN))==0;
                 bool terminal_boundary=sample_boundary&&!bounce&&face.op==2u&&
                     LAMPS.x>LAMPS.y&&!in_fog;
@@ -773,6 +807,12 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     float2 xi=sample_square(p,dim+4u,FRAME_NO);
                     LobesH lobes=split_interface(hit,face,xi);
                     bool transmission=any(lobes.transmission>0);
+#if PARTITION_LENS_EMISSION && DIELECTRIC_RETURN_MIS
+                    // H59. The entrance refraction and the first interior
+                    // reflection have different projected angular footprints.
+                    if(a.event==1u&&a.lens_slope>0&&face.op==2u)
+                        result.entrance_reflection=reflection_probability_h(lobes);
+#endif
 #if DIELECTRIC_RETURN_MIS
                     float branch_probability=1;
                     if(sample_boundary&&!keep_both){

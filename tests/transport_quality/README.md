@@ -96,6 +96,8 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | omm_leaf_shadow、omm_leaf_reflection | 块压缩裁切叶片的孔隙、遮挡与倒影，与普通 Alpha 裁切对照 |
 | leaf_front_light、leaf_back_light | 同组漫反射叶片对照，分别从正面和背面照亮薄叶 |
 | vitrine_open、vitrine_clear、vitrine_clear_motion、vitrine_frosted、vitrine_water、vitrine_liquid_glass | 比较裸露物体、清玻璃、毛玻璃、水及弯曲的玻璃表面。观察内部物体、表面倒影和透射形变。清玻璃移动项同时移动相机和红球，捕获到达帧 |
+| frosted_receiver_edges | 一块闭合毛玻璃、一盏面灯和一个白球。比较折射后灯的上沿和球的轮廓，检查物理散射以外的重建模糊 |
+| frosted_internal_emitter | 一块闭合毛玻璃和一盏偏心面灯。检查直接透射和从侧壁内部反射看见的灯面，以及玻璃周边的斑点 |
 | water_receiver_edge | 单球水柜，检查通过窄粗糙度折射可见的球轮廓和球底软阴影。只用一个面灯，基准是同机位 Cycles 8192 SPP。 |
 | liquid_glass_emitter | 一盏面灯、白球、暗色背板和波纹玻璃。观察靠有限面灯的折射与玻璃内反射照明、白球轮廓和背景上的颗粒。 |
 | atmosphere_day、atmosphere_haze | 日间和低太阳高气溶胶。原始参考的天空沿 Z 轴向上。保留独立的 PBR 天空背景图，仅光追输出包含环境照明 |

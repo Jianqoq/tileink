@@ -1026,6 +1026,47 @@ fn vitrines(out: &mut Vec<Case>) {
     }
 }
 
+// H58. The same rough pane resolves an emitter edge and a matte silhouette.
+fn frosted_receiver_edges(out: &mut Vec<Case>) {
+    let mut scene = Case::new("frosted_receiver_edges");
+    scene.sky = [0.046, 0.053, 0.078];
+    scene.panel([0., 0., -0.9], 3.8, 2.7, [0.055, 0.2, 0.24], Matte);
+    scene.add(ball(vec3(0., -0.34, 0.), 0.51), WHITE, Matte, 0.);
+    scene.add(
+        quad(vec3(0., 0.98, 0.05), 0.58 * X, 0.58 * Z),
+        [5.6, 4.9, 4.4],
+        Emit,
+        0.,
+    );
+    scene.add(
+        block(vec3(0., 0., 0.), vec3(3.1, 2.66, 1.48)),
+        [1.; 3],
+        Solid,
+        0.27,
+    );
+    out.push(scene);
+}
+
+// H59. The camera can see the light directly and along paths reflected
+// at the sides of the closed dielectric.
+fn frosted_internal_emitter(out: &mut Vec<Case>) {
+    let mut scene = Case::new("frosted_internal_emitter");
+    scene.sky = [0.046, 0.053, 0.078];
+    scene.add(
+        quad(vec3(0.24, 0.68, 0.05), 0.58 * X, 0.58 * Z),
+        [5.6, 4.9, 4.4],
+        Emit,
+        0.,
+    );
+    scene.add(
+        block(vec3(0., 0., 0.), vec3(3.1, 2.66, 1.48)),
+        [1.; 3],
+        Solid,
+        0.27,
+    );
+    out.push(scene);
+}
+
 // H53. Isolate the underwater silhouette and contact shadow from the
 // neighboring balls, multiple emitters and curved dielectric surfaces.
 fn water_receiver_edge(out: &mut Vec<Case>) {
@@ -1476,6 +1517,8 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
     ("glass", |out| {
         windows(out);
         vitrines(out);
+        frosted_receiver_edges(out);
+        frosted_internal_emitter(out);
         water_receiver_edge(out);
         liquid_glass_emitter(out);
         refraction_reconstruction(out);

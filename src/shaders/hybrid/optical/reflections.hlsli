@@ -19,6 +19,9 @@ float transmission_slope_h(SurfaceH s,TiInterface face){
 float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool transmission,uint stream,bool split_diffuse
 #if REFRACTION_PSR
     ,out float4 guided,out float4 guide
+#if PARTITION_LENS_EMISSION
+    ,out float3 visible_emission,out float entrance_reflection
+#endif
 #if PRISM
     ,out SpectralReceiverH spectral_receiver
 #endif
@@ -32,6 +35,10 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
 #endif
 #if REFRACTION_PSR
     guided=0;guide=0;
+#if PARTITION_LENS_EMISSION
+    visible_emission=0;
+    entrance_reflection=0;
+#endif
 #if PRISM
     spectral_receiver=(SpectralReceiverH)0;
 #endif
@@ -48,6 +55,10 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
         psr.mirror?0:lobes.interface_state.from_ior/lobes.interface_state.to_ior);
 #endif
     PathH ray=new_path();
+#if PARTITION_LENS_EMISSION
+    if(transmission&&split_diffuse)
+        ray.lens_slope=transmission_slope_h(s.m,lobes.interface_state);
+#endif
 #if OPTICAL_LIGHT_DENSITY
     // H56. The first matte hit decides whether the entrance footprint
     // permits another lookup at later matte receivers.
@@ -75,6 +86,10 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
 #endif
 #if REFRACTION_PSR
     guide=record.guide;
+#if PARTITION_LENS_EMISSION
+    visible_emission=record.visible_emission;
+    entrance_reflection=record.entrance_reflection;
+#endif
 #if PRISM
     spectral_receiver=record.spectral_receiver;
 #endif
@@ -111,6 +126,10 @@ void trace_optical(uint2 p){
     float4 guided=0,guide=0;
 #if !CONTINUE_GLASS
     float4 unused_signal,unused_guide;
+#if PARTITION_LENS_EMISSION
+    float3 unused_emission;
+    float unused_reflection;
+#endif
 #if PRISM
     SpectralReceiverH unused_receiver;
 #endif
@@ -142,6 +161,9 @@ void trace_optical(uint2 p){
                 float4 value=optical_h(p,s,info,lobes,band,false,89u,false
 #if REFRACTION_PSR
                     ,unused_signal,unused_guide
+#if PARTITION_LENS_EMISSION
+                    ,unused_emission,unused_reflection
+#endif
 #if PRISM
                     ,unused_receiver
 #endif
@@ -178,6 +200,11 @@ void trace_optical(uint2 p){
                    angular_width*s.m.depth>pixel_width(s.m.depth))strata=4u;
 #endif
                 float4 value=0;
+#if PARTITION_LENS_EMISSION
+                float3 emission=0;
+                uint emitting_samples=0;
+                float reflection_coverage=0;
+#endif
                 float2 near_hits=INF_H, far_hits=0;
                 uint matte=0u;
 #if REFRACTION_PSR && !PRISM
@@ -194,12 +221,19 @@ void trace_optical(uint2 p){
                         float2 cell=(jitter+float2(k&1u,k>>1u))*.5;
                         sample_lobes=split_interface(s,face,cell);
                     }
+#if PARTITION_LENS_EMISSION
+                    float3 visible_emission;
+                    float entrance_reflection;
+#endif
                     float4 ray=optical_h(p,s,info,sample_lobes,band,true,stream,strata>1u
 #if REFRACTION_PSR
 #if PRISM
                         ,band_signal[band],band_guide[band],band_receiver[band]
 #else
                         ,guided,guide
+#if PARTITION_LENS_EMISSION
+                        ,visible_emission,entrance_reflection
+#endif
 #endif
 #endif
 #if RECORD_REFRACTION_RECEIVER
@@ -224,6 +258,11 @@ void trace_optical(uint2 p){
                         }
                         ray.w=0;
                     }
+#endif
+#if PARTITION_LENS_EMISSION
+                    emission+=visible_emission*.25;
+                    emitting_samples+=uint(any(visible_emission>0));
+                    reflection_coverage+=entrance_reflection*.25;
 #endif
                     value.rgb+=ray.rgb*.25;
                     float d=ray.w;
@@ -253,8 +292,22 @@ void trace_optical(uint2 p){
 #if REFRACTION_PSR && !PRISM
                     if(receiver_guide.z>0){
                         guide=receiver_guide;
+#if PARTITION_LENS_EMISSION
+                        // Keep the prior signal when a subpixel receiver owns
+                        // the virtual guide, including mixed-width samples.
+                        value.rgb+=emission;
+#endif
                         guided=float4(value.rgb,receiver_hit_distance);
                         value=float4(0,0,0,confidence);
+#if PARTITION_LENS_EMISSION
+                    }else{
+                        // H58. A second stratum confirms the visible-emitter
+                        // signal. Isolated high-energy returns stay in REBLUR.
+                        float support=float(emitting_samples>=2u);
+                        guided=float4(value.rgb+(1-support)*emission,
+                                      LENS_EMISSION_PARTITION-reflection_coverage);
+                        value.rgb=support*emission;
+#endif
                     }
 #endif
                 }

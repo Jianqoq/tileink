@@ -38,6 +38,9 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 波纹玻璃反射或透射后的有限网格灯与漫反射接收面 | [粗糙玻璃后的有限面灯采样](hybrid-liquid-glass-light-path-guiding.md) |
 | 液态玻璃暗墙的多次漫反射到面灯 | [液态玻璃暗墙的第二次漫反射](hybrid-liquid-glass-diffuse-tail.md) |
 | 完整液态玻璃展柜四角颗粒、毛玻璃灯沿与球缘偏软 | [液态玻璃四角与毛玻璃边缘诊断](hybrid-vitrine-corner-inspection.md) |
+| 毛玻璃灯沿与球缘过糊，拆分 REBLUR 和光学合成 | [毛玻璃的光学足迹与 REBLUR](hybrid-frosted-reblur-footprint.md) |
+| 毛玻璃周边斑点，拆分内部反射、侧面出射与接收面 | [毛玻璃周边的内部反射](hybrid-frosted-internal-reflection.md) |
+| 毛玻璃左右暗边和底边剩余斑点，重拆内部面灯命中与 MIS，收益有限，已撤回 | [毛玻璃多次内反射的残余斑](hybrid-frosted-residual-sampling.md) |
 | 移动镜中物体、镜面彩噪与点光遮挡 | [平面镜接收面和点光阴影](hybrid-mirror-receiver-and-delta-shadows.md) |
 | 粗糙玻璃透射中的墙面亮点 | [内侧出口的菲涅耳分支与连灯 MIS](hybrid-rough-glass-exit-mis.md) |
 | 镜中软阴影与液态玻璃颗粒 | [镜中面光的命中距离和透射局部重建](hybrid-reconstruction-shadow-and-grain.md) |
