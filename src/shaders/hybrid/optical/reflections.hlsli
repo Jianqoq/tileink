@@ -11,7 +11,7 @@ bool trace_lane(uint2 p,SurfaceH m){
 float3 source_color(uint k){
     return float3(k==1u,k==2u,k==3u);
 }
-float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool transmission
+float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool transmission,uint stream
 #if REFRACTION_PSR
     ,out float4 guided,out float4 guide
 #endif
@@ -27,14 +27,18 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
     if(!continue_path(ray,s,lobes,transmission))return 0;
     if(lobes.interface_state.op==3u&&(s.m.flags&SURFACE_OPEN)==0u&&s.m.glass>0)
         ray.weight*=ti_beer(info.volume,receiver(p,0u).w,true);
-    ReturnH record=follow_h(ray,p,transmission?241u:89u,band,pixel_width(s.m.depth),!transmission,false
+    ReturnH record=follow_h(ray,p,stream,band,pixel_width(s.m.depth),!transmission,false
 #if REFRACTION_PSR
         ,psr
 #endif
     );
 #if REFRACTION_PSR
-    guided=float4(record.guided,record.guide_distance>0?record.guide_distance:65504.);
     guide=record.guide;
+    if(guide.z>0){
+        guided=float4(record.guided,record.guide_distance>0?record.guide_distance:65504.);
+    }else{
+        record.radiance+=record.guided;
+    }
 #endif
     if(VIEW_ID==15u)return float4(source_color(record.source),1);
     float distance=clamp(record.distance,1.e-7,65504.);
@@ -69,7 +73,7 @@ void trace_optical(uint2 p){
             LobesH lobes=split_interface(s,face,u);
 #if !CONTINUE_GLASS
             if(optical_lobe(s.m)&&trace_lane(p,s.m)){
-                float4 value=optical_h(p,s,info,lobes,band,false
+                float4 value=optical_h(p,s,info,lobes,band,false,89u
 #if REFRACTION_PSR
                     ,unused_signal,unused_guide
 #endif
@@ -84,11 +88,64 @@ void trace_optical(uint2 p){
 #endif
 #if !START_REFLECTION
             if(s.m.glass>0 && LIMITS.y!=0 && VIEW_ID!=15u){
-                float4 value=optical_h(p,s,info,lobes,band,true
-#if REFRACTION_PSR
-                    ,guided,guide
+                uint strata=1u;
+                float angular_width=0;
+#if CLOSED_MEDIA && !PRISM
+                // A projected GGX lobe narrower than a camera pixel needs
+                // no additional quadrature. Use its normal-incidence Snell
+                // slope so grazing rays do not change the sampling rate.
+                float alpha=s.m.rough*s.m.rough;
+                angular_width=alpha*abs(1-face.from_ior/face.to_ior);
+                if(STRATIFY_TRANSMISSION && info.volume.rate==0 && face.op==1u &&
+                   (s.m.flags&(SURFACE_SHEET|SURFACE_OPEN))==0u &&
+                   angular_width*s.m.depth>pixel_width(s.m.depth))strata=4u;
 #endif
-                );
+                float4 value=0;
+                float2 near_hits=INF_H, far_hits=0;
+                uint matte=0u;
+                [loop]for(uint k=0u;k<strata;++k){
+                    uint stream=241u+1024u*k;
+                    LobesH sample_lobes=lobes;
+                    if(strata>1u){
+                        float2 jitter=sample_square(p,73u+1024u*k,FRAME_NO);
+                        float2 cell=(jitter+float2(k&1u,k>>1u))*.5;
+                        sample_lobes=split_interface(s,face,cell);
+                    }
+                    float4 ray=optical_h(p,s,info,sample_lobes,band,true,stream
+#if REFRACTION_PSR
+                        ,guided,guide
+#endif
+                    );
+                    if(strata==1u){
+                        value=ray;
+                        break;
+                    }
+                    value.rgb+=ray.rgb*.25;
+                    float d=ray.w;
+                    if(d>=DIFFUSE_TRANSMISSION_OFFSET){
+                        ++matte;
+                        d-=DIFFUSE_TRANSMISSION_OFFSET;
+                    }
+                    if(d>0){
+                        near_hits.y=min(near_hits.y,max(near_hits.x,d));
+                        far_hits.y=max(far_hits.y,min(far_hits.x,d));
+                        near_hits.x=min(near_hits.x,d);
+                        far_hits.x=max(far_hits.x,d);
+                    }
+                }
+                if(strata>1u){
+                    float nearest=near_hits.x==INF_H?0:near_hits.x;
+                    // H37. The two middle samples detect mixed depths
+                    // without letting one far outlier drop diffuse support.
+                    float gap=max(0,far_hits.y-near_hits.y);
+                    float median=gap>0?.5*(near_hits.y+far_hits.y):nearest;
+                    float footprint=max(angular_width*median,pixel_width(s.m.depth+median));
+                    float support=(matte*.25)*footprint/max(footprint,gap);
+                    // Positive FP16 hit distance and an 8-bit support weight
+                    // are stored as one exact 24-bit integer in float32.
+                    uint packed=f32tof16(nearest)|(uint(round(255*support))<<15u);
+                    value.w=float(STRATIFIED_TRANSMISSION_BIT|packed);
+                }
 #if PRISM
                 glass[band]=value[band];
                 if(band==1u)glass.w=value.w;

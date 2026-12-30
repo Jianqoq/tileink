@@ -97,7 +97,11 @@ impl Input<'_> {
                 r.screen_steps,
                 r.transmission_layers,
                 r.max_optical_bounces.map_or(0, std::num::NonZeroU32::get),
-                1,
+                1 | (u32::from(
+                    filters[1] == Denoiser::Nrd
+                        && cfg.view == super::ViewMode::Beauty
+                        && cfg.indirect.levels > 0,
+                ) << 1),
             ];
         }
         let gi = cfg.indirect;

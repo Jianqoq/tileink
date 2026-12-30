@@ -6547,13 +6547,22 @@ fn hybrid_frosted_emitter_keeps_its_transmitted_width() -> Result<()> {
         ..View::default()
     };
     let target = ctx.create_texture(256, 128)?;
-    for intersection in modes(&dev) {
+    // Check the original directional-only filter and the path that
+    // also permits stratified camera transmission with indirect light.
+    for (intersection, levels) in modes(&dev)
+        .into_iter()
+        .flat_map(|mode| [(mode, 0), (mode, 1)])
+    {
         let mut raw = (0., 0.);
         for filter in [Denoiser::Off, Denoiser::Nrd] {
             let mut renderer = Renderer::new(&ctx);
             let settings = Settings {
                 intersection,
                 specular: filter,
+                indirect: Cascades {
+                    levels,
+                    ..Default::default()
+                },
                 reflections: Some(Reflections {
                     screen_steps: 0,
                     transmission_layers: 1,

@@ -20,7 +20,15 @@ float3 refraction_normal_h(float packed){
     return normalize(n);
 }
 #endif
-float3 optical_response_h(SurfaceH m,uint2 p,bool include_reflection,bool diffuse_receiver,out float roughness){
+float diffuse_guide_h(float tag){
+    if(tag<float(STRATIFIED_TRANSMISSION_BIT))return float(tag>=DIFFUSE_TRANSMISSION_OFFSET);
+    return float((uint(tag)>>15u)&255u)/255.;
+}
+float transmission_distance_h(float tag){
+    if(tag>=float(STRATIFIED_TRANSMISSION_BIT))return f16tof32(uint(tag)&32767u);
+    return tag>=DIFFUSE_TRANSMISSION_OFFSET?tag-DIFFUSE_TRANSMISSION_OFFSET:tag;
+}
+float3 optical_response_h(SurfaceH m,uint2 p,bool include_reflection,float diffuse_fraction,out float roughness){
     float nv=saturate(dot(m.n,toward_eye(position_h(p).xyz)));
     float eta=rcp(max(1,m.ior));
     float ct=sqrt(saturate(1-(1-nv*nv)*eta*eta));
@@ -37,8 +45,8 @@ float3 optical_response_h(SurfaceH m,uint2 p,bool include_reflection,bool diffus
     float j=min(1,span*span/max(1.e-8,4*nv*ct));
     float r_weight=ti_luma(r),t_weight=ti_luma(t);
     // D106. Diffuse receiver lighting retains the wider footprint.
-    roughness=diffuse_receiver?m.rough:
-        m.rough*pow(max(1.e-8,j*(r_weight+t_weight)/max(1.e-8,j*r_weight+t_weight)),.25);
+    float peak=j*(r_weight+t_weight)/max(1.e-8,j*r_weight+t_weight);
+    roughness=m.rough*pow(max(1.e-8,lerp(peak,1,diffuse_fraction)),.25);
     return max(1.e-4,r+t);
 }
 #endif
@@ -80,7 +88,7 @@ void prepare_reflections(uint2 p){
     float4 guide=refraction_guide_h(p);
     if(guide.z>0){
         float roughness;
-        response=optical_response_h(m,p,false,true,roughness);
+        response=optical_response_h(m,p,false,1,roughness);
         float4 stochastic=TI_LOAD(optical_psr,p);
         m.depth=guide.z;
         m.n=refraction_normal_h(guide.w);
@@ -94,11 +102,10 @@ void prepare_reflections(uint2 p){
     if(filter_glass_h(m,through.w)){
         bool include_reflection=data.w>=0;
         float roughness;
-        response=optical_response_h(m,p,include_reflection,through.w>=DIFFUSE_TRANSMISSION_OFFSET,roughness);
+        response=optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),roughness);
         m.rough=roughness;
         data.rgb=(include_reflection?data.rgb:0)+through.rgb;
-        float r=include_reflection?abs(data.w):0,t=abs(through.w);
-        if(t>=DIFFUSE_TRANSMISSION_OFFSET)t-=DIFFUSE_TRANSMISSION_OFFSET;
+        float r=include_reflection?abs(data.w):0,t=transmission_distance_h(abs(through.w));
         data.w=r<=0?t:t<=0?r:min(r,t);
     }
     guides_h(p,m);
@@ -120,13 +127,13 @@ void combine_layers(uint2 p){
 #if REFRACTION_PSR
         if(refraction_guide_h(p).z>0){
             float unused;
-            t+=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,false,true,unused);
+            t+=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,false,1,unused);
         }else
 #endif
         if(filter_glass_h(m,through.w)){
             float unused;
             bool include_reflection=raw.w>=0;
-            t=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,include_reflection,through.w>=DIFFUSE_TRANSMISSION_OFFSET,unused);
+            t=unpack_reblur(TI_LOAD(hy_filtered,p))*optical_response_h(m,p,include_reflection,diffuse_guide_h(through.w),unused);
             if(include_reflection)r=0;
         }else if(in_nrd_range(m)&&optical_lobe(m)&&raw.w>=0){
             r=unpack_reblur(TI_LOAD(hy_filtered,p))*glossy_weight(m);

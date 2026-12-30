@@ -13,6 +13,7 @@
 #define OCC asfloat(TI_RAW(1))
 #define OPTICS asfloat(TI_RAW(21))
 #define LIMITS TI_RAW(22)
+#define STRATIFY_TRANSMISSION ((LIMITS.w&2u)!=0u)
 #define FILTERS TI_RAW(39)
 #define DIFFUSE_SPATIAL 1u
 #define DIFFUSE_REBLUR 3u
@@ -104,6 +105,7 @@ struct SurfaceH{
 };
 static const uint SURFACE_CURVED=1u;
 static const float DIFFUSE_TRANSMISSION_OFFSET=65536.;
+static const uint STRATIFIED_TRANSMISSION_BIT=1u<<23u;
 static const uint SURFACE_SHEET=2u;
 static const uint SURFACE_FLAT=4u;
 static const uint SURFACE_FRONT=8u;

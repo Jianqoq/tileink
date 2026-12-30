@@ -20,6 +20,7 @@ struct PathH {
     bool crossed_clear;
 #if REFRACTION_PSR
     bool guided;
+    bool sampled;
 #endif
     float2 pdf; // previous BSDF proposal and constant-sky conditional densities
     TiMedia medium;
@@ -36,9 +37,9 @@ struct ReturnH {
     float guide_distance;
 #endif
 };
-void add_return_h(inout ReturnH r,PathH a,float3 radiance){
+void add_return_h(inout ReturnH r,PathH a,float3 radiance,bool stochastic=false){
 #if REFRACTION_PSR
-    if(a.guided)r.guided+=radiance;
+    if(a.sampled||stochastic)r.guided+=radiance;
     else
 #endif
         r.radiance+=radiance;
@@ -213,6 +214,9 @@ bool continue_path(inout PathH a,Patch at,LobesH lobes,bool transmit,bool second
     a.org=at.x;
     a.dir=v;
     a.weight*=weight;
+#if REFRACTION_PSR
+    a.sampled=a.sampled||at.m.rough>0;
+#endif
     a.surface=at.primitive;
     ++a.event;
     return true;
@@ -232,6 +236,9 @@ bool continue_diffuse_h(inout PathH a,Patch s,float3 rho,float2 u,float probabil
     a.weight*=rho*(rear?s.m.back_color:1)/probability;
     ++a.event;
     ++a.diffuse_events;
+#if REFRACTION_PSR
+    a.sampled=true;
+#endif
     return true;
 }
 bool scene_cast(PathH a,out TiHit h){
@@ -312,7 +319,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 // event budget bounds additional collisions in this segment.
                 uint orders=TI_RAW(31u).z>0u?max(1u,event_limit()-a.event):1u;
                 uint seed=mix_h(dimension_seed(p,stream+8u*a.event+401u)+FRAME_NO);
-                add_return_h(result,a,a.weight*volume_scatter_h(a.medium,volume,a.org,a.dir,h.t,seed,orders));
+                add_return_h(result,a,a.weight*volume_scatter_h(a.medium,volume,a.org,a.dir,h.t,seed,orders),true);
                 result.exact=false;
             }
 #endif
@@ -338,8 +345,8 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                     result.exact=false;
 #if REFRACTION_PSR
                     // Only the first matte vertex on the principal camera
-                    // chain owns this guide. Delta images and an alternate
-                    // camera-side return keep their own, unfiltered energy.
+                    // chain owns the guide. Both camera branches accumulate
+                    // their stochastic lighting in the reconstructed signal.
                     if(psr.active&&!bounce&&hit.m.back==0&&hit.m.metal==0&&!any(hit.m.spec>0)){
                         result.guide=psr_guide_h(psr,p,h,hit);
                         a.guided=result.guide.z>0&&result.guide.z<min(asfloat(TI_RAW(37u).x),65504.);
@@ -352,7 +359,7 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
                 float glossy_proposal=bounce&&hit.m.rough>0?1-matte_proposal:0;
                 if(any(rho>0)||hit.m.rough>0){
                     add_return_h(result,a,a.weight*shade_hit(hit,p,dim,FRAME_NO,glossy_proposal,
-                                                             matte_proposal,keep_both,face,a.medium,in_fog));
+                                                             matte_proposal,keep_both,face,a.medium,in_fog),true);
                     if(any(rho>0)&&LAMPS.x>LAMPS.y)result.exact=false;
                 }
                 bool matte_ray=matte_proposal>0&&sample_square(p,dim+6u,FRAME_NO).x<matte_proposal;
