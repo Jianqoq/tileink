@@ -1054,6 +1054,22 @@ fn water_receiver_edge(out: &mut Vec<Case>) {
     out.push(scene);
 }
 
+// H54. One finite area light illuminates the matte surfaces through a
+// rippled closed interface. Keep the wall and sphere in the same light field.
+fn liquid_glass_emitter(out: &mut Vec<Case>) {
+    let mut scene = Case::new("liquid_glass_emitter");
+    scene.panel([0., 0., -0.9], 4.1, 2.65, [0.055, 0.2, 0.24], Matte);
+    scene.add(ball(vec3(-0.32, -0.34, 0.), 0.51), WHITE, Matte, 0.);
+    scene.add(
+        quad(vec3(0.36, 1.48, 0.04), 0.58 * X, 0.58 * Z),
+        [5.6, 4.9, 4.4],
+        Emit,
+        0.,
+    );
+    scene.add(rippled_glass(vec3(3.1, 2.66, 1.48)), [1.; 3], Solid, 0.045);
+    out.push(scene);
+}
+
 fn refraction_reconstruction(out: &mut Vec<Case>) {
     // H41. A moving view across one smooth pane makes the white receiver
     // and the pane disagree in screen motion. The shelf and back panel
@@ -1461,6 +1477,7 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
         windows(out);
         vitrines(out);
         water_receiver_edge(out);
+        liquid_glass_emitter(out);
         refraction_reconstruction(out);
         nested_water(out);
         glass_optics(out);

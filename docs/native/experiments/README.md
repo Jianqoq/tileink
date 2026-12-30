@@ -40,6 +40,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 镜中软阴影与液态玻璃颗粒 | [镜中面光的命中距离和透射局部重建](hybrid-reconstruction-shadow-and-grain.md) |
 | 展柜透射的噪声路径分解、REBLUR 与 DLAA 的边缘对照 | [展柜透射的颗粒来源与边缘重建](hybrid-vitrine-variance-and-edges.md) |
 | 水柜透射边界、反射与透射独立输入、球底光路 | [水柜透射轮廓和球底缺光](hybrid-water-receiver-reconstruction.md) |
+| 水柜灯下青斑和液态玻璃面灯估计 | [级联探针与液态玻璃连灯](hybrid-cascade-water-and-emitter-sampling.md) |
 | 主方向光 SIGMA、其余光源 ReSTIR DI、直接漫反射降噪对照 | [直接光分流与降噪](hybrid-direct-filters.md) |
 | 混合光追单面灯 SIGMA、解析照明和局部半影 | [单面灯阴影](hybrid-panel-sigma.md) |
 | 混合光追面灯半影固定斑块、联合选灯和灯面采样 | [半影拆层与三维提议](hybrid-panel-penumbra.md) |

@@ -641,7 +641,11 @@ ReturnH follow_h(PathH start,uint2 p,uint stream,uint band,float footprint,bool 
 #endif
                 float glossy_proposal=bounce&&hit.m.rough>0?1-matte_proposal:0;
 #if DIELECTRIC_RETURN_MIS
-                bool sample_boundary=a.crossed_clear&&a.diffuse_events>0u&&
+                // H54. The first probe hit on a rough dielectric also
+                // needs a reflected proposal. Otherwise rare mesh-light
+                // connections in the narrow GGX peak get their full weight
+                // and seed a bright reconstructed patch.
+                bool sample_boundary=((a.crossed_clear&&a.diffuse_events>0u)||first)&&
                     hit.m.rough>0&&hit.m.glass>0&&(hit.m.flags&(SURFACE_SHEET|SURFACE_OPEN))==0;
                 bool terminal_boundary=sample_boundary&&!bounce&&face.op==2u&&
                     LAMPS.x>LAMPS.y&&!in_fog;

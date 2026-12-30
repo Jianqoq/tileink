@@ -8,7 +8,7 @@ struct SampleH {
 // The light connection and the BSDF ray must see the same occluders.
 // Thin-sheet transmission, fractional coverage and NEE exclusions can
 // give the two techniques different visibility domains.
-#if STAGE_trace_optical && CLOSED_MEDIA && defined(TI_OPAQUE_SCENE) && !HY_SHEET_GUIDES && !TI_NEE_EXCLUSIONS
+#if (STAGE_trace_optical || STAGE_trace_sample) && CLOSED_MEDIA && defined(TI_OPAQUE_SCENE) && !HY_SHEET_GUIDES && !TI_NEE_EXCLUSIONS
 #define DIELECTRIC_RETURN_MIS 1
 #else
 #define DIELECTRIC_RETURN_MIS 0
