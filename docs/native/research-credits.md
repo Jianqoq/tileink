@@ -225,6 +225,7 @@
 | H67 | Eric Veach，1997，多重重要性采样。Pharr、Jakob、Humphreys，PBRT 4e，2023。Blender Foundation，Cycles 透明阴影。 | [薄片直连与路径归属](experiments/bistro-sheet-and-probe-estimators.md#h67--薄片直连)。独立实现闭包覆盖分解，复用现有彩色阴影。 |
 | H68 | Burke、Ghosh、Heidrich，2005，双向重要性采样。Clarberg 等，2005，小波乘积重要性采样。Lu 等，2013，二阶 MIS。Freeman 等，2026，Split RC。Jack Tollenaar，Split RC 实现说明。 | [首交天空高光与方向覆盖率](experiments/bistro-sheet-and-probe-estimators.md#h68--首交天空高光与方向覆盖率)。原始链接与各方法的使用范围见报告。 |
 | H69 | Freeman、Sannikov、Pitt-Francis，2026，Split RC v2。Tollenaar，Split RC 实现说明。Veach，1997，光路采样。Pharr 等，PBRT。Zirr 等，2018，亮点重加权。 | [Bistro 路缘的探针光路与观测数权重](experiments/bistro-curb-probe-support.md)。报告记录作者原文和独立实现的范围。 |
+| H70 | Wright、Narkowicz、Kelly，2022，Lumen。Epic Games，UE 5.9 性能指南。Stachowiak、Uludag，2015，Frostbite 随机屏幕空间反射。AMD GPUOpen，SSSR 1.5。NVIDIA，NRD、反射与折射说明、RTXGI SHaRC。另核对 Split RC v2 及实现说明。 | [Bistro 混合光追帧预算](experiments/bistro-hybrid-frame-budget.md)。各来源用于对照探针分帧更新、二次着色共用和低密度反射的约束。 |
 
 ## 次级命中的光泽与漫反射
 

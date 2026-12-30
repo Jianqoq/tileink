@@ -2,7 +2,11 @@
 // evaluation [H2,H8]. Reconstruct only on the rough branch. A sparse quad
 // changes lanes each frame without assigning skipped rays a stale label.
 bool trace_lane(uint2 p,SurfaceH m){
+#if START_REFLECTION && REFRACTION_PSR && !PRISM
+    if(VIEW_ID!=0u || m.glass>0 || m.rough<=0)return true;
+#else
     if(FILTERS.y==0 || m.glass>0 || m.rough<=0)return true;
+#endif
     float density=max(OPTICS.z,1-m.rough/max(OPTICS.y,1.e-6));
     uint lane=(p.x&1u)|((p.y&1u)<<1u);
     uint rank=(lane+dimension_seed(p>>1u,173u)+FRAME_NO)&3u;
@@ -117,7 +121,25 @@ float4 optical_h(uint2 p,Patch s,Boundary info,LobesH lobes,uint band,bool trans
     if(transmission&&record.diffuse_receiver)distance+=DIFFUSE_TRANSMISSION_OFFSET;
     return float4(record.radiance,record.exact && s.m.rough==0?-distance:distance);
 }
+#if START_REFLECTION && REFRACTION_PSR && !PRISM
+// H70. Keep consecutive launches on the same sampling rank across
+// 2 x 2 tiles. All lanes still initialize their own output pixel.
+uint2 rough_launch_h(uint2 p){
+    if(VIEW_ID!=0u||any((SIZE&1u)!=0u))return p;
+    uint2 tile_extent=SIZE>>1u;
+    uint tiles=tile_extent.x*tile_extent.y;
+    uint index=p.x+SIZE.x*p.y;
+    uint phase=index/tiles;
+    uint tile=index%tiles;
+    uint2 quad=uint2(tile%tile_extent.x,tile/tile_extent.x);
+    uint lane=(phase-dimension_seed(quad,173u)-FRAME_NO)&3u;
+    return (quad<<1u)+uint2(lane&1u,lane>>1u);
+}
+#endif
 void trace_optical(uint2 p){
+#if START_REFLECTION && REFRACTION_PSR && !PRISM
+    p=rough_launch_h(p);
+#endif
     float4 mirror=0,glass=0;
 #if RECORD_REFRACTION_RECEIVER
     float4 coverage_receiver=0;
@@ -157,7 +179,8 @@ void trace_optical(uint2 p){
             TiInterface face=interface_h(s,info,ti_media(1),band);
             LobesH lobes=split_interface(s,face,u);
 #if !CONTINUE_GLASS
-            if(optical_lobe(s.m)&&trace_lane(p,s.m)){
+            bool reflective=optical_lobe(s.m);
+            if(reflective&&trace_lane(p,s.m)){
                 float4 value=optical_h(p,s,info,lobes,band,false,89u,false
 #if REFRACTION_PSR
                     ,unused_signal,unused_guide
@@ -185,6 +208,9 @@ void trace_optical(uint2 p){
                 }
 #endif
             }
+#if START_REFLECTION && REFRACTION_PSR && !PRISM
+            else if(reflective)mirror.w=ROUGH_REFLECTION_NOT_TRACED;
+#endif
 #endif
 #if !START_REFLECTION
             if(s.m.glass>0 && LIMITS.y!=0 && VIEW_ID!=15u){

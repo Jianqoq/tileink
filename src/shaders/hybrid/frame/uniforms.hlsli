@@ -114,6 +114,7 @@ struct SurfaceH{
 };
 static const uint SURFACE_CURVED=1u;
 static const float DIFFUSE_TRANSMISSION_OFFSET=65536.;
+static const float ROUGH_REFLECTION_NOT_TRACED=-65504.;
 static const float UNFILTERED_SPECTRAL_TRANSMISSION=-2.;
 // Transmitted RGB carries camera-visible emission. The PSR slot carries the stochastic remainder.
 // More negative tags encode the reflected fraction at the first interior face.

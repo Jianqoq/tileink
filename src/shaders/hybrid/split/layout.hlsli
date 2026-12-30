@@ -107,6 +107,7 @@ int3 corner_index(uint i){
 }
 #endif
 #if STAGE_trace_sample || STAGE_scatter_sample
+static const uint DENSE_PROBE_STRIDE=4u;
 // Algorithm 3. One common Cranley shift for the complete hierarchical
 // sequence. No independent random rotation per pixel or per probe.
 float3 direction_h(uint2 p,float3 n){

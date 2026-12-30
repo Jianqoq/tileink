@@ -102,11 +102,52 @@ float refraction_confidence_h(uint2 p,float4 guide,float initial){
     return c;
 }
 #endif
+#if EXTERNAL && REFRACTION_PSR && !PRISM
+// H70. Fill only intentionally untraced rough pixels. Supply the sole
+// REBLUR pass with compatible radiance and hit-distance observations.
+float4 rough_support_h(uint2 p,SurfaceH m){
+    if(VIEW_ID!=0u||m.glass>0||m.depth<=0||m.rough<=0||!optical_lobe(m))return 0;
+    float4 limits=asfloat(TI_RAW(35));
+    float3 origin=position_h(p).xyz;
+    float3 normal=geom_h(p);
+    float object_id=receiver(p,1u).x;
+    float band=pixel_width(m.depth);
+    float4 sum=0;
+    float normalization=0;
+    [unroll]for(int y=-1;y<=1;++y){
+        [unroll]for(int x=-1;x<=1;++x){
+            int2 q=int2(p)+int2(x,y);
+            if(!inside_view(q))continue;
+            float4 sample_value=TI_LOAD(reflected,q);
+            if(sample_value.w<=0||receiver(q,1u).x!=object_id)continue;
+            SurfaceH sample_surface=surface_h(q);
+            if(sample_surface.glass>0||sample_surface.rough<=0||
+               abs(sample_surface.rough-m.rough)>limits.z||
+               abs(sample_surface.metal-m.metal)>limits.w)continue;
+            float cosine=dot(sample_surface.n,m.n);
+            if(cosine<limits.y)continue;
+            float height=abs(dot(position_h(q).xyz-origin,normal));
+            if(height>band)continue;
+            float weight=cosine*rcp(1+x*x+y*y);
+            sum+=weight*float4(sample_value.rgb/glossy_weight(sample_surface),sample_value.w);
+            normalization+=weight;
+        }
+    }
+    if(normalization==0)return 0;
+    sum/=normalization;
+    sum.rgb*=glossy_weight(m);
+    return sum;
+}
+#endif
 void prepare_reflections(uint2 p){
     SurfaceH m=surface_h(p);
     float4 data=TI_LOAD(reflected,p);
 #if EXTERNAL
     float3 response=glossy_weight(m);
+#if REFRACTION_PSR && !PRISM
+    if(data.w==ROUGH_REFLECTION_NOT_TRACED&&m.rough>0&&m.glass==0)
+        data=rough_support_h(p,m);
+#endif
     float4 through=TI_LOAD(transmitted,p);
 #if HAVE_CONFIDENCE_OUT
     hy_confidence_out[p]=1;
@@ -359,7 +400,11 @@ void combine_layers(uint2 p){
 #if REFRACTION_PSR
             if(fallback.w<0)t+=fallback.rgb;
 #endif
-            if(in_nrd_range(m)&&optical_lobe(m)&&raw.w>=0){
+            bool estimated_rough=false;
+#if REFRACTION_PSR && !PRISM
+            estimated_rough=raw.w==ROUGH_REFLECTION_NOT_TRACED&&m.rough>0&&m.glass==0;
+#endif
+            if(in_nrd_range(m)&&optical_lobe(m)&&(raw.w>=0||estimated_rough)){
                 r=unpack_reblur(TI_LOAD(hy_filtered,p))*glossy_weight(m);
             }
         }
