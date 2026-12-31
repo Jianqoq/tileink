@@ -11,6 +11,38 @@ float ti_atom(TiLobes l,float3 view,bool coat,bool through){
     float top=l.coat_alpha==0?l.coat:0;
     return mass*(aligned?base+top:(coat?top:base));
 }
+#if TI_STRATIFY_GLASS && !TI_ROUGH_BASE
+// For a single smooth solid lobe the Fresnel decision also gives its PDF.
+// Keep the sampled direction and both hemisphere tests of ti_sample_lobe.
+TiScatter ti_sample_smooth_solid(TiLobes l,float3 g,float3 view,float choice){
+    TiScatter x=(TiScatter)0;
+    float3 v=ti_local_view(l,view),h=float3(0,0,1);
+    if(v.z<=0)return x;
+    float f=l.eta==1?0:ti_interface_f(l,v.z);
+    x.through=uint(choice>=f);
+    float3 d;
+    if(x.through!=0u){
+        d=l.eta==1?-v:refract(-v,h,l.eta);
+        x.pdf=1-f;
+#if TI_ROULETTE
+        x.glass_transmission=true;
+#endif
+    }else{
+#if TI_ORDERED_MATH
+        d=mad(2.0f*ti_rg_incidence(v,h),h,-v);
+#else
+        d=reflect(-v,h);
+#endif
+        x.pdf=f;
+    }
+    float side=x.through!=0u?-1:1;
+    if(d.z*side<=0 || !(x.pdf>0 && isfinite(x.pdf)))return (TiScatter)0;
+    x.dir=normalize(l.t*d.x+l.b*d.y+l.n*d.z);
+    if(dot(x.dir,g)*side<=0)return (TiScatter)0;
+    x.delta=1u;
+    return x;
+}
+#endif
 // rough_only is a compile-time choice in the Local camera integrator.
 // It excludes only tail, coat, glass, sheen and mirror events. The back
 // diffuse lobe keeps the same interval and the same hemisphere tests.

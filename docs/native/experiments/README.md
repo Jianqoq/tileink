@@ -19,6 +19,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 已经尝试过的方向 | 依据和复测边界 |
 |---|---|
 | 全路径雾束模糊和墙地暗线 | [聚光灯锥内采样和体积引导](path-fog.md)。原生 1080p、单次 RR 和受影响快照。 |
+| 全路径清玻璃方格和折射帧时 | [Fresnel 分层、路径长度和零贡献选灯](path-fog-and-glass.md)。`vitrine_clear` 同配置双后端对照。 |
 | 混合光追与路径追踪同机位性能，ReSTIR DI、间接光、反射滤波 | [Lumenfold 庭院双后端](hybrid-garden-performance.md) |
 | Bistro、3D 画质修复前后 GPU 帧时、混合光追描述符容量 | [同回放短测与修复](bistro-snapshot-cost.md) |
 | Bistro 全路径因薄玻璃透光修复增加了多少查询和着色 | [薄片重查与着色的实际频率](bistro-snapshot-cost.md#薄片重查与着色的实际频率)。双后端事件计数、Nsight 采集限制和精确路径性能试验。 |

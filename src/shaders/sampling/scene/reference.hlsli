@@ -363,6 +363,9 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
 #endif
     signals.rr_branch=path.words[4].z;
     signals.rr_t=asfloat(path.words[4].w);
+#if TI_STRATIFY_GLASS && !TI_ROUGH_BASE
+    const bool cameraInAir=false;
+#endif
     ti_at_list=path.words[2].w&~3u;
     ti_at_slots=path.words[2].w&3u;
     ti_at_length=asfloat(path.words[3].w);
@@ -534,6 +537,13 @@ float3 ti_reference(
 #endif
 #if TI_RTXPT && TI_LOCAL_RESUME
     if(start>0u && index==0u)ti_rr_resume(p,signals);
+#endif
+#if TI_STRATIFY_GLASS && !TI_ROUGH_BASE
+#if TI_OPEN_ONLY || TI_LOCAL_RESUME
+    const bool cameraInAir=false;
+#else
+    bool cameraInAir=media.depth==0u;
+#endif
 #endif
     uint3 domains=asuint(settings.gates.xyz);
 #if TI_PRIMARY_QUEUE && !TI_LOCAL_RESUME
@@ -896,10 +906,19 @@ float3 ti_reference(
             receiver_axis=(TI_RAW(17).x!=0u && transmit)?0:hit.normal;
 #endif
 #endif
-            // A pure smooth dielectric has only discrete scattering events.
+            // An ideal dielectric without other lobes contributes only
+            // through its delta continuation, not a sampled light direction.
+#if TI_STRATIFY_GLASS && !TI_SURFACE_ONLY && !TI_OPEN_ONLY && !TI_ROUGH_BASE
+            bool solidDelta=l.thin==0u && l.glass==1 && l.alpha.y==0 &&
+                l.coat==0 && l.sheen==0 && l.residual==0;
+#else
+            const bool solidDelta=false;
+#endif
             if(local_weight>0 && settings.region.z!=0u
 #if TI_REUSE_GUIDES && TI_SIMPLE_LOBES
                && !(l.glass==1 && l.alpha.y==0)
+#else
+               && !solidDelta
 #endif
             ){
 #if TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)
@@ -1010,16 +1029,21 @@ float3 ti_reference(
 #if TI_ROUGH_BASE && (((!defined(__spirv__) || TI_FUSED_LOCAL) && TI_LOCAL_CONE && TI_SINGLE_CUTOUT))
             x=ti_sample_bsdf(l,hit.normal,view,pair_u,choices,true);
 #elif TI_STRATIFY_GLASS && !TI_ROUGH_BASE
-            // Use separate bits of a randomized 2x2 net for the first two
-            // Fresnel choices. Each complete quad and each group of four
-            // samples covers all bit pairs.
+            // Preserve the nearby reflect/transmit coverage for thin or
+            // glossy interfaces and for a camera already in a medium.
 #if TI_GUIDE_SUFFIX
             const float reflectionProposal=0;
+            const bool stratifyFresnel=false;
 #else
             float reflectionProposal=0;
+            bool stratifyFresnel=false;
             if(l.glass==1 && l.eta!=1){
                 if(bounce<2u && m[1].y<0.04f){
-                    reflectionProposal=0.5f;
+                    // A smooth solid usually transmits nearly all incident
+                    // energy. Its first two interfaces use physical Fresnel
+                    // probabilities within the temporal strata.
+                    stratifyFresnel=cameraInAir && l.thin==0u && m[1].y==0;
+                    reflectionProposal=stratifyFresnel?0:0.5f;
 #if !TI_SPARSE_LIGHTING
                     // Only dual motion on a smooth first interface can
                     // request the extra reflection stratum. Keep at least
@@ -1027,7 +1051,7 @@ float3 ti_reference(
                     // or (1-F) / (1-p) without changing the physical PDF.
                     [branch]if(bounce==0u && m[1].y==0 && settings.features.z==1u){
                         float4 dualGuide=secondary_out[p+uint2(0,2*settings.region.y)];
-                        if(dualGuide.w==2.f)reflectionProposal+=0.25f*dualGuide.z;
+                        if(dualGuide.w==2.f && !stratifyFresnel)reflectionProposal+=0.25f*dualGuide.z;
                         if(dualGuide.w==ti_rr_sky_sheet){
                             // The reflected delta is complete. Spend the
                             // path on transmission and restore its physical
@@ -1052,20 +1076,23 @@ float3 ti_reference(
                 else if(bounce==0u && l.thin!=0u && m[1].y<0.125f)reflectionProposal=0.25f;
             }
 #endif
-            if(reflectionProposal>0){
+            if(stratifyFresnel){
+                // Each four-sample group covers both Fresnel decisions
+                // without imposing a spatial grid on the noisy signal.
+                uint ordinal=settings.region.w*settings.features.z+index;
+                uint key=ti_pcg(settings.options.x^ti_pcg(ordinal>>2u));
+                key=ti_pcg(ti_pcg(key^p.x)^p.y);
+                uint rank=key^ordinal;
+                choices.y=0.5f*(float((rank>>bounce)&1u)+choices.y);
+            }else if(reflectionProposal>0){
                 uint key=ti_pcg(settings.options.x^ti_pcg(settings.region.w)^ti_pcg(index>>2u));
                 key=ti_pcg(ti_pcg(key^(p.x>>1u))^(p.y>>1u));
                 // Two distinct rows from {x, y, x xor y} give a bijection.
-                // Vary both axes and the phase to avoid directional patterns.
                 uint a=p.x&1u,b=p.y&1u;
                 uint rot=(key>>3u)%3u;
                 uint u=rot==0u?a:rot==1u?b:a^b;
                 uint v=rot==0u?b:rot==1u?a^b:a;
                 uint dir=(key&4u)==0u?u|(v<<1u):v|(u<<1u);
-                // Rotate only for smooth panes big enough to span a 2x2
-                // stratum. Projected double area divided by the longest
-                // world edge bounds the projected minimum altitude below.
-                // A complete group already covers all outcomes per pixel.
                 float3 camera=hit.position-asfloat(TI_RAW(2u)).xyz;
                 float3 incident=TI_RAW(6u).y!=0u?normalize(camera):view;
                 float diameter=ti_camera_cone(hit.position).x;
@@ -1081,11 +1108,16 @@ float3 ti_reference(
                 }else choices.y=0.5f*(float((rank>>bounce)&1u)+choices.y);
             }
             float correction;
+            [branch]if(solidDelta && reflectionProposal==0 && choices.x<1){
+                x=ti_sample_smooth_solid(l,hit.normal,view,choices.y);
+                correction=1;
+            }else{
 #if TI_NEE_FEEDBACK
-            x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,reflectionProposal,correction);
+                x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,reflectionProposal,correction);
 #else
-            x=ti_sample_lobe(l,hit.normal,view,pair_u,choices,false,reflectionProposal,correction);
+                x=ti_sample_lobe(l,hit.normal,view,pair_u,choices,false,reflectionProposal,correction);
 #endif
+            }
 #elif TI_NEE_FEEDBACK
             float unused;
             x=ti_at_sample(lightGuide,l,hit.normal,view,pair_u,choices,0,unused);

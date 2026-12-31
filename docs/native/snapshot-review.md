@@ -279,6 +279,10 @@ DX12 and Vulkan passed the independent narrow-cone check and the single/double-s
 
 At native 1080p, the Path snapshots reproduce a dark wall-floor edge in fog. [The D115 review](experiments/path-fog.md) records the HDR checkpoints, the existing Cycles comparisons, and the cost of retaining cone-conditioned volume sampling on camera and delta segments.
 
+## Clear glass grid
+
+The Path snapshots of `vitrine_clear` expose a 2 × 2 pattern from the first two Fresnel decisions. Per-pixel temporal strata with physical probabilities fix the pattern for smooth solid interfaces reached from outside. [The D116 review](experiments/path-fog-and-glass.md) records the comparison to the fixed Cycles reference, the added path segments and the cost of the resulting workload.
+
 ## Keeping the other lobe inside glass
 
 In the clear showcase the first set of overhead lights was visible. Other sets seen by Cycles were missing at the top and behind the first row. For instance the reference and Hybrid center column luminances at y=285 were 123 and 58. A closed box with a red light behind the eye and a green light behind the box isolates partial reflection independently of diffuse lighting, light picking or reconstruction. With air and index 1.5 at normal incidence the transmission AOV should have green (1−0.04)² after two events. At three it also needs red 0.04(1−0.04)². The previous linear reading was (0, 0.9216, 0) in both cases.
