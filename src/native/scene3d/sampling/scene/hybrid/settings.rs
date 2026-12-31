@@ -274,6 +274,9 @@ pub struct Settings {
     pub orca_sharc: Option<OrcaSharc>,
     /// When available, selects the NVIDIA neural cache in place of the cascade solve.
     pub nrc: Option<NrcGi>,
+    /// Optional guaranteed streaming region, [min, max] in scene coordinates.
+    /// Reserve it at NRC startup while retaining the live scene's feature scale.
+    pub nrc_streaming_bounds: Option<[[f32; 3]; 2]>,
     /// Opt in to experimental adaptive screen probes for indirect diffuse
     /// lighting with diffuse NRD. Skipping compatible receivers can save
     /// tracing work, but rare bright paths can spread into a visible patch.
@@ -310,6 +313,7 @@ impl Default for Settings {
             restir_gi: None,
             orca_sharc: None,
             nrc: None,
+            nrc_streaming_bounds: None,
             adaptive_screen_probes: false,
             reflections: Some(Reflections::default()),
             occlusion: Occlusion::default(),
@@ -350,6 +354,7 @@ impl Settings {
                 exposure: other.exposure,
                 display: other.display,
                 metering: other.metering,
+                nrc_streaming_bounds: other.nrc_streaming_bounds,
                 ..*self
             } == *other
     }
@@ -397,6 +402,11 @@ impl Settings {
                     || self.orca_sharc.is_some()
                     || !(2..=4).contains(&gi.bounces)
                     || gi.training_frames > 4096
+                    || self.nrc_streaming_bounds.is_some_and(|[low, high]| {
+                        low.into_iter()
+                            .zip(high)
+                            .any(|(a, b)| !a.is_finite() || !b.is_finite() || a >= b)
+                    })
             })
             || self.orca_sharc.is_some_and(|gi| {
                 !(self.restir_gi.is_none()

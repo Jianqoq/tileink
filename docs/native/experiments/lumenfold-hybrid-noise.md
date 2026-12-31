@@ -301,6 +301,20 @@ Matt Pharr、Bartlomiej Wronski、Marco Salvi、Marcos Fajardo 的《Filtering A
 - NVIDIA RTX Team，《Real-Time Path Tracing in Games》，2026 年 6 月，及 RTXDI 的降噪置信度和 GI 集成指南。用于核对保留背景历史与淘汰失效储样的区别。没有增加置信度纹理或新的跨帧缓存。 [白皮书](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/README.md) · [RTXDI 置信度](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/Confidence.md) · [ReSTIR GI 接入](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md)
 - Evgeny Makarov（NVIDIA，2023）、Juha Sjoholm（NVIDIA，2022）和 Khronos Vulkan 规范用于排查遍历与提交等待。对照复现后将修复定位在宿主 NRC 生命周期，并未改变加速结构的求交算法或 Vulkan 同步。 [Makarov](https://developer.nvidia.com/blog/practical-tips-for-optimizing-ray-tracing/) · [RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Vulkan 同步](https://docs.vulkan.org/spec/latest/chapters/synchronization.html) · [Vulkan WSI](https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html)
 
+## 灯桥镇长距离移动与 NRC 流送范围
+
+基线 Tileink `aa074e4d2`、Lumenfold 当前 `codex/hybrid-gi` 宿主。RTX 4090、NVIDIA 621.47、Minecraft Vulkan，原生 1920×1080 DLAA、NRC 全率、SIGMA 与两路 REBLUR、固定光照、六区块、反射粗糙度上限 0.80。隔离灯桥镇存档从观景台复现机位横越约 70 格再原路返回。取预热后的 3080 个客户端帧间隔，坐标随帧号推进。原实机两帧原生调用为 2080.30 和 1933.85 ms，Java 准备均约 2.3 ms，世界代次和几何原点不变。
+
+基线在 X=-16.03 完整复现，跨界帧间隔 2300.12 ms。用带细分记录的宿主与桥再次复现，跨界帧间隔 2169.71 ms。BLAS/TLAS 及查询视图准备约 2.11 ms，桥对象和 SDK 上下文重新配置 4.42 ms。新网络首次 `QueryAndTrain` 调用阻塞 2150.49 ms，Resolve 0.03 ms。该处应用着色器和管线缓存没有新增文件或 DXC 编译。初始视距下 NRC 下界 X=-122，进入新区块后可命中的几何最小 X=-128，触发重新建网。在原路返回时，扩展后的边界已覆盖相同区块，未复现该停顿。原始日志为 `town-glass-fixed-live.log`、`town-travel-baseline.log`、`town-travel-diagnostic.log` 和 `town-travel-bridge-trace.log`。
+
+在首次初始化时合并宿主声明的流送范围和实际光追几何。Lumenfold 按已有重定位距离、最大光追半径、完整末端区块和维度高度声明这个范围。场景不出界时保留 SDK 会话和已训练结果，原有区块增量与 BVH 更新机制照常运行。保持实际场景推导出的最小特征尺度，本例均为 0.05078125。正常设置不增加光线、可见性检查或缓冲纹理。实际换维度、改变分辨率或重建坐标原点仍有初始化。对未声明范围的宿主保留原来的推导行为。
+
+修复版带相同阶段计时器的同路复验只建立一次网络。问题机位的帧间隔降至 13.33 ms。完整移动区间平均 8.74 ms、P95 17.47 ms、峰值 32.22 ms，超过 100 ms 的帧为零。正式本机库再次完成 3080 帧，原卡顿位置 13.10 ms，平均 8.84 ms、P95 17.63 ms、峰值 30.97 ms，超过 100 ms 的帧为零。首次遇到新范围时，诊断版预热阶段的 SDK 首次查询训练花了约 3.05 秒。测量针对移动中的阻塞，未把初始化计入往返统计。日志为 `town-travel-reserved.log` 和 `town-travel-release.log`。
+
+在观景台用相同的分层读回和机位复测此前获确认的玻璃修复。各取 24 张固定帧的均值图，整图每通道平均绝对差为 0.19 个 RGB8 显示级。木顶远离亮边的相邻帧亮度差 P99 均为 1.00，超过 12 级的跳变为 79 → 82 个像素-帧对，全部在亮灯或亮边周围 6 像素内。玻璃后的接收面覆盖率一致。对照日志为 `town-glass-broad.log` 和 `town-glass-reserved-taps-v2.log`。
+
+参考 NVIDIA RTX 团队 RTXGI 2.9／NRC 0.16 的重配置指南与 `ContextSettings` 声明，核对其范围需要容纳真实可命中几何、最小特征尺寸独立配置，以及渲染循环配置可能引发停顿。参考 Thomas Müller 等（2021）的 NRC 工作区分在线更新与网络重建。Juha Sjoholm（NVIDIA，2022）和 Khronos Vulkan 的加速结构与管线创建规范用于排查增量构建、着色器重编及队列等待，这些机制没有被改动。保留官方桥和网络实现，流送范围的计算和设置由 Tileink 与 Lumenfold 实现。 [RTXGI 使用指南](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-3-reconfiguration-on-a-per-need-basis) · [SDK 头文件](https://github.com/NVIDIA-RTX/RTXGI/tree/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Libraries/Nrc) · [NRC 论文](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/) · [RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Vulkan 加速结构更新](https://docs.vulkan.org/refpages/latest/refpages/source/VkAccelerationStructureBuildGeometryInfoKHR.html) · [Vulkan 管线](https://docs.vulkan.org/spec/latest/chapters/pipelines.html) · [创建计算管线](https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateComputePipelines.html) · [队列等待](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueueWaitIdle.html)
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)

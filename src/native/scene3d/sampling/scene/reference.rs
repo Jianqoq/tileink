@@ -525,6 +525,7 @@ impl GpuReferenceTracer {
                 size,
                 scene,
                 false,
+                None,
             )
             .is_some();
         let probe = window.is_some_and(|w| w.probe);

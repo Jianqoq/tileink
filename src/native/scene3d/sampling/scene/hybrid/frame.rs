@@ -552,11 +552,16 @@ impl Lighting {
         size: [u32; 2],
         requested: bool,
         generation: u64,
+        streaming_bounds: Option<[[f32; 3]; 2]>,
     ) -> Result<bool> {
         if requested {
-            self.nrc
-                .get_or_insert_with(Default::default)
-                .prepare(device, world, size, generation)
+            self.nrc.get_or_insert_with(Default::default).prepare(
+                device,
+                world,
+                size,
+                generation,
+                streaming_bounds,
+            )
         } else {
             self.nrc = None;
             Ok(false)

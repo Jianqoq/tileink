@@ -18,6 +18,7 @@ impl Cache {
         world: World<'_>,
         size: [u32; 2],
         generation: u64,
+        streaming_bounds: Option<[[f32; 3]; 2]>,
     ) -> Result<bool> {
         let World::Device(scene) = world else {
             return Ok(false);
@@ -27,7 +28,14 @@ impl Cache {
             self.training_frames = 0;
             self.generation = Some(generation);
         }
-        match self.state.prepare(true, device, size, scene, true) {
+        match self.state.prepare(
+            true,
+            device,
+            size,
+            scene,
+            true,
+            streaming_bounds.map(|bounds| bounds.map(glam::Vec3::from_array)),
+        ) {
             None => {
                 self.prefix = None;
                 return Ok(false);

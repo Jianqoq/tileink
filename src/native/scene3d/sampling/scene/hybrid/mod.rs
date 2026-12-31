@@ -289,6 +289,7 @@ impl Renderer {
             shading_size,
             effective.nrc.is_some(),
             settings.generation,
+            settings.nrc_streaming_bounds,
         )? {
             effective.nrc = None;
         }

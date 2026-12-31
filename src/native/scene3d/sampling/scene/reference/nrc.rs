@@ -52,7 +52,13 @@ fn contains(volume: [f32; 7], low: Vec3, high: Vec3) -> bool {
     (0..3).all(|i| low[i] >= volume[i] && high[i] <= volume[i + 3])
 }
 
-fn volume(low: Vec3, high: Vec3, streaming: bool, prior: Option<[f32; 7]>) -> Option<[f32; 7]> {
+fn volume(
+    low: Vec3,
+    high: Vec3,
+    streaming: bool,
+    prior: Option<[f32; 7]>,
+    reserve: Option<[Vec3; 2]>,
+) -> Option<[f32; 7]> {
     let span = (high - low).max_element();
     if !low.is_finite()
         || !high.is_finite()
@@ -88,6 +94,10 @@ fn volume(low: Vec3, high: Vec3, streaming: bool, prior: Option<[f32; 7]>) -> Op
     } else {
         span / 4096.
     };
+    if let Some([min, max]) = reserve {
+        a = a.min(min);
+        b = b.max(max);
+    }
     (a.is_finite() && b.is_finite() && a.cmplt(b).all())
         .then_some([a.x, a.y, a.z, b.x, b.y, b.z, feature])
 }
@@ -102,6 +112,7 @@ impl State {
         size: [u32; 2],
         scene: &QueryView,
         streaming: bool,
+        reserve: Option<[Vec3; 2]>,
     ) -> Option<Preparation> {
         if !enabled {
             *self = Self::default();
@@ -123,6 +134,7 @@ impl State {
             n.scene.ptr_eq(&identity)
                 && n.transform.ptr_eq(&scene.transform_revision)
                 && scene.motion.is_none()
+                && reserve.is_none_or(|[low, high]| contains(n.volume, low, high))
         }) {
             return Some(Preparation::Reused);
         }
@@ -135,6 +147,7 @@ impl State {
         if let Some(n) = existing
             && let Some([low, high]) = bounds
             && contains(n.volume, low, high)
+            && reserve.is_none_or(|[low, high]| contains(n.volume, low, high))
         {
             n.scene = identity;
             n.transform = Weak::clone(&scene.transform_revision);
@@ -143,7 +156,7 @@ impl State {
         self.network = None;
         self.network = (|| {
             let [low, high] = bounds?;
-            let volume = volume(low, high, streaming, prior)?;
+            let volume = volume(low, high, streaming, prior, reserve)?;
             let session = Session::nrc(&device.context, size, volume)?;
             Some(Network {
                 session,
@@ -192,12 +205,12 @@ impl Network {
 fn nrc_bounds_include_flat_and_translated_scenes() {
     let a = Vec3::new(110., -42., 9.);
     let b = a + Vec3::new(5., 1., 0.);
-    let v = volume(a, b, false, None).unwrap();
+    let v = volume(a, b, false, None, None).unwrap();
     assert!((0..3).all(|i| v[i] < a[i] && v[i + 3] > b[i]));
     assert!(v[6] > 0.);
-    assert!(volume(a, a, false, None).is_none());
-    assert!(volume(b, a, false, None).is_none());
-    assert!(volume(a, Vec3::splat(f32::INFINITY), false, None).is_none());
+    assert!(volume(a, a, false, None, None).is_none());
+    assert!(volume(b, a, false, None, None).is_none());
+    assert!(volume(a, Vec3::splat(f32::INFINITY), false, None, None).is_none());
     assert_eq!(nrc_extent([13, 9]), [13, 29]);
 }
 
@@ -206,16 +219,33 @@ fn nrc_bounds_include_flat_and_translated_scenes() {
 fn nrc_streaming_volume_holds_adjacent_windows_and_grows_without_losing_detail() {
     let low = Vec3::new(-96., -128., -96.);
     let high = Vec3::new(112., 15., 112.);
-    let initial = volume(low, high, true, None).unwrap();
+    let initial = volume(low, high, true, None, None).unwrap();
     let offset = Vec3::new(0., 0., -16.);
     assert!(contains(initial, low + offset, high + offset));
     let offset = 5. * offset;
     assert!(!contains(initial, low + offset, high + offset));
-    let expanded = volume(low + offset, high + offset, true, Some(initial)).unwrap();
+    let expanded = volume(low + offset, high + offset, true, Some(initial), None).unwrap();
     assert!(contains(expanded, low, high));
     assert!(contains(expanded, low + offset, high + offset));
     for index in [0, 1, 3, 4, 5, 6] {
         assert_eq!(initial[index], expanded[index]);
     }
-    assert_eq!(volume(low, high, false, None).unwrap()[6], initial[6]);
+    assert_eq!(volume(low, high, false, None, None).unwrap()[6], initial[6]);
+}
+
+#[test]
+fn nrc_reserves_streamed_geometry_without_coarsening_features() {
+    let low = Vec3::new(-96., 0., -96.);
+    let high = Vec3::new(112., 52., 112.);
+    let original = volume(low, high, true, None, None).unwrap();
+    let reserve = [
+        Vec3::new(-2048., -64., -2048.),
+        Vec3::new(2048., 384., 2048.),
+    ];
+    let stable = volume(low, high, true, None, Some(reserve)).unwrap();
+    let shifted = Vec3::new(-32., 0., 0.);
+    assert!(!contains(original, low + shifted, high + shifted));
+    assert!(contains(stable, low + shifted, high + shifted));
+    assert!(contains(stable, reserve[0], reserve[1]));
+    assert_eq!(stable[6], original[6]);
 }
