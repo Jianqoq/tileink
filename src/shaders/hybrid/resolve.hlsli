@@ -220,6 +220,10 @@ void hy_resolve(uint2 p) {
 #endif
     float4 r=TI_LOAD(optical,p);
 #if HY_PACK_SIGNAL
+    bool opticalRecord=hy_reuse_receiver(m);
+#if HY_SEPARATE_TRANSMISSION
+    opticalRecord=opticalRecord || hy_rear_candidate(m);
+#endif
     // D105. Map a transmitted GGX lobe to the equivalent reflected
     // angular footprint used by the specular filter (Walter et al.).
     if(TI_RAW(20u).w>0u && m.transmit>0 && m.rough>=0.08f && (m.boundary&2u)!=0u
@@ -242,7 +246,7 @@ void hy_resolve(uint2 p) {
             m.rough*=lerp(sqrt(sqrt(jac*(a+t)/(a*jac+t))),1.f,matteLight);
             hy_denoise_guides(p,m);
         }
-    }else if(hy_reuse_receiver(m)) {
+    }else if(opticalRecord) {
         float4 links=TI_LOAD(records,p);
 #if HY_SEPARATE_TRANSMISSION
         if(m.transmit>0 && hy_rear_candidate(m)) {

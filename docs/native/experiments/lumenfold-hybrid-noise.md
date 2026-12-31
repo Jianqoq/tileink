@@ -575,3 +575,51 @@ Alexey Panteleev（NVIDIA，2020）的《Rendering Perfect Reflections and Refra
 - Jon Greenberg（2026）的 ORCA 报告和 NVIDIA RTX 团队的 SHaRC 集成指南用于区分当帧辐射缓存与跨帧空间缓存。菜单沿用 Tileink 已有的联合种子追踪和缓存实现。 [ORCA，SIGGRAPH 2026](https://advances.realtimerendering.com/s2026/index.html) · [SHaRC](https://github.com/NVIDIA-RTX/SHARC/blob/main/docs/Integration.md)
 - Thomas Müller、Fabrice Rousselle、Jan Novák、Alexander Keller（2021）用于区分 NRC 的训练成本和查询收益。NVIDIA RTX Team 的 RTXGI 2.9 NRC 0.16 接入指南及 Khronos 的 Vulkan 初始化规范用于核对逻辑设备功能和 KHR 实例入口。Lumenfold 独立接入 RenderPearl 的能力协商，训练仍调用 NVIDIA SDK。 [NRC 论文](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/) · [RTXGI](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-22-vulkan-only---features-and-extensions) · [Khronos](https://docs.vulkan.org/spec/latest/chapters/initialization.html#initialization-functionpointers)
 - NVIDIA RTX Team 的《Real-Time Path Tracing in Games》（2026 年 6 月）和 Evgeny Makarov 的《Practical Tips for Optimizing Ray Tracing》（2023）用于考虑整帧阶段预算、射线和材质读取。此轮比较保持采样档，未采用减少几何或光路预算的方法。 [NVIDIA 性能白皮书](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/README.md) · [Makarov](https://developer.nvidia.com/blog/practical-tips-for-optimizing-ray-tracing/)
+
+## 灯桥镇近窗的薄片阴影优化
+
+基线为 `8430f03d1` 的近窗渲染路径。Vulkan RTX 4090，原生 1920 × 1080 DLAA、ReSTIR DI + ReSTIR GI、SIGMA、漫射和镜面 REBLUR，反射粗糙度上限 0.85。使用冻结的灯桥镇副本、6 区块、硬件求交和既有 OMM、同一近窗机位及沿 X 后退 2.85 格的远处对照。每组第 241–360 帧报告 GPU 时间，不纳入首次编译。入口试验使用两次普通内联基线夹住一次 RayGen。薄片优化在同机位复跑两次，远处各跑一次。
+
+| GPU 阶段计时 | 后接收面均值 ms | 剩余光学均值 ms | 整帧均值 ms | GPU P95 ms | MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 近处内联基线，两次均值 | 10.467 | 7.310 | 23.250 | 24.058 | 3093 |
+| 近处仅接收面切 RayGen | 10.732 | 7.344 | 23.577 | 24.798 | 3243 |
+| 近处阴影材质快速判定，两次均值 | 9.330 | 7.473 | 22.274 | 23.141 | 3093 |
+| 远处内联基线 | 3.375 | 3.727 | 14.131 | 14.800 | 3093 |
+| 远处阴影材质快速判定 | 3.116 | 3.777 | 13.967 | 14.625 | 3093 |
+
+RayGen 用现有派发入口，在此前庭院的低覆盖 NRC 测量之外复测近窗大覆盖的 ReSTIR GI，整帧与显存无收益，未采用。保留阴影材质快速判定。遮挡射线仍检查真实形状和 Alpha 覆盖。材质行的透射因子为零时，遮挡候选只剩 Alpha 未覆盖部分可通过，直接返回这部分。可能是透光薄片的材质仍走原有底色、法线、粗糙度和 Fresnel 求值。普通 Tileink 材质由贴图乘以透射因子，Lumenfold 的点材质程序明确声明保持零透射。未声明的程序继续执行完整求值。射线预算、时域引导、REBLUR 和 DLAA 设置一致。此轮未单独计数动态阴影、折射和完整材质查询。
+
+另关 GPU 计时，反向重跑近窗客户端。基线 33.81 FPS、P95 34.78 ms，候选 42.46 FPS、P95 25.33 ms。两项是客户端呈现间隔。上表的 GPU 整帧节省约 0.98 ms，客户端差额的其余部分未拆分归因。反向运行前的两组客户端结果仅作重复性记录，测试期间有后台构建。移除计时插桩的正式构建在隔离实例也完成 360 帧，在同一测量窗口为 41.53 FPS、P95 28.98 ms，没有替换玩家的安装版本。
+
+近窗两个版本第 160 帧的整图 RGB8 平均绝对差为 0.030 个显示级，P99 为 1 级。同一基线的重复检查为 0.024 和 1。并排检查了木顶、书架、玻璃边和灯附近，原始 PNG 和计时日志位于 `artifact/lumenfold-settings-ui/window-diagnostic/`。光学续追仍约 7.5 ms。后接收面拒绝时会回到光学走查，存在重复查找同一段透射路径的机会。此轮未改接收面接管条件或验证可省的重复求交次数。
+
+Vulkan Release 用 ReSTIR GI 重跑 `glass_transmission_receiver_layers`、`glass_refracted_receiver_motion`、`vitrine_clear` 和 `vitrine_frosted`，四张 PNG 与各自基线逐像素一致。并排核对了各用例已烘焙的 Cycles 8192 SPP 参考图。
+
+NVIDIA 的 RTX 实践建议尽量缩短遮挡候选的着色。用 PBRT 的薄片模型核对透射为零时的覆盖率结果。Makarov 的次级着色建议用于筛选重复求值，Panteleev 和 NRD 文档用于检查接收面引导仍走原通道。实现使用现有 Tileink 材质表和覆盖查询。文献年份、维护团队和链接见 [D118](../research-credits.md)。
+
+## 将反射预算与玻璃后接收面判定分开
+
+从近窗薄片阴影优化版继续。旧实现用折射后接收面的 F0 与漫反射响应比较，在暗色电介质上再用用户设定的反射粗糙度上限决定是否退出接收面 REBLUR。新的判断使用同一个渲染器已有的窄 GGX 波瓣条件。可用于漫射重建的粗糙电介质沿用透射接收面的实际深度、法线和运动。镜面主导及发光命中有独立光路。清玻璃本身的透射导向也独立判定，反射上限低于该界面的粗糙度时仍可分离透射信号。采样设置、默认粗糙度上限和 NRD 参数保持原值。微表面波瓣和主表面替换依据见 [D119](../research-credits.md)。
+
+新增 `glass_receiver_roughness_budget`，在同一清玻璃后放置三块同色暗电介质。两侧粗糙度 0.82 和 0.90，中间 0.12，面灯让窄高光在中间形成可见的独立倒影。参考使用 Blender Cycles 5.3.1、OptiX、8192 SPP 与 OIDN，1920 × 1080，只烘焙一张。
+
+灯桥镇 Vulkan 固定原机位，沿用原生 1080p DLAA、ReSTIR DI + ReSTIR GI、SIGMA、两路 REBLUR 与冻结世界。记录从 F8 开启后的前 12 帧和第 224–235 帧的输出。下表为预热后的相邻帧亮度变化绝对值 P99，按 RGB8 显示级计，排除基线中近饱和的像素。
+
+| 近窗配置 | 木顶 | 左灯周围 | 右灯周围 | 右书架 |
+| --- | ---: | ---: | ---: | ---: |
+| 修改前 0.85 | 18.78 | 5.42 | 5.08 | 14.08 |
+| 修改前 0.80 | 2.00 | 4.01 | 3.50 | 2.78 |
+| 修改后 0.85 | 2.00 | 3.79 | 3.71 | 2.85 |
+| 修改后 0.80 | 1.93 | 3.79 | 3.68 | 2.86 |
+| 修改后 0.00 | 2.00 | 4.36 | 4.07 | 2.86 |
+
+0.85 的木顶启动期 P99 为 53.74 → 15.41，预热区平均亮度为 48.74 → 72.40，接近旧版 0.80 的 72.38。0.00 对照排除了清玻璃本身还受反射上限控制的情况，仍可看到窗后物体。左右灯近邻在启动期保留部分高频变化。原始抓帧位于 `artifact/lumenfold-settings-ui/flash-recheck-startup/instance/screenshots/`，分析为 `window-diagnostic/receiver-class-flicker.json`。
+
+关闭画面读回后，用上节相同的阶段计时构建和统计窗口复测。0.85 的整帧 GPU 均值 22.500 → 21.364 ms，GPU P95 23.380 → 22.304 ms，客户端 43.99 → 46.30 FPS。后接收面 9.503 → 9.964 ms，剩余光学 7.554 → 6.011 ms。新版 0.80 为 18.583 ms、GPU P95 19.245 ms、客户端 53.10 FPS，后接收面 9.471 ms、剩余光学 3.713 ms。三组设备用量均为 3093 MiB。差异包含工作在两阶段之间重新分配，未单独统计动态射线数量。
+
+DX12 和 Vulkan Release 的 ReSTIR GI 各复跑六个场景。原有带 ReSTIR GI 快照的 `glass_transmission_receiver_layers`、`glass_refracted_receiver_motion`、`vitrine_frosted` 在两端均逐像素一致。另检查 `glass_dark_rough_receiver` 和 `mirror_object_end` 的固定参考图。新增场景两个后端的 RGB8 通道平均绝对差为 0.0072。中心光泽板保留实际倒影，仍有粗糙光泽采样的残余颗粒。DX12 实际加载系统 SDK 616，本次 DX12 仅作画质验证。格式检查与 Release Clippy 完成，Clippy 保留仓库现有警告。
+
+Vulkan Split RC 另复跑新增场景及 `glass_transmission_receiver_layers`，后者与原 PNG 逐字节一致。新增用例的三个渲染输出和 Cycles 参考保存在 `tests/transport_quality/glass_receiver_roughness_budget/`。
+
+提交前用最终 0.85 构建再串行复测远近机位，保持相机方向和其余设置，只沿 X 移动 2.85 格。远处至近处的客户端帧率为 72.94 → 47.48 FPS，客户端 P95 为 14.84 → 22.29 ms。整帧 GPU 均值 13.468 → 20.802 ms，其中透射接收面 3.153 → 9.452 ms，剩余光学 3.227 → 5.932 ms，两处显存读数均为 3093 MiB。原始日志为 `far-receiver-fixed-85-profile.log` 与 `near-receiver-fixed-recheck-85-profile.log`。

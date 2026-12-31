@@ -73,6 +73,13 @@ float3 hy_sheet_weight(HySurface pane,float3 direction) {
 float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 direction,float distance) {
     float alpha=saturate(ti_coverage(id.x,id.y,uv,false));
     if(alpha<=0)return 1;
+#if !TI_POINT_PROGRAM || TI_POINT_PRESERVE_TRANSMISSION_SUPPORT
+    // D57, D109, D118. If the palette has no specular transmission at the
+    // blocker, only its uncovered fraction can transmit this shadow ray.
+    // Textures can attenuate the factor. Opted-in programs preserve zero.
+    uint row=objects.Load(88u+80u*id.x);
+    [branch]if(row>=TI_ROWS(0).y || read_image(0,int2(8,row)).z<=0)return 1-alpha;
+#endif
     TiHit hit=(TiHit)0;
     hit.obj=id.x; hit.prim=id.y; hit.uv=uv; hit.position=position; hit.t=distance;
 #if !TI_RESOLVE_AT_MATERIAL

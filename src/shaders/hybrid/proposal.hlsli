@@ -35,7 +35,7 @@ float hy_escape(HySurface m,float nv,float nl) {
 // use that connection instead of also targeting it with a light sample.
 // Delta lights still need NEE. Never drop the diffuse part of the draw.
 bool hy_connect_glossy(HySurface m) {
-    return m.rough*m.rough<0.08f && hy_trace_specular(m);
+    return hy_narrow_specular(m) && hy_trace_specular(m);
 }
 
 #define HY_MIXED 0u

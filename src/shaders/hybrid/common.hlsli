@@ -238,6 +238,9 @@ bool hy_delta(HySurface m) {
 bool hy_trace_specular(HySurface m) {
     return TI_RAW(21u).w!=0u && m.rough<=asfloat(TI_RAW(20u).y) && m.live>0;
 }
+bool hy_narrow_specular(HySurface m) {
+    return m.rough*m.rough<0.08f;
+}
 #ifdef HY_DIRECT_SPECULAR_PLANE
 bool hy_filter_direct_specular(HySurface m) {
     return m.live>0 && m.depth<HY_NRD_RANGE && m.transmit==0 && !hy_trace_specular(m);
@@ -292,9 +295,13 @@ float3 hy_response(HySurface m,float3 v,float3 l,bool specular=true) {
 #define HY_REUSE_SLOTS TI_RAW(24u).w
 #define HY_IR_BASE (16u+8u*HY_SIZE.x*HY_SIZE.y)
 #define HY_IR_STRIDE 80u
-bool hy_reuse_receiver(HySurface m) {
+bool hy_receiver_guides(HySurface m) {
     return HY_REUSE_SLOTS>0u && m.depth>0 && m.depth<HY_NRD_RANGE &&
-           m.rough<0.08f && hy_trace_specular(m);
+           m.rough<0.08f && m.live>0;
+}
+
+bool hy_reuse_receiver(HySurface m) {
+    return hy_receiver_guides(m) && hy_trace_specular(m);
 }
 
 bool hy_mirror_demodulation(HySurface m) {
@@ -302,7 +309,7 @@ bool hy_mirror_demodulation(HySurface m) {
 }
 
 bool hy_rear_candidate(HySurface m) {
-    if(TI_RAW(40u).w==0u || !hy_reuse_receiver(m))return false;
+    if(TI_RAW(40u).w==0u || TI_RAW(21u).w==0u || !hy_receiver_guides(m))return false;
     // Keep the primary specular signal and replace only transmission.
     if((TI_RAW(23u).z&2u)!=0u)return TI_RAW(20u).w>0 && m.transmit==1 && m.metal==0;
     if(hy_mirror_demodulation(m))return !any(m.emission>0);

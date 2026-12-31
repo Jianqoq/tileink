@@ -144,6 +144,9 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
     receiverResponse=0;
     bool mirrorResponse=!transmit && !joint && hy_mirror_demodulation(m);
     bool reuse=hy_reuse_receiver(m);
+#if HY_SEPARATE_TRANSMISSION
+    reuse=reuse || (transmit && hy_rear_candidate(m));
+#endif
     // A straight thin sheet has a deterministic second hit, even when
     // its front reflection is stochastic. Curved/refraction paths and
     // stochastically selected branches cannot use this signal.
@@ -434,7 +437,7 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
         // Count visible emitters along this lobe only once, on the new ray.
         bool allowGlossy=HY_CAMERA_LIMIT==0u || step+1u<HY_CAMERA_LIMIT;
         bool glossy=allowGlossy && sourceRoughness<0.08f && (!transmit || local) && step==0u && m.transmit==0 && hy_trace_specular(m)
-            && m.rough*m.rough<0.08f && ti_luma(m.f0)>=ti_luma(hy_diffuse(m));
+            && hy_narrow_specular(m) && ti_luma(m.f0)>=ti_luma(hy_diffuse(m));
         bool terminal=false;
 #if !HY_SAMPLES
         // When the first reflection sees a glossy opaque surface, a power
@@ -751,7 +754,11 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
 #endif
     feedback_out[p]=hy_reflected(r+rear,hit,source);
     // In the combined signal the transmission plane is otherwise unused.
+#if HY_SEPARATE_TRANSMISSION
+    if(separate || hy_reuse_receiver(m))TI_STORE(p,links);
+#else
     if(hy_reuse_receiver(m))TI_STORE(p,links);
+#endif
     // D106. The merged path writes no transmission RGB. Only that
     // path uses the spare channel for the diffuse fraction.
     else if(glass)TI_STORE(p,float4(t,combined?diffuseFraction:0));

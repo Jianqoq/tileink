@@ -24,6 +24,8 @@ Path tracing and progressive Reference account for colored transmission through 
 
 Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
 
+`Reflections::max_roughness` limits the glossy reflection ray budget. Eligible clear-glass transmission uses the rear receiver's depth, normal, and motion for NRD independently of this limit. The front-surface reflection keeps its own signal.
+
 For an occluded area light, diffuse reconstruction uses the distance to the blocker to preserve contact shadows.
 
 A visible diffuse receiver can sample mesh emitters by way of a flat mirror in the current frame. Both segments are tested for visibility.

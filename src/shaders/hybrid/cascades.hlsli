@@ -304,10 +304,10 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float3 albedo=hy_diffuse(m);
     bool specularDominant=ti_luma(m.f0)>=ti_luma(albedo);
 #if HY_TRANSMISSION_REAR
-    // F0 greater than a dark albedo does not imply a narrow specular lobe.
-    // Keep rough dielectrics on the rear receiver when dedicated specular
-    // tracing would also skip them as primary hits. See D1 and D81.
-    if(!mirror)specularDominant=specularDominant && (m.metal>0 || hy_trace_specular(m));
+    // D119. F0 greater than a dark albedo does not imply a narrow specular lobe.
+    // Reserve a separate signal for metal-dominated or narrow reflections.
+    // The user budget for tracing reflections does not classify receivers.
+    if(!mirror)specularDominant=specularDominant && (m.metal>0 || hy_narrow_specular(m));
 #endif
     if(m.live<=0 || m.transmit>0 || m.back>0 || any(m.emission>0) || !any(albedo>0) ||
        m.depth<=0 || m.depth>=HY_NRD_RANGE || specularDominant)return;

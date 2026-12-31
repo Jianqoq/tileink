@@ -1264,6 +1264,34 @@ fn glass_optics(out: &mut Vec<Case>) {
     }
     out.push(s);
 
+    let mut s = Case::new("glass_receiver_roughness_budget");
+    s.eye = [0., -0.4, 4.5];
+    s.travel = 0.18;
+    s.sky = [0.02; 3];
+    s.add(
+        quad(vec3(0., 0., 1.5), 4.1 * X, 2.75 * Y),
+        [0.94, 0.97, 1.],
+        Sheet,
+        0.04,
+    );
+    // Dark dielectric on either side of the normal reflection budget.
+    // The glossy center still shows a sharp light response of its own.
+    for (x, roughness) in [(-1.27, 0.82), (1.27, 0.90), (0., 0.12)] {
+        s.add(
+            quad(x * X, 1.24 * X, 2.15 * Y),
+            [0.024, 0.016, 0.010],
+            Kind::Dielectric,
+            roughness,
+        );
+    }
+    s.add(
+        quad(vec3(0., 0.86, 0.52), -1.85 * X, 0.24 * Y),
+        [28., 18., 11.],
+        Emit,
+        0.,
+    );
+    out.push(s);
+
     let mut s = Case::new("glass_transmission_receiver_layers");
     s.eye = [0., -0.65, 4.6];
     s.shift = 0.24;
