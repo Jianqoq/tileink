@@ -151,6 +151,69 @@ struct TiConnection {
     float scatter_pdf;
 #endif
 };
+#if TI_THIN_DIRECT
+bool ti_possible_sheet(uint instance){
+    uint row=objects.Load(88+80*instance);
+    if(row>=TI_ROWS(0).y)return false;
+#if TI_POINT_PROGRAM
+    return true;
+#else
+    float4 transmission=read_image(0,int2(8,row));
+    return transmission.z>0 && transmission.w==0;
+#endif
+}
+// A thin slab transmits straight through, including its internal
+// Fresnel returns. Coverage mixes the filtered and uncovered fractions.
+// PBRT 4e and Mitsuba (D57, D59, D77, D114 in research-credits.md).
+float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 position,float3 direction,float distance,float exterior){
+    float coverage=saturate(ti_coverage(id.x,id.y,uv,false));
+    if(coverage==0)return 1;
+    if(!ti_possible_sheet(id.x))return 1-coverage;
+    TiHit hit=(TiHit)0;
+    hit.obj=id.x; hit.prim=id.y; hit.uv=uv; hit.t=distance; hit.position=position;
+#if !TI_RESOLVE_AT_MATERIAL && !TI_DEFER_HIT_PLANE
+    ti_resolve_geometry(hit,direction,true);
+#endif
+    TiFootprint footprint=(TiFootprint)0;
+    float3 dn[2],plane;
+    float4 m[16],tex;
+    if(!ti_path_material(hit,-direction,0,footprint,dn,m,tex,plane,true) ||
+       m[8].w>0 || m[8].z<=0)return 1-coverage;
+    TiInterface thin=(TiInterface)0;
+    thin.from_ior=exterior;
+    thin.to_ior=max(1.f,m[3].z);
+    TiLobes l=ti_material_lobes(m,hit.normal,-direction,thin);
+    float f=ti_interface_f(l,saturate(dot(l.n,-direction)));
+    return lerp(1,saturate(m[0].rgb)*(l.glass*(1-f)),coverage);
+}
+float3 ti_path_visibility(TiHit hit,uint2 face,TiEmitterRay ray,float3 departure,float exterior,bool separated=false){
+    // Continue to use the ordinary visibility path for sources reachable
+    // by a BSDF ray. Those paths already account for their transmission.
+    [branch]if(ray.density==0 || ray.direct_only){
+#if TI_SURFACE_OFFSET
+        // Binary coverage permits the usual terminating query. A fully
+        // blocking surface ends the segment in any traversal order.
+        if(separated){
+            uint blocker;
+            if(ti_surface_visibility(hit,ray,blocker)>0)return 1;
+            if(!ti_possible_sheet(blocker))return 0;
+        }
+#endif
+        uint mask=settings.layout_info.z;
+        if(mask==0u)return 1;
+        TiShadowSheet sheet;
+        sheet.exterior=exterior;
+        sheet.tint=1;
+        float visibility=ti_trace_transmittance(hit.position,ray.direction,0,
+            ray.distance_to_light,face,ray.endpoint,mask,departure,false,true,sheet);
+        return visibility*sheet.tint;
+    }
+#if TI_SURFACE_OFFSET
+    if(separated)return ti_surface_visibility(hit,ray);
+#endif
+    return ti_light_visibility(hit.position,face,ray,departure);
+}
+#endif
 TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,uint key,float weight,float2 uv){
     TiConnection c=(TiConnection)0;
 #if TI_SKY_ONLY
@@ -194,7 +257,7 @@ TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,ui
     return c;
 }
 TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,uint frame,
-                           TiLobes lobes,float3 view){
+                           TiLobes lobes,float3 view,float3 departure,float exterior){
     if(settings.region.z==0u)return (TiConnection)0;
     // All candidates at this vertex use the same receiver and hemisphere.
 #if TI_DECODED_AXIS
@@ -282,8 +345,14 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
             if(!any(selected.ray.emission>0))selected.weight=0;
         }
 #if TI_HIT_DRIVEN && TI_SURFACE_OFFSET
+#if TI_THIN_DIRECT
+        if(selected.weight<=0)return (TiConnection)0;
+        selected.ray.emission*=ti_path_visibility(h,uint2(h.obj,h.prim),selected.ray,departure,exterior,true);
+        if(!any(selected.ray.emission>0))return (TiConnection)0;
+#else
         if(selected.weight<=0 || ti_surface_visibility(h,selected.ray)==0)
             return (TiConnection)0;
+#endif
 #endif
         // Score using the source distribution. Apply the balance
         // heuristic once, with the actual count of that source's draws.
@@ -308,14 +377,18 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     return ti_light_candidate(h,volume,transmit,axis,key,weight,uv);
 #endif
 }
-TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view){
-    return ti_propose_at(h,volume,transmit,p,depth,index,settings.region.w,lobes,view);
+TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0,float exterior=1){
+    return ti_propose_at(h,volume,transmit,p,depth,index,settings.region.w,lobes,view,departure,exterior);
 }
-TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0){
-    TiConnection c=ti_propose(h,volume,transmit,p,depth,index,lobes,view);
+TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0,float exterior=1){
+    TiConnection c=ti_propose(h,volume,transmit,p,depth,index,lobes,view,departure,exterior);
     if(c.weight>0){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
+#if TI_THIN_DIRECT
+        c.ray.emission*=ti_path_visibility(h,face,c.ray,departure,exterior);
+#else
         c.weight*=ti_light_visibility(h.position,face,c.ray,departure);
+#endif
     }
     return c;
 }

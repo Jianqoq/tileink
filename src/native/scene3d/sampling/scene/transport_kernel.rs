@@ -110,6 +110,7 @@ pub(super) struct Features {
     pub vertex_fetch: VertexFetch,
     pub progressive: bool,
     pub opaque: bool,
+    pub thin_direct: bool,
     pub diffuse_only_transmission: bool,
     pub adaptive: bool,
     pub compact: bool,
@@ -609,6 +610,7 @@ pub(super) fn kernel(
         vertex_fetch,
         progressive,
         opaque,
+        thin_direct,
         diffuse_only_transmission,
         adaptive,
         compact,
@@ -741,6 +743,9 @@ pub(super) fn kernel(
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
     tuning.define(&mut specialization);
+    if thin_direct {
+        specialization.push_str("#define TI_THIN_DIRECT 1\n");
+    }
     if let Some(program) = point_program {
         specialization.push_str(concat!(
             "#define TI_POINT_PROGRAM 1\n#define TI_POINT_PARAM(i) asfloat(TI_RAW(25u+(i)))\n",
@@ -1234,6 +1239,7 @@ mod tests {
             vertex_fetch: VertexFetch::General,
             progressive: true,
             opaque: false,
+            thin_direct: false,
             diffuse_only_transmission: false,
             distant: false,
             single_sun: false,

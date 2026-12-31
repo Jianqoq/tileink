@@ -118,7 +118,12 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
 #if TI_SURFACE_OFFSET
 // With a separated origin, opaque triangles can terminate shadow rays
 // in hardware. Mesh lights still expose the destination primitive.
+#if TI_THIN_DIRECT
+float ti_surface_visibility(TiHit hit,TiEmitterRay light,out uint blocker){
+    blocker=~0u;
+#else
 float ti_surface_visibility(TiHit hit,TiEmitterRay light){
+#endif
     if(settings.layout_info.z==0u)return 1.0f;
     float offset=dot(hit.normal,light.direction)<0?-hit.normal_offset:hit.normal_offset;
     bool mesh=light.endpoint.x!=~0u;
@@ -151,8 +156,18 @@ float ti_surface_visibility(TiHit hit,TiEmitterRay light){
         if(ti_coverage(id.x,id.y,q.CandidateTriangleBarycentrics(),true)>0.0f)
             q.CommitNonOpaqueTriangleHit();
     }
-    return q.CommittedStatus()==COMMITTED_NOTHING?1.0f:0.0f;
+    if(q.CommittedStatus()==COMMITTED_NOTHING)return 1.0f;
+#if TI_THIN_DIRECT
+    blocker=TI_COMMITTED_OBJECT(q);
+#endif
+    return 0.0f;
 }
+#if TI_THIN_DIRECT
+float ti_surface_visibility(TiHit hit,TiEmitterRay light){
+    uint blocker;
+    return ti_surface_visibility(hit,light,blocker);
+}
+#endif
 #endif
 float ti_light_visibility(float3 position, uint2 face, TiEmitterRay r,float3 departure=0){
     uint mask=settings.layout_info.z;

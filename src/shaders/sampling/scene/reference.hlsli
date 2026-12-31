@@ -10,10 +10,10 @@
 #ifndef TI_INLINE_PATH
 #define TI_INLINE_PATH 0
 #endif
-// A single binary cutout makes visibility zero or one, including thin
-// sheets. In dense cutouts most light connections can be blocked. Test
+// A single binary cutout makes coverage zero or one. In dense cutouts
+// most light connections can be blocked. Test
 // visibility before evaluating the direct BSDF and MIS in these kernels.
-#if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY
+#if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY && !TI_THIN_DIRECT
 #if !defined(__spirv__) || TI_FUSED_LOCAL || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
 #define TI_VISIBILITY_FIRST 1
 #endif
@@ -625,7 +625,7 @@ float3 ti_reference(
 #if TI_NEE_FEEDBACK
             ti_at_vertex(bounce,true);
 #endif
-            TiConnection c=ti_connect(hit,true,true,p,bounce,index,(TiLobes)0,0);
+            TiConnection c=ti_connect(hit,true,true,p,bounce,index,(TiLobes)0,0,0,ti_current_ior(media));
             x.pdf=0.079577471546f;
             if(c.weight>0){
                 float3 direct=beta*x.pdf*ti_incident(c,x.pdf,v);
@@ -895,7 +895,7 @@ float3 ti_reference(
 #endif
             ){
 #if TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)
-                c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view);
+                c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view,departure,ti_current_ior(media));
 #elif TI_INLINE_PATH
                 {
                     c=ti_propose(hit,false,transmit,p,bounce,index,l,view);
@@ -905,12 +905,16 @@ float3 ti_reference(
                 // for an identically zero response can be discarded.
                 c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view);
                 if(c.weight>0){
-                    if(ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w))
+                    if(ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w)){
+#if TI_THIN_DIRECT
+                        c.ray.emission*=ti_path_visibility(hit,face,c.ray,departure,ti_current_ior(media));
+#else
                         c.weight*=ti_light_visibility(hit.position,face,c.ray,departure);
-                    else c.weight=0;
+#endif
+                    }else c.weight=0;
                 }
 #else
-                c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view,departure);
+                c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view,departure,ti_current_ior(media));
 #endif
             }
 #if TI_DEFER_VISIBILITY
@@ -960,6 +964,9 @@ float3 ti_reference(
 #if TI_INLINE_PATH
 #if TI_VISIBILITY_FIRST
                 float visibility=any(contribution>0)?1.0f:0.0f;
+#elif TI_THIN_DIRECT
+                float3 visibility=0;
+                if(any(contribution>0))visibility=ti_path_visibility(hit,face,c.ray,departure,ti_current_ior(media));
 #else
                 // Resolve angular response, material, IES and attenuation
                 // before issuing a shadow ray. Never prune by brightness.
@@ -1100,7 +1107,13 @@ float3 ti_reference(
 #else
             if(x.pdf>0)f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
 #endif
+#if TI_THIN_DIRECT && !(TI_SURFACE_OFFSET && TI_HIT_DRIVEN)
+            if(any(nee>0))nee*=ti_path_visibility(hit,face,c.ray,departure,ti_current_ior(media)
 #if TI_SURFACE_OFFSET
+                                                ,true
+#endif
+                                                );
+#elif TI_SURFACE_OFFSET
 #if !TI_HIT_DRIVEN
             if(any(nee>0))nee*=ti_surface_visibility(hit,c.ray);
 #endif

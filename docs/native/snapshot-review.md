@@ -17,6 +17,14 @@ Apply coverage, tint and the two-interface Fresnel transmission at actual inters
 
 The same release capture left paper, coated, stripes and slide byte-identical on both backends. The real blocker and its shadow remain visible. Hybrid has a separate path for the receiver behind a sheet.
 
+### Direct visibility after the fast-path rollback
+
+On `f98b9c00c` the same four scenes again lost the light before RR. The off-axis receiver test isolates the shadow segment by putting both panes outside the camera ray. For a point light the strategy that continues a sampled BSDF direction cannot find the missing contribution.
+
+Apply the thin dielectric filter to the selected analytic connection in the visibility stage already used by each path variant. Retain the queued path and the original sampling probabilities. Coverage is evaluated at each actual hit and the RGB transmittances multiply in any traversal order. Mesh lights, area lights represented in the integrator and the environment still use their existing visibility and BSDF strategies. See [D114](research-credits.md).
+
+The zero-, one- and two-pane RGB test and its opaque blocker check passed on DX12 and Vulkan. At 4 SPP, mean RGB differences against the fixed reference fell to 0.397 / 0.395 in pane, 0.281 / 0.282 in tint, 0.387 / 0.388 in blocked and 0.418 / 0.420 in layers. On both APIs, paper, coated, stripes, slide, omm_leaf_shadow and vitrine_clear were byte-identical. These are all the cases rerun for this fix.
+
 ## Hybrid receivers behind stacked sheets
 
 The hybrid probe stopped on its second pane and its direct shadow filter accepted only the camera's first instance. An unfiltered test on the software traversal reported green minus red of 0.14380 on the bare receiver, 0.03047 behind one tinted pane and **zero** behind two. Trace the straight transmission chain up to the configured interface count. Carry the product of the filters, cone and remaining budget, and use the actual diffuse receiver for depth and normal guides. Test all intersected eligible sheets independently on the light segment. A solid, emitting or rough interface remains on the optical walker. See [D1, D59, D78](research-credits.md).
