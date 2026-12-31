@@ -1208,6 +1208,18 @@ fn atmosphere(out: &mut Vec<Case>) {
         s.add(ball(vec3(0.84, -0.34, 0.), 0.65), [0.32; 3], Matte, 0.);
         out.push(s);
     }
+
+    // Coarse geometry magnifies the shading-normal horizon independently
+    // of ground bounce, specular highlights and other blockers.
+    let mut s = Case::new("atmosphere_terminator");
+    s.scenery = Some(Sky {
+        sun: [0.94, 0.29, -0.23],
+        aerosols: 1.,
+        z_up: true,
+        backdrop: None,
+    });
+    s.add(sphere(Vec3::ZERO, 0.95, 12), [0.32; 3], Matte, 0.);
+    out.push(s);
 }
 
 fn volume(out: &mut Vec<Case>) {

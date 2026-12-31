@@ -143,9 +143,16 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
     && !TI_DISTANT && !TI_DIRECTIONAL_ANALYTICS && !TI_SKY_ONLY && !TI_POINT_PROGRAM \
     && !TI_PREPARE_GUIDES && !TI_VCM && !TI_SHARC)
 
+// This correction applies to reflected direct light on opaque surfaces.
+// A hit-driven path already traces visibility while processing its reservoir.
+#define TI_SMOOTH_DIRECT (TI_SURFACE_ONLY && !TI_HIT_DRIVEN)
+
 struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
+#if TI_SMOOTH_DIRECT
+    float3 shadow_offset;
+#endif
     // Competing direct sky probability on a continuation miss.
     uint id;
 #if TI_NEE_FEEDBACK
@@ -155,6 +162,51 @@ struct TiConnection {
     float scatter_pdf;
 #endif
 };
+
+#if TI_SMOOTH_DIRECT
+// Phong tangent-plane projection on posed geometry, as in D85. A
+// tilted interpolated normal alone cannot lift a flat triangle.
+float3 ti_smooth_shadow_offset(TiHit h,float3 light){
+    float4 layout=ti_table(objects,1u+5u*h.obj);
+    uint slot=3u*uint(layout.x);
+    uint stream=layout.w<0?slot+2u:slot;
+    uint stride=layout.w<0?(layout.w<-255?48u:32u):uint(layout.w);
+    uint3 indices;
+    float3 a,b,c;
+    float3x3 world=(float3x3)ti_indexed_triangle(h.obj,h.prim,a,b,c,indices);
+    float3x3 cofactor=float3x3(cross(world[1],world[2]),cross(world[2],world[0]),cross(world[0],world[1]));
+    float3 e=mul(world,b-a),f=mul(world,c-a);
+    float3 edges[3]={float3(0,0,0),e,f};
+    float3 surface_point=h.uv.x*e+h.uv.y*f;
+    float3 weights=float3(1-h.uv.x-h.uv.y,h.uv);
+    float3 shift=0,smooth=0;
+    [unroll]for(uint k=0;k<3u;k++){
+        float3 raw=asfloat(TI_MESH(stream).Load3(stride*indices[k]+(layout.w<0?16u:12u)));
+        if(!any(raw))return 0;
+        float3 normal=safe_unit(mul(cofactor,raw),h.normal);
+        if(dot(normal,h.normal)<0)normal=-normal;
+        smooth+=weights[k]*normal;
+        shift+=weights[k]*dot(normal,edges[k]-surface_point)*normal;
+    }
+    float roundoff=4.76837158203125e-7f*max(length(e),length(f));
+    if(dot(smooth,light)<=0 || dot(shift,h.normal)<=roundoff)return 0;
+    return 0.5f*shift;
+}
+
+void ti_prepare_smooth_shadow(TiHit h,inout TiConnection c,float3 smooth){
+    [branch]if(c.weight>0 && any(smooth!=0) && dot(h.normal,c.ray.direction)<=0){
+        c.shadow_offset=ti_smooth_shadow_offset(h,c.ray.direction);
+        if(!any(c.shadow_offset))c.weight=0;
+    }
+}
+#endif
+
+float3 ti_direct_normal(TiHit hit,TiLobes lobes,TiConnection c){
+#if TI_SMOOTH_DIRECT
+    if(any(c.shadow_offset))return lobes.n;
+#endif
+    return hit.normal;
+}
 #if TI_THIN_DIRECT
 bool ti_possible_sheet(uint instance){
     uint row=objects.Load(88+80*instance);
@@ -218,6 +270,32 @@ float3 ti_path_visibility(TiHit hit,uint2 face,TiEmitterRay ray,float3 departure
     return ti_light_visibility(hit.position,face,ray,departure);
 }
 #endif
+float3 ti_direct_visibility(TiHit hit,TiConnection c,float3 departure,float exterior,bool separated=false){
+    uint2 face=uint2(hit.obj,hit.prim);
+#if TI_SMOOTH_DIRECT
+    [branch]if(any(c.shadow_offset)){
+        // Move only the visibility origin. The integrand, source density
+        // and endpoint still belong to the sampled connection.
+        hit.position+=c.shadow_offset;
+        if(c.ray.distance_to_light<3.402823466e38f){
+            float3 segment=c.ray.direction*c.ray.distance_to_light-c.shadow_offset;
+            c.ray.distance_to_light=length(segment);
+            c.ray.direction=segment/max(c.ray.distance_to_light,1e-20f);
+        }
+#if TI_THIN_DIRECT
+        return ti_path_visibility(hit,face,c.ray,departure,exterior);
+#else
+        return ti_light_visibility(hit.position,face,c.ray,departure);
+#endif
+    }
+#endif
+#if TI_THIN_DIRECT
+    return ti_path_visibility(hit,face,c.ray,departure,exterior,separated);
+#elif TI_SURFACE_OFFSET
+    if(separated)return ti_surface_visibility(hit,c.ray);
+#endif
+    return ti_light_visibility(hit.position,face,c.ray,departure);
+}
 #if TI_VOLUME_SPOT
 bool ti_volume_spot_has_cone(uint key){
     float3 shape=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
@@ -225,7 +303,7 @@ bool ti_volume_spot_has_cone(uint key){
 }
 #endif
 
-TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,uint key,float weight,float2 uv,bool segmentSpot=false){
+TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,uint key,float weight,float2 uv,bool segmentSpot,float3 smooth){
     TiConnection c=(TiConnection)0;
 #if TI_SKY_ONLY
     // Keep the original HDRI distribution, rotation, cosine mixture and MIS.
@@ -269,7 +347,7 @@ TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,ui
     // Only transmission can contribute from behind the geometric face.
     // Do not trace a shadow ray for an exactly zero integrand.
     if(c.ray.distance_to_light>0 && c.ray.cone>0 && any(c.ray.emission>0) &&
-       (volume||transmit||dot(h.normal,c.ray.direction)>0))c.weight=weight;
+       (volume||transmit||dot(h.normal,c.ray.direction)>0 || dot(smooth,c.ray.direction)>0))c.weight=weight;
     return c;
 }
 TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,uint frame,
@@ -285,6 +363,10 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #endif
     float2 uv=ti_vertex_sample(p,settings.layout_info.y,1u,depth,index,frame);
     float2 u=ti_vertex_sample(p,settings.layout_info.x,0u,depth,index,frame);
+    float3 smooth=0;
+#if TI_SMOOTH_DIRECT
+    if(!volume && !transmit)smooth=lobes.n;
+#endif
 #if TI_NEE_FEEDBACK
     // Stratify over the active distributions. Candidates share one visibility
     // query. The reservoir changes only the contribution multiplier, never
@@ -332,7 +414,7 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #else
         uint key=ti_at_draw(choice,weight,screen,spatial);
 #endif
-        TiConnection candidate=ti_light_candidate(h,volume,transmit,axis,key,weight,surface,segmentSpot);
+        TiConnection candidate=ti_light_candidate(h,volume,transmit,axis,key,weight,surface,segmentSpot,smooth);
         if(candidate.weight<=0)continue;
         TiEmitterRay ray=candidate.ray;
         float solid=ray.density>0?rcp(ray.density):
@@ -354,6 +436,9 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
         }
     }
     if(chosen>0){
+#if TI_SMOOTH_DIRECT
+        ti_prepare_smooth_shadow(h,selected,smooth);
+#endif
         if(selected.ray.endpoint.x!=~0u){
             float2 bary=asfloat(selected.ray.endpoint);
             selected.ray.emission=TI_LOAD(emitters,ti_emitter_at(selected.key,0)).xyz;
@@ -390,7 +475,11 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #if !TI_SINGLE_LIGHT
     if(settings.region.z>1u)key=ti_select_source(h.position,axis,u,weight);
 #endif
-    return ti_light_candidate(h,volume,transmit,axis,key,weight,uv,segmentSpot);
+    TiConnection selected=ti_light_candidate(h,volume,transmit,axis,key,weight,uv,segmentSpot,smooth);
+#if TI_SMOOTH_DIRECT
+    ti_prepare_smooth_shadow(h,selected,smooth);
+#endif
+    return selected;
 #endif
 }
 TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0,float exterior=1){
@@ -401,9 +490,10 @@ TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uin
     if(c.weight>0){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
 #if TI_THIN_DIRECT
-        c.ray.emission*=ti_path_visibility(h,face,c.ray,departure,exterior);
+        if(volume)c.ray.emission*=ti_path_visibility(h,face,c.ray,departure,exterior);
+        else c.ray.emission*=ti_direct_visibility(h,c,departure,exterior);
 #else
-        c.weight*=ti_light_visibility(h.position,face,c.ray,departure);
+        c.weight*=volume?ti_light_visibility(h.position,face,c.ray,departure):ti_direct_visibility(h,c,departure,exterior).x;
 #endif
     }
     return c;

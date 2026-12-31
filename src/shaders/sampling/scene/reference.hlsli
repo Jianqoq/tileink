@@ -932,11 +932,11 @@ float3 ti_reference(
                 // for an identically zero response can be discarded.
                 c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view);
                 if(c.weight>0){
-                    if(ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w)){
+                    if(ti_lit_side(ti_direct_normal(hit,l,c),l.n,c.ray.direction,m[10].w)){
 #if TI_THIN_DIRECT
-                        c.ray.emission*=ti_path_visibility(hit,face,c.ray,departure,ti_current_ior(media));
+                        c.ray.emission*=ti_direct_visibility(hit,c,departure,ti_current_ior(media));
 #else
-                        c.weight*=ti_light_visibility(hit.position,face,c.ray,departure);
+                        c.weight*=ti_direct_visibility(hit,c,departure,ti_current_ior(media)).x;
 #endif
                     }else c.weight=0;
                 }
@@ -950,8 +950,8 @@ float3 ti_reference(
 #if TI_VISIBILITY_FIRST
             bool lit=c.weight>0;
             if(lit){
-                lit=ti_lit_side(hit.normal,l.n,c.ray.direction,m[10].w);
-                if(lit)lit=ti_light_visibility(hit.position,face,c.ray,departure)>0.0f;
+                lit=ti_lit_side(ti_direct_normal(hit,l,c),l.n,c.ray.direction,m[10].w);
+                if(lit)lit=ti_direct_visibility(hit,c,departure,ti_current_ior(media)).x>0.0f;
             }
             if(lit){
 #else
@@ -981,7 +981,7 @@ float3 ti_reference(
 #if TI_PAIRED_RESPONSE
                 nee=beta*li;
 #else
-                float3 contribution=beta*li*ti_response(m,l,hit.normal,view,d,false,matte);
+                float3 contribution=beta*li*ti_response(m,l,ti_direct_normal(hit,l,c),view,d,false,matte);
 #if TI_DEFER_VISIBILITY
 #if TI_LAYERS
                 layerDiffuse=saturate(beta*li*matte/max(contribution,1e-30f));
@@ -993,12 +993,12 @@ float3 ti_reference(
                 float visibility=any(contribution>0)?1.0f:0.0f;
 #elif TI_THIN_DIRECT
                 float3 visibility=0;
-                if(any(contribution>0))visibility=ti_path_visibility(hit,face,c.ray,departure,ti_current_ior(media));
+                if(any(contribution>0))visibility=ti_direct_visibility(hit,c,departure,ti_current_ior(media));
 #else
                 // Resolve angular response, material, IES and attenuation
                 // before issuing a shadow ray. Never prune by brightness.
                 float visibility=0;
-                if(any(contribution>0))visibility=ti_light_visibility(hit.position,face,c.ray,departure);
+                if(any(contribution>0))visibility=ti_direct_visibility(hit,c,departure,ti_current_ior(media));
 #endif
                 contribution*=visibility;
                 matte*=visibility;
@@ -1134,7 +1134,8 @@ float3 ti_reference(
             [loop]for(uint i=0u;i<2u;++i){
                 bool direct=i==0u;
                 if(direct?c.weight<=0:x.pdf<=0)continue;
-                float3 response=ti_response(m,l,hit.normal,view,direct?c.ray.direction:x.dir,
+                float3 normal=direct?ti_direct_normal(hit,l,c):hit.normal;
+                float3 response=ti_response(m,l,normal,view,direct?c.ray.direction:x.dir,
                                             !direct && x.delta!=0u,matte);
                 if(direct){
                     if(TI_FIRST_HIT(bounce))signals.diffuse+=nee*matte;
@@ -1148,17 +1149,17 @@ float3 ti_reference(
             if(x.pdf>0)f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
 #endif
 #if TI_THIN_DIRECT && !(TI_SURFACE_OFFSET && TI_HIT_DRIVEN)
-            if(any(nee>0))nee*=ti_path_visibility(hit,face,c.ray,departure,ti_current_ior(media)
+            if(any(nee>0))nee*=ti_direct_visibility(hit,c,departure,ti_current_ior(media)
 #if TI_SURFACE_OFFSET
                                                 ,true
 #endif
                                                 );
 #elif TI_SURFACE_OFFSET
 #if !TI_HIT_DRIVEN
-            if(any(nee>0))nee*=ti_surface_visibility(hit,c.ray);
+            if(any(nee>0))nee*=ti_direct_visibility(hit,c,departure,ti_current_ior(media),true);
 #endif
 #else
-            if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
+            if(any(nee>0))nee*=ti_direct_visibility(hit,c,departure,ti_current_ior(media));
 #endif
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
             ti_at_offer(p,2u*bounce,c.key,nee);

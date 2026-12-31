@@ -93,6 +93,23 @@ This estimates the smooth surface only for the shadow connection. Visibility sil
 
 The raw convex test now passes with a real blocker, a flat control and both directional routes on the hardware and software tracers. Each API passed 12 focused tests and the 20-scene hybrid run. After the LOD cut the worst 24×24 patch fell from 28 to 20 and whole-frame error from 2.15 to 2.06 on each. The submerged view fell from 11.45 to 11.12 with peak patch 73 → 64. Its dark lower hemisphere still needs light transport within the surrounding medium. The mirror end pose has one more pixel past 64 (11 → 12) on each backend, without a new band or a change to the worst patch. The transparent leaf reflection and diffuse leaf control remained byte-identical.
 
+## The Path daylight terminator
+
+In `atmosphere_day`, the white sphere's steps and the kink on the upper-left shoulder of the metal sphere appeared in the 31-frame mean of pre-RR Path radiance. The white sphere also shows the steps at 4 SPP. The direct-light candidate and BSDF response used a hard cutoff at the triangle plane while the sphere was shaded with interpolated normals. The bright environment near the sun makes the discontinuity visible.
+
+The surface-only Path connection applies the D85 tangent-plane projection to a selected opaque reflection when the geometric plane excludes a direction admitted by the shading normal. It requires convex lift from the posed triangle's vertex normals and uses half of the projected displacement. The visibility ray starts at that point, with the original light endpoint. The source PDF, BSDF continuation and primary intersection keep their original geometry. The separate hit-driven route does not use this correction. See [D117](research-credits.md) for the Cycles visibility comparison and alternative shadowing functions.
+
+Native 1080p, RR F, fixed six-bounce camera, RTX 4090. Measure the largest horizontal jump of the same display-luminance contour between adjacent rows of the white sphere crop. The fixed Cycles reference measures 0.56 pixels. Local RGB MAE uses 8-bit display values.
+
+| 1 SPP | White contour jump | White crop MAE | Metal shoulder MAE | Frame MAE |
+| --- | ---: | ---: | ---: | ---: |
+| DX12 | 7.72 → 0.62 px | 0.875 → 0.418 | 4.510 → 4.678 | 1.056 → 1.052 |
+| Vulkan | 7.76 → 0.62 px | 0.863 → 0.419 | 4.515 → 4.660 | 1.055 → 1.053 |
+
+The kink softens on the metal shoulder. A continuous warmer rim remains, and its local brightness differs from the fixed reference. The change addresses the discontinuity in direct lighting. The comparison does not isolate the environment and conductor terms of the remaining brightness difference.
+
+The two release snapshot runs covered `atmosphere_day`, `atmosphere_haze`, `atmosphere_horizon`, `atmosphere_terminator`, `hdr_spot`, `hard` and `pane` at 1 and 4 SPP. `hard` and `pane` matched the previous PNGs exactly. The other atmosphere controls moved slightly closer to Cycles. `hdr_spot` improved at 1 SPP and rose by at most 0.0015 RGB MAE at 4 SPP. The single coarse sphere in `atmosphere_terminator` has its own denoised 8192 SPP Cycles reference, baked once at 1920 × 1080. Its 1 / 4 SPP RGB MAE is 0.132 / 0.109 on both APIs.
+
 ## Illumination close to a triangular emitter
 
 The [previous mesh-light work](experiments/bistro-hybrid-receiver-lighting.md) improved the probability of choosing an emitter. The room's ceiling and adjacent wall instead expose the conditional distribution *on* that emitter. The old area draw carries an inverse angular density proportional to area times projected cosine over squared distance. At a wall close to a large lamp a tiny area dominates the integral. Filtering a rare sample can spread it over many pixels.
