@@ -65,7 +65,9 @@ Path 每帧只生成一份引导。单样本路径使用相机抖动。启用多
 
 [介质栈](../../src/shaders/sampling/scene/media.hlsli) 支持八层闭合实体，以实例区分共享材质。最后进入者生效，离开埋藏的实体时只更新成员关系。相机反向检查最多 128 次交点。每个体应独立实例化，绕序一致。玻璃和液体分别设置折射率、厚度标记、衰减颜色和参考距离。根据实际世界距离执行 [Beer–Lambert 吸收](../../src/shaders/sampling/scene/medium_transport.hlsli)，体散射采用均匀介质、指数自由程与各向同性相函数。散射色为碰撞后的存活权重，散射距离为平均自由程。无穷距离关闭对应效果。当前不支持空间变化密度和各向异性相函数。
 
-实体玻璃可设置 `Material::dispersion` 指定对称 RGB 偏移，或设置 `Material::abbe_number` 给出与 d 线折射率配套的阿贝数。两者互斥。Blender 5.3 的 Principled 常量输入按阿贝数除以正的色散强度换算，强度为零时关闭。参见[标准观察者与 D65 校准](spectral-calibration.md)。路径追踪与渐进参考从中心折射率开始，遇到色散界面才以相同的相机样本和随机维度补追红蓝通道。每个通道在进出介质和全反射时保留自己的折射率，按通道合成分层。单值的 RR 引导、选灯反馈和逐事件记录使用中心通道。含色散的调色板会切到单次调度内完成光路的变体，可能降低帧率。光子发射与缓存更新仍按中心折射率处理。详见 [D98](research-credits.md) 和[离散光谱对照](snapshot-review.md#carrying-a-band-along-complete-paths)。
+实体玻璃可设置 `Material::dispersion` 指定对称 RGB 偏移，或设置 `Material::abbe_number` 给出与 d 线折射率配套的阿贝数。两者互斥。Blender 5.3 的 Principled 常量输入按阿贝数除以正的色散强度换算，强度为零时关闭。混合光追支持 RGB 折射色散。全路径、渐进参考、光子发射和缓存更新使用材质的中心折射率。参见[标准观察者与 D65 校准](spectral-calibration.md)和[历史离散光谱对照](snapshot-review.md#carrying-a-band-along-complete-paths)。
+
+全路径对解析点灯和直接采样球灯采用普通阴影可见性。光源与接收点之间的薄玻璃可能遮断这项直接光。相机和间接路径仍可采样玻璃透射。
 
 ## 路径和间接光缓存
 

@@ -111,7 +111,6 @@ pub(super) struct Features {
     pub progressive: bool,
     pub opaque: bool,
     pub diffuse_only_transmission: bool,
-    pub thin_glass: bool,
     pub adaptive: bool,
     pub compact: bool,
     pub blue: bool,
@@ -135,7 +134,6 @@ pub(super) struct Features {
     pub core_repeat: bool,
     pub simple_lobes: bool,
     pub no_scattering: bool,
-    pub dispersive: bool,
     pub linear_repeat: bool,
     pub linear_page: bool,
     pub rough_base: bool,
@@ -612,7 +610,6 @@ pub(super) fn kernel(
         progressive,
         opaque,
         diffuse_only_transmission,
-        thin_glass,
         adaptive,
         compact,
         blue,
@@ -636,7 +633,6 @@ pub(super) fn kernel(
         core_repeat,
         simple_lobes,
         no_scattering,
-        dispersive,
         linear_repeat,
         linear_page,
         rough_base,
@@ -745,9 +741,6 @@ pub(super) fn kernel(
     layout.append_inputs(&mut inputs, true);
     let mut specialization = String::new();
     tuning.define(&mut specialization);
-    if dispersive && pass == Pass::Integrate {
-        specialization.push_str("#define TI_DISPERSION 1\n");
-    }
     if let Some(program) = point_program {
         specialization.push_str(concat!(
             "#define TI_POINT_PROGRAM 1\n#define TI_POINT_PARAM(i) asfloat(TI_RAW(25u+(i)))\n",
@@ -1031,9 +1024,6 @@ pub(super) fn kernel(
     if diffuse_only_transmission {
         specialization.push_str("#define TI_NO_GLASS 1\n");
     }
-    if thin_glass {
-        specialization.push_str("#define TI_PATH_SHEETS 1\n");
-    }
     if vertex_fetch != VertexFetch::General {
         specialization.push_str("#define TI_UNIFORM_POSE_STRIDE 1\n");
     }
@@ -1245,7 +1235,6 @@ mod tests {
             progressive: true,
             opaque: false,
             diffuse_only_transmission: false,
-            thin_glass: false,
             distant: false,
             single_sun: false,
             standard: false,
@@ -1259,7 +1248,6 @@ mod tests {
             core_repeat: false,
             simple_lobes: false,
             no_scattering: false,
-            dispersive: false,
             linear_repeat: false,
             linear_page: false,
             rough_base: false,

@@ -1,11 +1,3 @@
-#if TI_DISPERSION
-// Per-invocation only. Directional guides and NEE feedback have one
-// record per camera sample. Publish these from the central ray alone.
-static bool ti_packet_owner=true;
-#define TI_CENTRAL_BAND ti_packet_owner
-#else
-#define TI_CENTRAL_BAND true
-#endif
 // Local and the single-volume integrator can release material data
 // before traversal without extending a full nested-medium stack's lifetime.
 #define TI_DEFER_VISIBILITY (TI_GUIDE_SUFFIX || TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED))
@@ -21,7 +13,7 @@ static bool ti_packet_owner=true;
 // A single binary cutout makes visibility zero or one, including thin
 // sheets. In dense cutouts most light connections can be blocked. Test
 // visibility before evaluating the direct BSDF and MIS in these kernels.
-#if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY && !TI_PATH_SHEETS
+#if TI_SINGLE_CUTOUT && TI_LOCAL_CONE && TI_ROUGH_BASE && !TI_DEFER_VISIBILITY
 #if !defined(__spirv__) || TI_FUSED_LOCAL || (TI_LOCAL_RESUME && TI_LOCAL_FIXED && TI_LOCAL_SINGLE && !TI_ROULETTE)
 #define TI_VISIBILITY_FIRST 1
 #endif
@@ -141,7 +133,7 @@ float3 ti_sky_miss(float3 beta,float3 dir,bool atom,float pdf,float3 receiver,fl
     float mass=ti_source_mass(key,receiver,n);
     float3 value=beta*ti_environment(dir)*ti_power(pdf,mass*density);
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
-    if(TI_CENTRAL_BAND)ti_at_offer(pixel,event,key,value);
+    ti_at_offer(pixel,event,key,value);
 #endif
     return value;
 }
@@ -225,7 +217,7 @@ void ti_at_begin(uint2 p,TiHit h){
                     }
                     if(old.x!=0u && asfloat(old.y)>=1e-6f){
                         uint addr=ti_at_signatures()+4u*(old.x-1u);
-                        if(TI_CENTRAL_BAND && nee_prior.Load(addr)==nee_output.Load(addr))
+                        if(nee_prior.Load(addr)==nee_output.Load(addr))
                             nee_output.Store2(ti_at_pixel(p)+8u,old);
                     }
                 }
@@ -233,7 +225,7 @@ void ti_at_begin(uint2 p,TiHit h){
         }
     }
     float current=dot(asfloat(TI_RAW(11)),float4(h.position,1));
-    if(TI_CENTRAL_BAND)nee_output.Store2(ti_at_pixel(p),uint2(h.obj+1u,asuint(current)));
+    nee_output.Store2(ti_at_pixel(p),uint2(h.obj+1u,asuint(current)));
     ti_at_start(tile,h.position);
 }
 #endif
@@ -386,20 +378,13 @@ void ti_closest_vertex(inout TiRayState path,in BuiltInTriangleIntersectionAttri
     }
     do{
 #else
-#if TI_DISPERSION
-float3 ti_band_path(uint band,out bool dispersed,
-#else
 float3 ti_reference(
-#endif
     uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending
 #if TI_LOCAL_RESUME
     ,uint local_address
 #endif
 ){
     pending=false;
-#if TI_DISPERSION
-    dispersed=false;
-#endif
 #if TI_ORCA && !TI_LOCAL_RESUME
     bool specular_primary=false;
 #endif
@@ -436,7 +421,7 @@ float3 ti_reference(
 #if TI_LOCAL_RESUME
     ti_at_resume(p);
 #elif !TI_REUSE_GUIDES
-    if(TI_CENTRAL_BAND)nee_output.Store4(ti_at_pixel(p),0);
+    nee_output.Store4(ti_at_pixel(p),0);
 #endif
 #endif
 #if TI_LOCAL_RESUME
@@ -469,7 +454,7 @@ float3 ti_reference(
         float3 ray=ti_camera_ray(float2(film_pixel)+u,origin,far_t);
         view=-normalize(ray);
 #if TI_RTXPT && !TI_REUSE_GUIDES && !TI_LATE_SKY
-        if(index==0u && TI_CENTRAL_BAND)ti_sky_guides(p,view);
+        if(index==0u)ti_sky_guides(p,view);
 #endif
 #if TI_INLINE_PATH
         // This variant has no medium, mesh emitter or ray differential.
@@ -506,7 +491,7 @@ float3 ti_reference(
 #if TI_PREPARE_GUIDES
             TI_STORE(p,float4(0,0,0,1));
 #if TI_LATE_SKY
-            if(index==0u && TI_CENTRAL_BAND)ti_sky_guides(p,view);
+            if(index==0u)ti_sky_guides(p,view);
 #endif
 #endif
             signals.emission=ti_camera_background(origin,-view);return signals.emission;
@@ -535,14 +520,6 @@ float3 ti_reference(
 #else
 #if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
         if(TI_RAW(4).z!=0u && !ti_interior(media,hit.position,view,uint2(hit.obj,hit.prim))){valid=false;return 0;}
-#if TI_DISPERSION
-        [loop]for(uint i=0;i<ti_media_entries(media.depth);i++){
-            uint row=objects.Load(88u+80u*media.ids[i]);
-            float spread=read_image(0,int2(3,row)).w;
-            media.indices[i]=ti_band_ior(media.indices[i],spread,band);
-            dispersed=dispersed || spread!=0;
-        }
-#endif
 #endif
 #if TI_PREPARE_GUIDES
         ti_store_primary(p,hit,media);
@@ -639,24 +616,24 @@ float3 ti_reference(
             beta*=v.albedo;
             hit.position=origin-view*free_path;
 #if TI_PIXEL_PROBE
-            if(TI_CENTRAL_BAND)path_layers[uint2(0,bounce+1u)]=float4(2,0,0,0);
-            if(TI_CENTRAL_BAND)path_layers[uint2(2,bounce+1u)]=float4(hit.position,free_path);
-            if(TI_CENTRAL_BAND)path_layers[uint2(4,bounce+1u)]=float4(v.albedo,0);
+            path_layers[uint2(0,bounce+1u)]=float4(2,0,0,0);
+            path_layers[uint2(2,bounce+1u)]=float4(hit.position,free_path);
+            path_layers[uint2(4,bounce+1u)]=float4(v.albedo,0);
 #endif
             hit.normal=view;
             face=uint2(~0u,~0u);
 #if TI_NEE_FEEDBACK
             ti_at_vertex(bounce,true);
 #endif
-            TiConnection c=ti_connect(hit,true,true,p,bounce,index,(TiLobes)0,0,0,ti_current_ior(media));
+            TiConnection c=ti_connect(hit,true,true,p,bounce,index,(TiLobes)0,0);
             x.pdf=0.079577471546f;
             if(c.weight>0){
                 float3 direct=beta*x.pdf*ti_incident(c,x.pdf,v);
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
-                if(TI_CENTRAL_BAND)ti_at_offer(p,2u*bounce,c.key,direct);
+                ti_at_offer(p,2u*bounce,c.key,direct);
 #endif
 #if TI_PIXEL_PROBE
-                if(TI_CENTRAL_BAND)path_layers[uint2(5,bounce+1u)]=float4(direct,1);
+                path_layers[uint2(5,bounce+1u)]=float4(direct,1);
 #endif
                 radiance+=direct;
             }
@@ -669,13 +646,13 @@ float3 ti_reference(
             float3 le=ti_mesh_emission(hit,-view,prev_pdf,atom,receiver,receiver_n,registered);
             radiance+=emission_weight*beta*le;
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
-            if(TI_CENTRAL_BAND && registered && !atom)ti_at_offer(p,2u*bounce+1u,ti_at_hit_id,emission_weight*beta*le);
+            if(registered && !atom)ti_at_offer(p,2u*bounce+1u,ti_at_hit_id,emission_weight*beta*le);
 #endif
 #endif
             float4 m[16],uv;
             if(!ti_path_material(hit,view,cone.x,frame,dn,m,uv,departure,TI_INLINE_PATH||TI_LOCAL_RESUME||bounce>0u)){
 #if TI_LATE_SKY
-                if(index==0u && TI_CENTRAL_BAND)ti_sky_guides(p,view);
+                if(index==0u)ti_sky_guides(p,view);
 #endif
                 valid=false;
                 break;
@@ -683,11 +660,11 @@ float3 ti_reference(
 #if TI_PIXEL_PROBE
             // Encode IDs as two exact 16-bit integers, even on GPUs that
             // flush denormals. Record evaluated material, not RR proxies.
-            if(TI_CENTRAL_BAND)path_layers[uint2(0,bounce+1u)]=float4(1,hit.obj&65535u,hit.obj>>16u,m[1].x);
-            if(TI_CENTRAL_BAND)path_layers[uint2(1,bounce+1u)]=float4(hit.prim&65535u,hit.prim>>16u,m[8].z,m[3].z);
-            if(TI_CENTRAL_BAND)path_layers[uint2(2,bounce+1u)]=float4(hit.position,hit.t);
-            if(TI_CENTRAL_BAND)path_layers[uint2(3,bounce+1u)]=float4(hit.normal,m[1].y);
-            if(TI_CENTRAL_BAND)path_layers[uint2(4,bounce+1u)]=float4(m[0].rgb,1);
+            path_layers[uint2(0,bounce+1u)]=float4(1,hit.obj&65535u,hit.obj>>16u,m[1].x);
+            path_layers[uint2(1,bounce+1u)]=float4(hit.prim&65535u,hit.prim>>16u,m[8].z,m[3].z);
+            path_layers[uint2(2,bounce+1u)]=float4(hit.position,hit.t);
+            path_layers[uint2(3,bounce+1u)]=float4(hit.normal,m[1].y);
+            path_layers[uint2(4,bounce+1u)]=float4(m[0].rgb,1);
 #endif
 #if TI_NEE_FEEDBACK && TI_INLINE_PATH && !TI_LOCAL_RESUME
             // The inline camera returns only barycentrics. Reprojection and
@@ -751,12 +728,6 @@ float3 ti_reference(
                 }
             }
 #endif
-#if TI_DISPERSION
-            if(m[8].w>0 && m[3].w!=0) {
-                m[3].z=ti_band_ior(m[3].z,m[3].w,band);
-                dispersed=true;
-            }
-#endif
             TiInterface boundary=ti_surface_boundary(media,hit.obj,m[14].z>0,max(1.0f,m[3].z),m[8].w>0,m[1].w);
 #if TI_SHARC && TI_FRAME_SEED
             // A reusable estimate has no outgoing view direction. Broaden
@@ -769,7 +740,7 @@ float3 ti_reference(
                 ti_rr_receiver(p,hit.t,m[1].y>=0.04f || l.diffuse+l.back+l.sheen>1e-5f,signals);
 #endif
 #if TI_NRC && !TI_PREPARE_GUIDES
-            if(TI_CENTRAL_BAND && !atom && media.depth==0u && ti_nrc_stop(p,bounce,hit,l,view,m,beta,radiance))break;
+            if(!atom && media.depth==0u && ti_nrc_stop(p,bounce,hit,l,view,m,beta,radiance))break;
 #endif
 #if TI_ORCA && !TI_LOCAL_RESUME && (!TI_ORCA_RECONSTRUCT || TI_FRAME_SEED)
             float alpha2=l.alpha.x*l.alpha.y;
@@ -848,7 +819,7 @@ float3 ti_reference(
 #if TI_REUSE_GUIDES
 #if TI_RTXPT
 #if !TI_SPARSE_LIGHTING
-                if(TI_CENTRAL_BAND)ti_rr_add_emission(p,signals.emission);
+                ti_rr_add_emission(p,signals.emission);
 #endif
                 if(index==0u){
                     ti_rr_resume(p,signals);
@@ -856,7 +827,7 @@ float3 ti_reference(
                 }
 #endif
 #else
-                if(TI_CENTRAL_BAND)ti_primary_guides(p,index,hit,view,m,l,media,boundary,dn,signals);
+                ti_primary_guides(p,index,hit,view,m,l,media,boundary,dn,signals);
 #if TI_PREPARE_GUIDES
 #if TI_ORCA_RECONSTRUCT
                 // Prefer receivers that can generate a reusable suffix.
@@ -923,9 +894,7 @@ float3 ti_reference(
                && !(l.glass==1 && l.alpha.y==0)
 #endif
             ){
-#if TI_PATH_SHEETS
-                c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view,departure,ti_current_ior(media));
-#elif TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)
+#if TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED)
                 c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view);
 #elif TI_INLINE_PATH
                 {
@@ -988,7 +957,7 @@ float3 ti_reference(
 #endif
                 nee=contribution;
 #else
-#if TI_INLINE_PATH && !TI_PATH_SHEETS
+#if TI_INLINE_PATH
 #if TI_VISIBILITY_FIRST
                 float visibility=any(contribution>0)?1.0f:0.0f;
 #else
@@ -1001,13 +970,13 @@ float3 ti_reference(
                 matte*=visibility;
 #endif
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
-                if(TI_CENTRAL_BAND)ti_at_offer(p,2u*bounce,c.key,contribution);
+                ti_at_offer(p,2u*bounce,c.key,contribution);
 #endif
 #if TI_LAYERS
                 if(bounce==0u)ti_layer_light(p,contribution,beta*li*matte,dot(d,hit.normal)<0);
 #endif
 #if TI_PIXEL_PROBE
-                if(TI_CENTRAL_BAND)path_layers[uint2(5,bounce+1u)]=float4(contribution,1);
+                path_layers[uint2(5,bounce+1u)]=float4(contribution,1);
 #endif
                 radiance+=contribution;
 #endif
@@ -1135,17 +1104,17 @@ float3 ti_reference(
 #if !TI_HIT_DRIVEN
             if(any(nee>0))nee*=ti_surface_visibility(hit,c.ray);
 #endif
-#elif !TI_PATH_SHEETS
+#else
             if(any(nee>0))nee*=ti_light_visibility(hit.position,face,c.ray,departure);
 #endif
 #if TI_NEE_FEEDBACK && !(TI_SHARC && TI_FRAME_SEED)
-            if(TI_CENTRAL_BAND)ti_at_offer(p,2u*bounce,c.key,nee);
+            ti_at_offer(p,2u*bounce,c.key,nee);
 #endif
 #if TI_LAYERS
             if(bounce==0u)ti_layer_light(p,nee+layerSky,nee*layerDiffuse,any(nee>0) && dot(c.ray.direction,hit.normal)<0);
 #endif
 #if TI_PIXEL_PROBE
-            if(TI_CENTRAL_BAND)path_layers[uint2(5,bounce+1u)]=float4(nee,1);
+            path_layers[uint2(5,bounce+1u)]=float4(nee,1);
 #endif
             radiance+=nee;
             if(x.pdf<=0)break;
@@ -1190,7 +1159,7 @@ float3 ti_reference(
             eta=x.through!=0u && l.thin==0u?l.eta:1;
         }
 #if TI_PIXEL_PROBE
-        if(TI_CENTRAL_BAND && any(beta>0))path_layers[uint2(6,bounce+1u)]=float4(x.dir,1u+x.through+2u*x.delta);
+        if(any(beta>0))path_layers[uint2(6,bounce+1u)]=float4(x.dir,1u+x.through+2u*x.delta);
 #endif
 #if TI_SHARC && TI_FRAME_SEED
         ti_rc_contribute(update,radiance);
@@ -1422,49 +1391,10 @@ float3 ti_reference(
 #endif
 #if TI_GUIDING
     float3 indirect=fraction*(radiance-primary);
-    if(index==0u && TI_CENTRAL_BAND && valid && all(isfinite(indirect)))
+    if(index==0u && valid && all(isfinite(indirect)))
         guide_out[p]=float4(signals.proposal,max(0,ti_luma(indirect)));
 #endif
     return radiance;
 }
-#if TI_DISPERSION
-// Independent RGB packet, see research credits D97/D98. Share the camera sample and random draws.
-// Only an actual dispersive interface triggers two additional walks.
-float3 ti_reference(uint2 p,uint index,out bool valid,out TiSignals signals,out bool pending){
-    uint bands=1u;
-    valid=true;
-    pending=false;
-    signals=(TiSignals)0;
-    float3 sum=0;
-    [loop]for(uint i=0;i<bands;i++){
-        uint band=i==0u?1u:(i==1u?0u:2u);
-        bool split,ok,next;
-        TiSignals g;
-        ti_packet_owner=i==0u;
-#if TI_LAYERS
-        if(i!=0u)ti_layer_begin(p);
-#endif
-        float3 rgb=ti_band_path(band,split,p,index,ok,g,next);
-#if TI_LAYERS
-        ti_layer_resolve(p,rgb,g.separated);
-#endif
-        valid=valid && ok;
-        if(i==0u){
-            signals=g;
-            if(!split)return rgb;
-            bands=3u;
-        }else{
-#if TI_LAYERS
-            [unroll]for(uint l=0;l<4u;l++)signals.separated[l][band]=g.separated[l][band];
-#endif
-            signals.diffuse[band]=g.diffuse[band];
-            signals.emission[band]=g.emission[band];
-            signals.segments+=g.segments;
-        }
-        sum[band]=rgb[band];
-    }
-    return sum;
-}
-#endif
 
 #endif

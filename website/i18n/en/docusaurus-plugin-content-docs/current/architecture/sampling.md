@@ -14,7 +14,7 @@ On DX12 and Vulkan, keep one `scene3d::hybrid::Renderer` per camera. Pass the PB
 
 Primary visibility uses rasterization when available and camera rays otherwise. ReSTIR DI reuses direct light samples. The key light has its own shadow ray. Split Radiance Cascades and GTAO supply indirect light. Reflections can reuse matching screen hits from the current frame. Occluded and off-screen hits use the scene geometry. Set `Reflections::screen_steps` to zero to disable screen reuse. Hardware queries take priority. Static and rigid meshes can also use the software BVH if their source data is retained. GPU-only deformation is unsupported on that path.
 
-Hybrid, Path and progressive Reference support RGB dispersion through closed dielectrics. `Material::dispersion` gives the offset from the central index to red and blue. For physical glass, set `Material::abbe_number` to the effective Abbe number and leave `dispersion` at zero. Both modes add two optical paths for samples encountering the medium.
+Hybrid ray tracing supports RGB dispersion through closed dielectrics. `Material::dispersion` gives the offset from the central index to red and blue. For physical glass, set `Material::abbe_number` to the effective Abbe number and leave `dispersion` at zero. Path tracing and progressive Reference use the central index.
 
 Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
 

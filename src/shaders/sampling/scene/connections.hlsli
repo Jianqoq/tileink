@@ -311,55 +311,10 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view){
     return ti_propose_at(h,volume,transmit,p,depth,index,settings.region.w,lobes,view);
 }
-#if TI_PATH_SHEETS
-// PBRT 4e §9.5 and Mitsuba thindielectric (D57, D59). Sum all internal
-// returns of the parallel interfaces. Coverage and transmission are distinct:
-// an uncovered fraction passes untinted and a solid boundary still blocks.
-float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 direction,float distance,float exterior){
-    float coverage=saturate(ti_coverage(id.x,id.y,uv,false));
-    if(coverage==0)return 1;
-    uint row=objects.Load(88+80*id.x);
-    if(row>=TI_ROWS(0).y)return 1-coverage;
-#if !TI_POINT_PROGRAM
-    float4 transmission=read_image(0,int2(8,row));
-    if(transmission.z<=0 || transmission.w>0)return 1-coverage;
-#endif
-    TiHit hit=(TiHit)0;
-    hit.obj=id.x; hit.prim=id.y; hit.uv=uv; hit.t=distance;
-#if !TI_RESOLVE_AT_MATERIAL && !TI_DEFER_HIT_PLANE
-    ti_resolve_geometry(hit,direction,true);
-#endif
-    TiFootprint footprint=(TiFootprint)0;
-    float3 dn[2],plane;
-    float4 m[16],tex;
-    if(!ti_path_material(hit,-direction,0,footprint,dn,m,tex,plane,true) ||
-       m[8].w>0 || m[8].z<=0)return 1-coverage;
-    TiInterface thin=(TiInterface)0;
-    thin.from_ior=exterior;
-    thin.to_ior=max(1.f,m[3].z);
-    TiLobes l=ti_material_lobes(m,hit.normal,-direction,thin);
-    float F=ti_interface_f(l,saturate(dot(l.n,-direction)));
-    return lerp(1,saturate(m[0].rgb)*(l.glass*(1-F)),coverage);
-}
-#endif
-TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0,float exterior=1){
+TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0){
     TiConnection c=ti_propose(h,volume,transmit,p,depth,index,lobes,view);
     if(c.weight>0){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
-#if TI_PATH_SHEETS
-        // Delta lights and analytic spheres cannot be hit by continuation
-        // rays. Mesh, panel and environment paths already sample the same
-        // straight connection via the BSDF. Do not count that energy twice.
-        if(c.ray.density==0 || c.ray.direct_only){
-            TiShadowSheet sheet;
-            sheet.tint=1;
-            sheet.exterior=exterior;
-            uint mask=settings.layout_info.z;
-            if(mask!=0u)c.weight*=ti_trace_transmittance(h.position,c.ray.direction,0,
-                c.ray.distance_to_light,face,c.ray.endpoint,mask,departure,false,true,sheet);
-            c.ray.emission*=sheet.tint;
-        }else
-#endif
         c.weight*=ti_light_visibility(h.position,face,c.ray,departure);
     }
     return c;
