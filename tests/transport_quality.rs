@@ -331,6 +331,20 @@ fn case_atlas(
     masked: bool,
     compressed: bool,
 ) -> Result<pbr::Atlas> {
+    if cfg!(feature = "quality-hybrid")
+        && let Some(path) = case.point_path
+    {
+        // A shared white point atlas activates the host material hooks while
+        // preserving the material responses in the Cycles reference.
+        let image = ctx.create_texture(1, 1)?;
+        image.upload_rgba8(vec![255; 4])?.wait()?;
+        let mut atlas = pbr::Atlas::from_gpu_layers(&image, 1)?;
+        atlas.set_point_path_base_program(pbr::PointPathShader {
+            emission: None,
+            path,
+        })?;
+        return Ok(atlas);
+    }
     let mut images = case
         .textures
         .iter()
@@ -471,7 +485,17 @@ fn capture(
     let materials = case
         .objects
         .iter()
-        .map(|object| object.material(case.textures.len()))
+        .map(|object| {
+            let mut surface = object.material(case.textures.len());
+            if cfg!(feature = "quality-hybrid") && case.point_path.is_some() {
+                surface.maps[pbr::Slot::Base as usize] = Some(pbr::Map {
+                    nearest: true,
+                    minification: pbr::Minification::Nearest,
+                    ..linear_map(0, AddressMode::Clamp)
+                });
+            }
+            surface
+        })
         .collect::<Vec<_>>();
     let lights = case
         .lights

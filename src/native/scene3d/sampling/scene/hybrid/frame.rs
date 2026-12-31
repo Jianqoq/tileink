@@ -294,7 +294,10 @@ impl Frame<'_> {
 
 enum RearGuides<'a> {
     Off,
-    Cascades(&'a super::super::light::LightSet),
+    Cascades {
+        lights: &'a super::super::light::LightSet,
+        separate_glass: bool,
+    },
     Transmission,
 }
 
@@ -412,7 +415,14 @@ impl Input<'_> {
             active[0] as u32,
             active[1] as u32,
             u32::from(s.view == super::ViewMode::Beauty)
-                | (u32::from(matches!(rear, RearGuides::Transmission)) << 1),
+                | (u32::from(matches!(rear, RearGuides::Transmission)) << 1)
+                | (u32::from(matches!(
+                    rear,
+                    RearGuides::Cascades {
+                        separate_glass: true,
+                        ..
+                    }
+                )) << 2),
             active[2] as u32,
         ];
         // Screen-space colors are valid only if camera and continuation
@@ -467,7 +477,7 @@ impl Input<'_> {
         // D108. Surface replacement and point programs are exclusive.
         // Reuse a point-parameter row to index registered triangle emitters
         // for reflected next-event estimation and the complementary BSDF hit.
-        if let RearGuides::Cascades(set) = rear
+        if let RearGuides::Cascades { lights: set, .. } = rear
             && hits.palette()?.may_have_mirror
             && let Some((_, last)) = set.keys.meshes.last()
         {
@@ -875,16 +885,18 @@ impl Lighting {
         let rear_guides = reuse
             && self.active[2] == Denoiser::Nrd
             && (layout.software || input.previous.is_none() || hits.prior_view().is_some());
-        let sheet_guides = rear_guides
-            && !settings.pixel_gi()
-            && palette.program.is_none()
-            && (palette.may_have_mirror
-                || (transmission && (palette.has_thin_glass || palette.has_closed_volumes)));
+        let cascade_transmission =
+            rear_guides && !settings.pixel_gi() && transmission && palette.has_glass;
+        let sheet_guides = cascade_transmission
+            || rear_guides
+                && !settings.pixel_gi()
+                && palette.program.is_none()
+                && (palette.may_have_mirror || (transmission && palette.has_closed_volumes));
         // The pane's diffuse slot is free for the rear receiver. Keep its
         // reflection on the foreground specular guides (D1, D81).
         let guided_transmission = rear_guides && replace_transmission;
-        self.programs.types.separate_transmission = guided_transmission;
-        if guided_transmission && !modules.nrc {
+        self.programs.types.separate_transmission = guided_transmission || cascade_transmission;
+        if (guided_transmission || cascade_transmission) && !modules.nrc {
             if self.transmission.is_none() {
                 self.transmission = Some(texture(device, size)?);
             }
@@ -918,10 +930,15 @@ impl Lighting {
             self.active,
             work.map_or(0, |work| work.slots),
             split_optics,
-            if guided_transmission {
+            if guided_transmission || (cascade_transmission && palette.program.is_some()) {
+                // Point programs own the parameter row used by cascade mirror
+                // replacement. Preserve their data and replace glass only.
                 RearGuides::Transmission
             } else if sheet_guides {
-                RearGuides::Cascades(&set)
+                RearGuides::Cascades {
+                    lights: &set,
+                    separate_glass: cascade_transmission,
+                }
             } else {
                 RearGuides::Off
             },
@@ -1337,6 +1354,15 @@ impl Lighting {
                     )?);
                 }
                 Stage::Optics => {
+                    if cascade_transmission {
+                        // Cascades already wrote rear lighting and its guides in the probe
+                        // dispatch. Only unfiltered optical residuals need this image.
+                        let residual = self
+                            .transmission
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing transmission residual texture"))?;
+                        transmission = Some(b.overwrite_texture(residual)?);
+                    }
                     if self.optics.is_none() {
                         self.optics = Some([texture(device, size)?, texture(device, size)?]);
                     }

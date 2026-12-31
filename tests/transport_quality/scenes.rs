@@ -279,6 +279,8 @@ pub struct Case {
     /// The last object enters at the capture frame without a camera cut.
     #[serde(skip)]
     pub stream_last: bool,
+    #[serde(skip)]
+    pub point_path: Option<&'static str>,
 }
 impl Case {
     fn new(name: &'static str) -> Self {
@@ -301,6 +303,7 @@ impl Case {
             caustics: false,
             lod_switch: None,
             stream_last: false,
+            point_path: None,
         }
     }
     fn add(&mut self, geometry: Geometry, rgb: Color, kind: Kind, rough: f32) {
@@ -1300,6 +1303,17 @@ fn glass_optics(out: &mut Vec<Case>) {
 
     let mut s = Case::new("glass_refracted_receiver_motion");
     s.travel = 0.65;
+    s.point_path = Some(
+        "
+        uint ti_program_camera() { return 0u; }
+        uint ti_program_cross(uint id, uint row, bool front) { return id; }
+        void ti_program_segment(uint id, bool primary, float3 origin, float3 direction,
+            float distance, uint2 pixel, uint index, inout float3 beta, inout float3 light) {}
+        float3 ti_program_sky(float3 direction, float3 base) { return base; }
+        void ti_program_surface(float3 position, float2 uv, float4 tangent,
+            uint row, inout float4 m[16]) {}
+        ",
+    );
     s.sky = [0.07, 0.09, 0.12];
     s.add(
         quad(vec3(0., 0., 1.), 4.1 * X, 2.75 * Y),

@@ -245,7 +245,7 @@ void hy_resolve(uint2 p) {
     }else if(hy_reuse_receiver(m)) {
         float4 links=TI_LOAD(records,p);
 #if HY_SEPARATE_TRANSMISSION
-        if(hy_rear_candidate(m)) {
+        if(m.transmit>0 && hy_rear_candidate(m)) {
             // Sky, unsupported chains and optical side paths have no
             // unique rear receiver. Keep their radiance out of the
             // front reflection history even when they cannot use PSR.

@@ -307,7 +307,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     // F0 greater than a dark albedo does not imply a narrow specular lobe.
     // Keep rough dielectrics on the rear receiver when dedicated specular
     // tracing would also skip them as primary hits. See D1 and D81.
-    specularDominant=specularDominant && (m.metal>0 || hy_trace_specular(m));
+    if(!mirror)specularDominant=specularDominant && (m.metal>0 || hy_trace_specular(m));
 #endif
     if(m.live<=0 || m.transmit>0 || m.back>0 || any(m.emission>0) || !any(albedo>0) ||
        m.depth<=0 || m.depth>=HY_NRD_RANGE || specularDominant)return;
@@ -372,19 +372,21 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     // PSR (D1, D81): modulate the filtered radiance with the receiver
     // response. Include its reflected highlights here so only the pane's
     // front reflection uses the original specular guides.
-    q=max(q,1u);
-    packed=q.x|(q.y<<8u)|(q.z<<16u);
-    float3 response=float3(q)*(1.f/255.f);
-    float3 transmitted=beta*(albedo*irr+highlight);
+    if(!mirror){
+        q=max(q,1u);
+        packed=q.x|(q.y<<8u)|(q.z<<16u);
+        float3 response=float3(q)*(1.f/255.f);
+        float3 transmitted=beta*(albedo*irr+highlight);
 #if TI_POINT_PROGRAM
-    transmitted+=segmentLight;
+        transmitted+=segmentLight;
 #endif
-    feedback_out[p]=float4(hy_clean(transmitted/response),distance);
-    TI_STORE(p,float4(0,0,0,-float(packed)));
-#else
+        feedback_out[p]=float4(hy_clean(transmitted/response),distance);
+        TI_STORE(p,float4(0,0,0,-float(packed)));
+        return;
+    }
+#endif
     feedback_out[p]=float4(hy_clean(irr),distance);
     TI_STORE(p,float4(hy_clean(beta*highlight),-float(packed)));
-#endif
 }
 #endif
 

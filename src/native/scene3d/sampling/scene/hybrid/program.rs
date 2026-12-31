@@ -180,7 +180,8 @@ impl LightingTypes {
         types.separate_transmission = self.separate_transmission
             && matches!(
                 pass,
-                Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
+                Pass::Probe(true)
+                    | Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
                     | Pass::Resolve(true)
                     | Pass::Compose(_)
                     | Pass::ComposeGuides(..)
@@ -821,6 +822,9 @@ fn build(
     }
     if pass == Pass::Probe(true) {
         header.push_str("#define HY_SHEET_GUIDES 1\n");
+        if types.separate_transmission {
+            header.push_str("#define HY_TRANSMISSION_REAR 1\n");
+        }
         if pass.split_probes(layout) {
             header.push_str("#define HY_REAR_ONLY 1\n");
         }
@@ -909,7 +913,10 @@ fn build(
             "../../../../../shaders/sampling/scene/motion.hlsli"
         ));
     }
-    if matches!(pass, Pass::Optics(..) | Pass::RearTransmission) || types.enclosed {
+    if matches!(pass, Pass::Optics(..) | Pass::RearTransmission)
+        || (pass == Pass::Probe(true) && types.separate_transmission)
+        || types.enclosed
+    {
         if matches!(pass, Pass::Optics(_, OpticalPass::Continue))
             && types.enclosed
             && !types.dispersive
@@ -1239,19 +1246,21 @@ mod tests {
     }
     #[test]
     fn hybrid_transmission_receiver_compiles_for_open_and_closed_interfaces() {
-        let pass = Pass::RearTransmission;
         let layout = Layout {
             meshes: 2,
             ..Layout::default()
         };
-        for enclosed in [false, true] {
-            let types = LightingTypes {
-                enclosed,
-                ..Default::default()
+        for pass in [Pass::RearTransmission, Pass::Probe(true)] {
+            for enclosed in [false, true] {
+                let types = LightingTypes {
+                    enclosed,
+                    separate_transmission: true,
+                    ..Default::default()
+                }
+                .for_pass(pass);
+                let kernel = build(pass, [24, 16], layout, None, types).unwrap();
+                check(&kernel, pass.function().1);
             }
-            .for_pass(pass);
-            let kernel = build(pass, [24, 16], layout, None, types).unwrap();
-            check(&kernel, pass.function().1);
         }
     }
 

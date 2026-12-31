@@ -549,6 +549,22 @@ Minecraft-Radiance 团队的 Radiance 0.1.6-alpha Advanced shaderpack（2026）�
 
 Benedikt Bitterli、Chris Wyman、Matt Pharr、Peter Shirley、Aaron Lefohn、Wojciech Jarosz 的《Spatiotemporal Reservoir Resampling for Real-time Ray Tracing with Dynamic Direct Lighting》（2020）用于区分候选复用和最终可见性。Orion Junkins、Markus Kettunen、Daqi Lin、Ravi Ramamoorthi、Chris Wyman 的《Compatibility-Guided Neighbor Selection for ReSTIR》（2026）用于考虑复用造成的空间与时间相关性。Christoph Peters 的《BRDF Importance Sampling for Polygonal Lights》（2021）用于构造有限灯面与部分可见性的条件。小场景独立编写，调用 Tileink 现有算法。 [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) · [Peters](https://momentsingraphics.de/Siggraph2021.html)
 
+## 灯桥镇 Split RC 玻璃的重影
+
+基线为 Tileink `46f3ab577`，使用已修好 SDK 查找的 Lumenfold ABI 23 隔离构建。RTX 4090、Vulkan、1725 × 868，使用灯桥镇存档副本、玩家保存的机位、同一段横移轨迹和固定世界时间。日志确认 Split RC、三路 NRD 及各自指定的 DLAA 或 TSR 实际生效。
+
+先将玻璃后的接收面接到现有级联探针，并开放单折射界面。第一次保留了整场景的点材质程序限制，灯桥镇仍走旧输入。DLAA 静止画面的窗内区域与旧版平均只差 0.13 个 RGB8 码值，书架和灯边依旧模糊。
+
+继续追到 Lumenfold 在地形上安装的点材质程序。原镜面替换借用其参数行存网格灯索引，因此旧级联对带程序的场景关闭整条接收面路径。最终把玻璃透射独立接进来，保留点材质程序参数。清玻璃后的命中使用自己的法线、表观深度、上帧位置和命中距离，透射复用漫射 REBLUR，玻璃前反射继续使用原有镜面 REBLUR。程序化场景原有的纯镜面替换保持原路。级联区间、采样档和降噪参数一致。启用条件满足时，现有光学合成需要一张 RGBA32F 中间图存剩余透射，1080p 约 31.6 MiB；本轮没有跑帧率基准。
+
+打开该接收面后，DLAA 静止和移动截图都恢复书架、灯边和亮方块轮廓，实际反射仍可见。木顶仍有少量颗粒。TSR 同样恢复了轮廓，木顶和玻璃细亮边的颗粒比 DLAA 明显。DLAA 的静止窗内区域与同机位 ReSTIR GI 参照平均相差 0.50 个 RGB8 码值。该值用于说明不同实现的实际画面接近程度；运动截图的摄像机采样和逐帧噪声仍有小差异。对照图和客户端提交日志存于 `artifact/lumenfold-settings-ui/split-glass` 与 `artifact/lumenfold-settings-ui/glass-recheck`。
+
+DX12 和 Vulkan 的 Release 快照通过了 `glass_refracted_receiver_motion`、`glass_transmission_receiver_layers`、`vitrine_clear`、`vitrine_frosted`、`mirror_object_end`。单界面移动用例附上保持原材质响应的点材质程序和白色共享图集；第一次只加程序时，夹具因缺少共享图集被拒绝。沿用各场景已有的 Cycles 8192 SPP 参考，用 `snapshots-comparison.png` 核对接缝、接收面轮廓、清玻璃反射和邻近用例。毛玻璃侧边仍有原有颗粒。DX12 使用系统 SDK 616，结果只用于画质验证。两端的三组清玻璃 PNG 已放回逐场景目录。单界面和闭合介质的接收面着色器通过 DXIL 和 SPIR-V 编译测试。Release Clippy 完成并保留警告，详见 `clippy-verified.log`。
+
+安装仅替换 Tileink-26.3 的 ABI 23 DLL，SHA256 校验通过，旧 DLL 留在实验产物目录。游戏实例保存的 GI 配置仍为 ReSTIR GI。
+
+Alexey Panteleev（NVIDIA，2020）的《Rendering Perfect Reflections and Refractions in Path-Traced Games》用于核对替换接收面和虚像引导。NVIDIA RTX 团队《NVIDIA Real-Time Denoisers》4.18.0 用于核对 NRD 的深度、法线、运动和命中距离属于同一条传输路径。Jack Tollenaar 的《Split Radiance Cascades》用于核对探针区间追踪与合并的范围。Tileink 复用自身光学路径和现有 NRD 桥接，接收面和点材质程序的调度独立实现。 [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#interaction-with-primary-surface-replacements-psrs) · [Tollenaar](https://www.jacktollenaar.top/articles/split-rc.html)
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)
