@@ -208,14 +208,16 @@ impl LightingTypes {
             LocalLighting::Off
         };
         types.ray_generation = self.ray_generation
-            && (matches!(
-                pass,
-                Pass::Probe(_) | Pass::RearTransmission | Pass::Optics(..)
-            ) || self.indirect_ray_generation
-                && matches!(
-                    pass,
-                    Pass::RestirGiCandidate | Pass::OrcaSharc(false) | Pass::NrcTrace
-                ));
+            && match pass {
+                Pass::Probe(_) | Pass::Optics(..) => true,
+                // Inline ray queries reduced the cost of the Vulkan NRC receiver
+                // pass in the courtyard replay. Keep the existing DX12 selection.
+                Pass::RearTransmission => !self.indirect_ray_generation,
+                Pass::RestirGiCandidate | Pass::OrcaSharc(false) | Pass::NrcTrace => {
+                    self.indirect_ray_generation
+                }
+                _ => false,
+            };
         types.indirect_ray_generation = false;
         types.front_probes = if self.ray_generation {
             match pass {
@@ -1338,6 +1340,9 @@ mod tests {
         for pass in [Pass::RestirGi, Pass::RestirGiResolve, Pass::OrcaSharc(true)] {
             assert!(!vulkan.for_pass(pass).ray_generation);
         }
+        assert!(!vulkan.for_pass(Pass::RearTransmission).ray_generation);
+        assert!(!fallback[0].for_pass(Pass::RearTransmission).ray_generation);
+        assert!(fallback[1].for_pass(Pass::RearTransmission).ray_generation);
     }
 
     #[test]

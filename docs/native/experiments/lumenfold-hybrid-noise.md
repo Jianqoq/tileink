@@ -207,6 +207,41 @@ Tileink 独立实现了相位坐标、紧凑派发和信号打包。半宽派发
 
 修正后生成并检查 `glass_refracted_receiver_motion`、`vitrine_clear` 和 `vitrine_frosted` 的 Vulkan NRC 快照。新场景的玻璃边缘暗框消失，背后明暗分界仍在。与只提供接收面引导的候选相比，透明展柜平均每通道变化 0.11 个显示级，毛玻璃逐像素一致。装置的倒影和灯亮度见 `nrc-transmission-snapshot-review.png`。
 
+### 砂岩柱发光块的逐帧亮度
+
+在 `7e6815fd8` 的庭院 Vulkan 构建上，沿用原生 1080p DLAA、NRC 100%、SIGMA 和两路 REBLUR、反射粗糙度上限 0.80。读回同一轨迹上的 G-buffer 自发光、局部灯采样、NRC、REBLUR 和 DLAA 前后信号。以左侧发光块内、周围不发光的砂岩各作一个裁区。前 24 帧机位不动，逐帧对应同一屏幕像素。诊断对照把主射线的亚像素抖动固定为零，同时向 DLAA 传入相同的零抖动。该对照只用于隔离原因。
+
+固定机位的灯芯，自发光的相邻帧像素差 P99 为 9.707（线性 HDR）。DLAA 前为 9.478，DLAA 后降至 0.104，游戏截图约为 0.86 个 RGB8 亮度级。锁定亚像素位置后，自发光逐像素不变。Tileink 的点采样材质入口用 `floor(uv × atlasExtent)` 读单个纹素，发光颜色直接乘上纹素。亚像素位置一变，灯芯就可能跳到颜色和亮度落差很大的另一纹素。相机移动时，即使锁定抖动，视线也会跨过纹素。先前绕过 NRC 预测的对照对发光块成片亮度的帧间变化影响很小。以上证据确认发光块纹理有时间混叠，不能用来判定所有灯光闪烁的原因。
+
+灯旁砂岩的自发光为零。固定机位局部直接光采样相邻帧线性亮度差 P99 为 15.04，漫射 REBLUR 输出降至 0.041，成片为 1.79 个显示亮度级。关闭采样位置抖动后仍有直射光方差，成片降至约 1.07 个显示亮度级。这次没有观察到整块砂岩随灯芯同时显著变亮。独立路径读回和对照见本机 `courtyard-lamp-jitter-comparison.png`、`courtyard-lamp-jitter-measurements.json`、`opaque-lamp-{current,zero}-nrc.log`。
+
+参考 NVIDIA 2025 年公开发布的《DLSS Programming Guide》§3.5–3.7 核对高频纹理、亚像素抖动和运动矢量。NRD 4.18 的输入协议用于解码漫射通道，RTXGI 2.9 的 NRC Guide 用于区分漫射预测及合成。这里没有改变时间重建、降噪、素材或光照估计。 [DLSS Programming Guide](https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf) · [NRD 4.18](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#inputs) · [RTXGI 2.9 NRC Guide](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-7-the-resolve-pass)
+
+#### 发光纹理的候选处理
+
+Tomas Akenine-Möller 等在《Texture Level of Detail Strategies for Real-Time Ray Tracing》（2019）比较光线微分和光线锥，在《Improved Shader and Texture Level of Detail Using Ray Cones》（2021，2022 修订）说明 Minecraft with RTX 使用光线锥估算纹理足迹。Matt Pharr、Wenzel Jakob、Greg Humphreys 的《Physically Based Rendering》第四版（2023）§10.4.4 给出按纹理坐标导数过滤缩小纹理的方法。对本例可据此从像素的 UV 足迹估算对发光纹素的覆盖，邻近观察时仅对足迹穿过纹素边界的像素做线性 HDR 覆盖积分，远处再使用按贴图隔离的 mip 链，以保留像素风格并抑制时间混叠。该方案仍待跑动验证。 [Ray Tracing Gems](https://research.nvidia.com/publication/2019-03_texture-level-detail-strategies-real-time-ray-tracing) · [JCGT](https://jcgt.org/published/0010/01/01/) · [PBRT §10.4.4](https://www.pbr-book.org/4ed/Textures_and_Materials/Image_Texture#ImageMapFiltering)
+
+Matt Pharr、Bartlomiej Wronski、Marco Salvi、Marcos Fajardo 的《Filtering After Shading With Stochastic Texture Filtering》（2024），以及 Bart Wronski、Matt Pharr、Tomas Akenine-Möller 的《Improved Stochastic Texture Filtering Through Sample Reuse》（2025），用来核对着色后过滤与放大纹理的残余闪动。Tomas Akenine-Möller、Pontus Ebelin、Matt Pharr、Bart Wronski 的《Collaborative Texture Filtering》（2025）进一步评估了跨 GPU 线程复用解码纹素。NVIDIA RTXPT 样例采用光线锥选 mip，随机纹理过滤通过 RTXTF 提供且默认关闭。此次只评估可行性，常规发光贴图优先考虑确定性的覆盖积分，随机纹理过滤适用于复杂材质或解码代价很高的贴图。 [I3D 2024](https://research.nvidia.com/labs/rtr/publication/pharr2024stochtex/) · [I3D 2025](https://research.nvidia.com/labs/rtr/publication/wronski2025quadcomm/) · [HPG 2025](https://research.nvidia.com/labs/rtr/publication/akeninemoller2025collaborative/) · [RTXPT](https://github.com/NVIDIA-RTX/RTXPT) · [RTXTF](https://github.com/NVIDIA-RTX/RTXTF/blob/main/README.md)
+
+### 玻璃后接收面派发的开销
+
+基线为 `7e6815fd8`。庭院 Vulkan 使用 RTX 4090（621.47）、1920 × 1080 DLAA、100% NRC、SIGMA、双路 REBLUR、0.80 反射粗糙度和 6 区块。三次 120 帧移动轨迹合计 357 个客户端帧间隔。GPU 阶段计时取最后 120 帧。候选保持当前像素队列、接收面光路、采样及引导。
+
+| 阶段计时构建 | 接收面阶段均值 | GPU 整帧均值 | GPU P95 | 客户端 FPS / P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 全屏 RayGen | 0.394 ms | 6.678 ms | 6.973 ms | 140.90 / 14.091 ms |
+| 全屏计算着色器内联硬件求交 | 0.283 ms | 6.567 ms | 6.924 ms | 143.92 / 13.848 ms |
+| 按队列长度间接派发的内联求交 | 0.274 ms | 6.542 ms | 6.875 ms | 142.42 / 13.735 ms |
+| 内联求交并编译掉接收面镜像分支 | 0.281 ms | 6.551 ms | 6.832 ms | 143.33 / 13.817 ms |
+
+间接派发首版因常量缓冲区的资源名与 SPIR-V 绑定声明不一致而被拒绝，修正后完成整条轨迹。比普通计算派发只再省 0.009 ms，客户端平均帧间隔更长。单独编译掉只接受透射材质的队列中不可达的镜像分支，接收面阶段只再省 0.002 ms。两种候选均未采用。驱动报告的最后 120 帧设备内存估计为 3187 MiB（RayGen）、3037 MiB（普通及间接内联）和 2980 MiB（内联及移除镜像分支）。原始日志为 `receiver-stage-{detail,inline,indirect,indirect-v2,dielectric}-nrc.log`。
+
+保留 Vulkan 的普通内联硬件求交。另用关闭阶段计时和截图的客户端回放，在同一起始机位 `(0.5, 65, 17.5)` 重测，平均帧间隔为 6.921 → 6.817 ms，FPS 为 144.48 → 146.68，P95 为 13.509 → 13.302 ms。追回约 0.104 ms。与前一轮量出的 0.321 ms 修复成本比较，尚有约 0.217 ms 的差额。DX12 继续使用原有入口，此次没有测其帧率。原始日志为 `receiver-final-{before,inline}-nrc.log`。
+
+重跑 Vulkan 的 `glass_refracted_receiver_motion`、`vitrine_clear` 和 `vitrine_frosted`。前两项相对优化前的平均绝对通道差分别为 0.00064 和 0.00214 个 RGB8 级，毛玻璃逐像素一致。移动场景有 16 个像素的任一通道差超过 2 级，最大差 22 出现在折射边缘，检查整图和边缘未发现新增亮带。三项相对固定 Cycles 参考的平均误差变化均小于 0.0001 个 RGB8 级。本机并排图为 `receiver-inline-snapshot-comparison.png`。
+
+参考 Juha Sjoholm（NVIDIA，2022）的《Best Practices for Using NVIDIA RTX Ray Tracing》核对不同射线入口与每射线工作量，参考 Khronos Vulkan 规范核对 GPU 端派发参数和 `rayTracingPipelineTraceRaysIndirect` 的独立能力要求。试验中的计算间接派发复用 Tileink 自己的队列计数与运行时，未引入 SDK 或示例代码。 [NVIDIA](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Khronos 计算派发](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatchIndirect.html) · [Khronos 射线派发](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdTraceRaysIndirectKHR.html)
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)
