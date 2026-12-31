@@ -306,6 +306,12 @@ impl GpuTransport {
     pub(in crate::native::scene3d) const fn set_roulette(&mut self, scale: Option<f32>) {
         self.core.roulette_scale = scale;
     }
+    pub(in crate::native::scene3d) const fn set_thin_glass_direct_lighting(
+        &mut self,
+        enabled: bool,
+    ) {
+        self.core.thin_glass_direct_lighting = enabled;
+    }
     pub(in crate::native::scene3d) const fn set_lighting_rate(&mut self, quarters: u32) {
         self.core.lighting_quarters = quarters;
     }

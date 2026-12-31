@@ -70,6 +70,9 @@ pub struct RaySettings {
     pub geometry: RayGeometry,
     /// Independent of the bottom-level geometry. Partitioned requires native PTLAS support.
     pub tlas: TlasPolicy,
+    /// Allow analytic lights to illuminate surfaces through thin glass in Path mode.
+    /// Enabled by default. Disabling this selects the ordinary visibility shader.
+    pub thin_glass_direct_lighting: bool,
     /// Opt into compensated Russian roulette for Path.
     /// Starts after the first indirect hit, preserves camera SPP and the
     /// bounce limit, and can increase noise. Each glass transmission is
@@ -111,6 +114,7 @@ impl Default for RaySettings {
             mode: TransportMode::Path,
             geometry: RayGeometry::Tileink,
             tlas: TlasPolicy::default(),
+            thin_glass_direct_lighting: true,
             path_roulette: false,
             roulette_threshold: Self::DEFAULT_ROULETTE_THRESHOLD,
             samples: 1,
@@ -488,6 +492,8 @@ impl Viewport {
             let start = Instant::now();
             self.transport
                 .set_lighting_rate(config.lighting_rate.percent() / 25);
+            self.transport
+                .set_thin_glass_direct_lighting(config.thin_glass_direct_lighting);
             self.transport.set_roulette(
                 config
                     .uses_path_roulette()
@@ -1012,6 +1018,9 @@ impl Scene<'_> {
             settings.filter.is_some() && renderer.ray_plugins.is_empty(),
         );
         settings.cache = settings.cache.for_view(film.input)?;
+        if settings.mode == TransportMode::Reference {
+            settings.thin_glass_direct_lighting = true;
+        }
         if !settings.uses_path_roulette() {
             // Inactive controls must not invalidate a view's temporal history.
             settings.path_roulette = false;
@@ -1026,6 +1035,7 @@ impl Scene<'_> {
                         // attachments or the plugin chain. Transport selects
                         // the active shader permutation for each dispatch.
                         exposure: v.settings.exposure,
+                        thin_glass_direct_lighting: v.settings.thin_glass_direct_lighting,
                         path_roulette: v.settings.path_roulette,
                         lighting_rate: v.settings.lighting_rate,
                         roulette_threshold: v.settings.roulette_threshold,
@@ -1077,7 +1087,8 @@ impl Scene<'_> {
             .ok_or_else(|| invalid("missing ray viewport"))?;
         let sampling_changed = viewport.settings.path_roulette != settings.path_roulette
             || viewport.settings.lighting_rate != settings.lighting_rate
-            || viewport.settings.roulette_threshold != settings.roulette_threshold;
+            || viewport.settings.roulette_threshold != settings.roulette_threshold
+            || viewport.settings.thin_glass_direct_lighting != settings.thin_glass_direct_lighting;
         viewport.transport.set_path_tuning(renderer.path_tuning)?;
         if let Some(entry) = renderer.path_entry {
             viewport.transport.set_path_entry(entry);

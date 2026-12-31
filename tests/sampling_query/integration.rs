@@ -403,6 +403,8 @@ fn measure_mesh(
 
 #[test]
 fn direct_point_light_crosses_off_axis_thin_sheets() -> Result<()> {
+    use tileink::scene3d::{Renderer3D, View};
+
     let Some((ctx, d)) = device()? else {
         return Ok(());
     };
@@ -441,15 +443,13 @@ fn direct_point_light_crosses_off_axis_thin_sheets() -> Result<()> {
         panel(3, 1, 0.2, 0.4, 0.015),
         panel(4, 0, 0.3, 0.2, 0.015),
     ];
-    let lights = GpuLights::new(
-        &d,
-        &[Light::new(
-            LightKind::Point {
-                position: [0.4, 0., 0.],
-            },
-            [1.; 3],
-        )],
-    )?;
+    let sources = [Light::new(
+        LightKind::Point {
+            position: [0.4, 0., 0.],
+        },
+        [1.; 3],
+    )];
+    let lights = GpuLights::new(&d, &sources)?;
     let sample = |count| -> Result<[f32; 4]> {
         let scene = pbr::Scene {
             instances: &objects[..count],
@@ -501,6 +501,44 @@ fn direct_point_light_crosses_off_axis_thin_sheets() -> Result<()> {
                 (lit[c] / bare[c] - expected).abs() < 0.002,
                 "{count}: {lit:?} vs {bare:?}"
             );
+        }
+    }
+    let scene = pbr::Scene {
+        instances: &objects[..2],
+        materials: &materials,
+        atlas: &atlas,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 2,
+    };
+    let size = [3, 3];
+    let target = ctx.create_texture(size[0], size[1])?;
+    let view = View {
+        camera: Mat4::from_scale(Vec3::new(-1., 1., -1.)),
+        vertical_fov: 0.01,
+        near: 0.01,
+        ..Default::default()
+    };
+    let mut renderer = Renderer3D::new(&ctx);
+    let mut settings = pbr::RaySettings {
+        bounces: 0,
+        environment: [0.; 3],
+        ..Default::default()
+    };
+    assert!(settings.thin_glass_direct_lighting);
+    for enabled in [true, false, true] {
+        settings.thin_glass_direct_lighting = enabled;
+        scene
+            .render_rays(&mut renderer, &target, size, view, settings, &sources)?
+            .wait()?;
+        let pixel = d.read_f32(renderer.ray_transport_output().unwrap())?[4];
+        if enabled {
+            assert!(pixel[0] > 0.1 && (pixel[1] / pixel[0] - 0.5).abs() < 0.002);
+        } else {
+            assert_eq!(pixel[..3], [0.; 3]);
+            let mut reference = renderer.begin_ray_reference(view, [1, 1], [1, 1])?;
+            reference.advance(&renderer)?;
+            assert!(reference.read_linear()?[0][0] > 0.1);
         }
     }
     ctx.check_validation()?;

@@ -18,6 +18,8 @@ Hybrid ray tracing supports RGB dispersion through closed dielectrics. `Material
 
 Path tracing and progressive Reference account for colored transmission through thin glass on direct-only analytic light connections such as point and spot lights. A connection through several sheets uses the product of their transmittances.
 
+`RaySettings::thin_glass_direct_lighting` is enabled by default in Path mode. Disable it at runtime to select the ordinary shadow shader and restart the lighting history. Progressive Reference always evaluates this transmission.
+
 Optionally set `Reflections::max_optical_bounces` to shorten a chain of camera reflections and refractions. Entry, total internal reflection and exit each count as one event. An emitter is still visible at the endpoint. Omit the setting to keep the internal step bound derived from `transmission_layers`.
 
 For an occluded area light, diffuse reconstruction uses the distance to the blocker to preserve contact shadows.

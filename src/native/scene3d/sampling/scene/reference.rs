@@ -58,6 +58,7 @@ pub struct GpuReferenceTracer {
     pub(super) vertex_merging: bool,
     pub(super) subpixel: bool,
     pub(super) roulette_scale: Option<f32>,
+    pub(super) thin_glass_direct_lighting: bool,
     pub(super) tuning: super::PathTuning,
     pub(super) lighting_quarters: u32,
     pub(super) sampling: super::PathSampling,
@@ -218,6 +219,7 @@ impl GpuReferenceTracer {
             vertex_merging: false,
             subpixel: false,
             roulette_scale: None,
+            thin_glass_direct_lighting: true,
             tuning: super::PathTuning::default(),
             lighting_quarters: 4,
             device: device.clone(),
@@ -604,7 +606,10 @@ impl GpuReferenceTracer {
             // Thin sheets can transmit without owning a volume. Check
             // the entire palette, including secondary-only surfaces.
             opaque: standalone && !palette.has_transmission && !palette.has_solids,
-            thin_direct: palette.has_thin_glass && set.keys.analytic > 0,
+            thin_direct: (input.settings.mode == super::TransportMode::Reference
+                || self.thin_glass_direct_lighting)
+                && palette.has_thin_glass
+                && set.keys.analytic > 0,
             // Thin diffuse sheets can require two-sided light sampling even
             // when no surface in the palette supports glossy transmission.
             diffuse_only_transmission: local_lighting

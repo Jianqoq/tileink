@@ -298,6 +298,7 @@ pub(crate) struct RenderRequest {
     pub path_roulette: bool,
     pub trace_percent: Option<u32>,
     pub roulette_threshold: Option<f32>,
+    thin_glass_direct_lighting: Option<bool>,
     pub filter: Filter,
     #[serde(default)]
     pub queue_ahead: bool,
@@ -1072,6 +1073,7 @@ impl Session {
             single_frame: f.single_frame,
             bounces: f.bounces,
             path_roulette: f.path_roulette,
+            thin_glass_direct_lighting: f.thin_glass_direct_lighting.unwrap_or(true),
             lighting_rate,
             roulette_threshold: f
                 .roulette_threshold
@@ -1250,6 +1252,7 @@ impl Session {
             "trace_percent":settings.lighting_rate.percent(),
             "path_roulette":settings.uses_path_roulette(),
             "roulette_threshold":settings.uses_path_roulette().then_some(settings.roulette_threshold),
+            "thin_glass_direct_lighting":settings.thin_glass_direct_lighting,
             "orca_active":plan.cache.orca_settings().is_some(),
             "sharc_active":plan.cache.uses_sharc(),
             "nrc_active":self.renderer.nrc_active(),
