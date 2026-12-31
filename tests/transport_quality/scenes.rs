@@ -1189,6 +1189,32 @@ fn nested_water(out: &mut Vec<Case>) {
 }
 
 fn glass_optics(out: &mut Vec<Case>) {
+    let mut s = Case::new("glass_dark_rough_receiver");
+    s.eye = [0., -0.6, 4.8];
+    s.travel = 0.22;
+    s.sky = [0.012; 3];
+    s.add(
+        quad(vec3(0., 0., 1.8), 4.5 * X, 3.2 * Y),
+        [0.87, 0.95, 1.],
+        Kind::Sheet,
+        0.04,
+    );
+    for (x, color) in [(-1.05, [0.028, 0.019, 0.013]), (1.05, [0.15, 0.09, 0.055])] {
+        s.add(
+            quad(x * X, 2.10 * X, 2.8 * Y),
+            color,
+            Kind::Dielectric,
+            0.90,
+        );
+    }
+    for (center, color) in [
+        (vec3(-0.9, 1.12, 0.48), [30., 13., 4.]),
+        (vec3(1.05, 1.12, 0.52), [5., 21., 29.]),
+    ] {
+        s.add(quad(center, 0.27 * X, 0.13 * Y), color, Emit, 0.);
+    }
+    out.push(s);
+
     let mut s = Case::new("glass_refracted_receiver_motion");
     s.travel = 0.65;
     s.sky = [0.07, 0.09, 0.12];

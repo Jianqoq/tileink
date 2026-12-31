@@ -415,4 +415,6 @@ Nsight 连接症状参考 NVIDIA 开发者工具组的 [How to Launch and Connec
 
 Lumenfold 的 NRC 导入、RTXDI 模式回退、REBLUR 信号及 ORCA + SHaRC 的资料见[庭院对照](experiments/lumenfold-hybrid-noise.md#研究资料)。NRC 的 Windows 路径修复参考 Microsoft 的 `LoadLibraryExW` 契约，以及 Rust 标准库对 `std::path::absolute` 的说明。 [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw) · [Rust](https://doc.rust-lang.org/std/path/fn.absolute.html)
 
+[灯桥镇观景台的透射闪点](experiments/lumenfold-hybrid-noise.md#灯桥镇观景台的透射闪点)列出 Alexey Panteleev（NVIDIA，2020）、NVIDIA RTX 团队（NRD 4.18.0 和 NRD Sample 主线）及 Müller 等（2021）对接收面归属、透射合成和 NRC 归因的具体依据。
+
 [混合光追实验](experiments/bistro-hybrid-transport.md)与[测量表](experiments/bistro-hybrid-transport.csv)记录具体机位、参考、采样预算、失败项和取舍。Bistro 的遮挡率、帧时间和玻璃残差均为本地实测，不归于上述文献作者。镜面和窗口的早期对照分别见[立镜运动](bistro-mirror-motion.md)及[窗户运动](experiments/bistro-window-motion.md)。

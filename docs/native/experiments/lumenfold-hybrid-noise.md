@@ -242,6 +242,20 @@ Matt Pharr、Bartlomiej Wronski、Marco Salvi、Marcos Fajardo 的《Filtering A
 
 参考 Juha Sjoholm（NVIDIA，2022）的《Best Practices for Using NVIDIA RTX Ray Tracing》核对不同射线入口与每射线工作量，参考 Khronos Vulkan 规范核对 GPU 端派发参数和 `rayTracingPipelineTraceRaysIndirect` 的独立能力要求。试验中的计算间接派发复用 Tileink 自己的队列计数与运行时，未引入 SDK 或示例代码。 [NVIDIA](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Khronos 计算派发](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatchIndirect.html) · [Khronos 射线派发](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdTraceRaysIndirectKHR.html)
 
+### 灯桥镇观景台的透射闪点
+
+基线为 `1e91a0017` 的本机 Lumenfold Vulkan 构建。取玩家保存的观景台机位，时间和曝光固定，复用原生 1920×1080 DLAA、全率 NRC、三路 NRD 及 0.80 的反射粗糙度上限。每版读回同一机位的 24 张连续帧，随后横向移动 0.20 格并另取 24 帧。逐帧读回用于归因，帧间隔不能用于性能比较。
+
+成片之前，木顶三个裁区内的亮度变化与回退透射亮度变化的相关系数为 0.981–0.993。木顶最强的 1% 帧间跳变全部至少有一帧未使用玻璃后接收面，其中 83.15% 的跳变两帧都落在回退。原始 NRC 预测缓冲在这三个裁区为零，前表面反射 REBLUR 的帧差也远低于问题信号。回退透射已在庭院修复中与前表面反射分层，合成时绕过镜面 REBLUR。保留这个分层以避免亮带重现。
+
+对于木顶这类粗糙电介质，原入口用法向入射反射率 F0 和漫反射颜色的亮度作比较。暗纹素的颜色低于 F0 时，真实接收面失去漫射 REBLUR 的引导。仅在已有反射粗糙度规则也跳过单独高光追踪的非金属接收面取消此拒绝。透射端照旧使用真实接收面的深度、法线和运动。沿用原有采样和反弹设置以及 NRD 参数。实际光路工作量随命中变化，这轮没有测性能。按本轮配置，左侧和中间裁区的接收面覆盖率约为 58% → 100% 和 62% → 100%。成片相邻帧亮度差的 P99 以 8 位显示亮度级计是 11.72 → 1.07、5.93 → 0.93 和 2.65 → 2.00。右侧灯边仍有残余变化。实拍前后对照为本机 `artifact/lumenfold-three-gi/minecraft-scene-review/town-glass-comparison.png`。
+
+原生像素坐标 `x=466..965, y=155..254` 内，绝对亮度差超过 12 级的像素-帧对由 7581 降为 79。余下的跳变都在中位显示亮度高于 180 的区域周围 6 像素内。去掉该区域后，同机位帧差 P99 为 8.99 → 1.00。右侧灯边的具体剩余光路未单独定位。
+
+新增 `glass_dark_rough_receiver`，以薄玻璃、两块不同颜色的粗糙介电板和两盏小面灯复现光路。Cycles 5.3.1 在 OptiX 上以 8192 SPP 和 OIDN 烘焙一次参考。DX12（实际加载 Agility 620）和 Vulkan 的 NRC 快照相对该参考的每通道平均绝对差分别为 1.6983 和 1.6984 个 RGB8 显示级。两端的 `glass_refracted_receiver_motion` 以及 Vulkan 的 `vitrine_clear` 和各自已跟踪的 NRC 图逐像素相同。DX12 的 `vitrine_clear` 首次记录 NRC 图，与固定参考的每通道平均绝对差为 2.4124 个 RGB8 显示级。
+
+依据 NVIDIA RTX 团队的 NRD 4.18.0 引导输入协议和 Alexey Panteleev（NVIDIA，2020）的主表面替换方法复核降噪的接收面归属。对照 NVIDIA RTX 团队的 NRD Sample 主线关于分开的透射合成和 L1/L2 缓存。样例的缓存策略未引入。Thomas Müller、Fabrice Rousselle、Jan Novák、Alexander Keller（2021）的 NRC 论文用于区分缓存预测与透射端灯光估计。此处独立调整 Tileink 的接收面分类。 [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#interaction-with-primary-surface-replacements) · [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [NRD Sample](https://github.com/NVIDIA-RTX/NRD-Sample/blob/main/README.md) · [NRC](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/)
+
 ### 发光贴图的像素覆盖过滤
 
 从 `5d37ffec0` 开始修复庭院发光块的单纹素闪动。基于上面列出的 Akenine-Möller 等 2021 年光线足迹方法和 Pharr、Jakob、Humphreys《Physically Based Rendering》第四版 §10.4.4，独立实现点纹理的确定性覆盖积分。Wronski、Pharr、Akenine-Möller 2025 年论文用于评估随机纹理过滤，1 SPP 的这里没有采用随机选纹素。NVIDIA 2025 年 DLSS 集成指南用于核对亚像素偏移的符号与坐标。 [光线足迹](https://jcgt.org/published/0010/01/01/) · [PBRT](https://www.pbr-book.org/4ed/Textures_and_Materials/Image_Texture#ImageMapFiltering) · [I3D 2025](https://research.nvidia.com/labs/rtr/publication/wronski2025quadcomm/) · [DLSS 集成指南](https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf)
