@@ -315,6 +315,24 @@ Matt Pharr、Bartlomiej Wronski、Marco Salvi、Marcos Fajardo 的《Filtering A
 
 参考 NVIDIA RTX 团队 RTXGI 2.9／NRC 0.16 的重配置指南与 `ContextSettings` 声明，核对其范围需要容纳真实可命中几何、最小特征尺寸独立配置，以及渲染循环配置可能引发停顿。参考 Thomas Müller 等（2021）的 NRC 工作区分在线更新与网络重建。Juha Sjoholm（NVIDIA，2022）和 Khronos Vulkan 的加速结构与管线创建规范用于排查增量构建、着色器重编及队列等待，这些机制没有被改动。保留官方桥和网络实现，流送范围的计算和设置由 Tileink 与 Lumenfold 实现。 [RTXGI 使用指南](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-3-reconfiguration-on-a-per-need-basis) · [SDK 头文件](https://github.com/NVIDIA-RTX/RTXGI/tree/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Libraries/Nrc) · [NRC 论文](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/) · [RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Vulkan 加速结构更新](https://docs.vulkan.org/refpages/latest/refpages/source/VkAccelerationStructureBuildGeometryInfoKHR.html) · [Vulkan 管线](https://docs.vulkan.org/spec/latest/chapters/pipelines.html) · [创建计算管线](https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateComputePipelines.html) · [队列等待](https://docs.vulkan.org/refpages/latest/refpages/source/vkQueueWaitIdle.html)
 
+## 灯桥镇首次开启与同世界恢复
+
+基线 Tileink `f42a4e26b`、Lumenfold `ead4ab3`。继续使用灯桥镇隔离存档和前一节设置。Minecraft Vulkan，RTX 4090（621.47）、原生 1080p DLAA、全率 NRC、SIGMA 和两路 REBLUR、反射粗糙度上限 0.80、六区块。记录 F8 请求到首个光追画面提交的 CPU 墙钟时间。关闭约三秒后在同一世界开启，使用相同的应用着色器、应用管线缓存和 NVIDIA SDK。系统呈现与显示器扫描时延未计。
+
+| 试验 | 首次开启 | 同世界重新开启 |
+| --- | ---: | ---: |
+| 原版，应用缓存命中 | 6621.61 ms | 3269.11 ms |
+| 保留驻留场景，应用缓存命中 | 6615.32 ms | 3.10 ms |
+| 再测，暂停期间放置方块 | 6544.58 ms | 6.23 ms |
+| 保留驻留场景，应用缓存目录为空 | 18294.68 ms | 2.47 ms |
+| 正式本机库复测，应用缓存命中 | 6643.69 ms | 3.13 ms |
+
+原版 F8 关闭时清空 Terrain 并重置整个渲染器。再次开启时 SDK 的 `Create` 加 `Configure` 约 17.37 ms，第一次 `QueryAndTrain` 在提交线程内阻塞 2793.02 ms。首次开启时 SDK 同一调用约 2.85–2.89 秒，热缓存下 Tileink 的混合光照提交总计约 4.20–4.24 秒，包含 SDK 调用。初始查询视图准备约 0.17–0.18 秒。第一次使用的其余时间包含视口、驱动和重建初始化，尚未对每项分别计时。应用缓存为空时，最慢的一项 DXC 编译约 7.81 秒，多个并发编译任务的单项耗时不能相加为帧耗时。
+
+同世界暂停时保留驻留地形、GPU 加速结构、视口和 NRC 会话。原版在暂停期间绘图，Tileink 不提交光追帧。恢复前使用现有预算处理积攒的区块变更，丢弃 DLAA、NRD 和光照储样的跨帧历史。插入的金块在恢复首帧可见，仍使用第一次开启的场景代次，实际多上传一个区块段。关闭世界后释放地形和 SDK 会话。暂停保留混合渲染显存，未建立新的跨进程缓存。此修改优化同世界恢复，首次启动仍同步等待。原始日志 `town-start-{warm-baseline,preserve,preserve-edit,cold,production}.log` 在本地诊断目录。
+
+核对 NVIDIA RTX 团队 RTXGI 2.9／NRC 0.16 的重配置指南及 Vulkan 头文件，区分上下文重配和首轮查询记录。Tim Cheblokov（NVIDIA，2023）的 PSO 指南、NVIDIA 的 *Vulkan Do's and Don'ts* 和 Khronos Vulkan 工作组的 *Pipeline Cache* 及管线规范用于核对 CPU 编译、设备管线缓存与后台预热。已采用的暂停恢复由 Lumenfold 独立实现，复用 Tileink 的时域重置和官方 NRC 桥。后台 PSO 预热是待验证的首次启动方向，本轮没有采用。 [RTXGI NRC 指南](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md) · [NRC 头文件目录](https://github.com/NVIDIA-RTX/RTXGI/tree/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Libraries/Nrc) · [PSO 指南](https://developer.nvidia.com/blog/advanced-api-performance-pipeline-state-objects/) · [Vulkan 指南](https://developer.nvidia.com/blog/vulkan-dos-donts/) · [管线缓存](https://docs.vulkan.org/guide/latest/pipeline_cache.html) · [管线规范](https://docs.vulkan.org/spec/latest/chapters/pipelines.html) · [Tileink 先前冷启动实验](../query-cold-start.md)
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)
