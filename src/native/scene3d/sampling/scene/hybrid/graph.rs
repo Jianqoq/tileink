@@ -162,7 +162,10 @@ fn compile(m: Modules) -> Result<CompiledGraph<Stage, Attachment>> {
     if m.diffuse {
         graph.add_pass(
             S::Diffuse,
-            [A::Ambient, A::Direct].into_iter().chain(probes()),
+            [A::Ambient, A::Direct, A::Receivers, A::GBuffer]
+                .into_iter()
+                .chain(probes())
+                .chain(maybe(m.pixel_gi() && m.optics, A::SecondaryWork)),
             [A::FilteredDiffuse],
         );
     }

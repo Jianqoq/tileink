@@ -1215,6 +1215,43 @@ fn glass_optics(out: &mut Vec<Case>) {
     }
     out.push(s);
 
+    let mut s = Case::new("glass_transmission_receiver_layers");
+    s.eye = [0., -0.65, 4.6];
+    s.shift = 0.24;
+    s.sky = [0.025; 3];
+    s.add(
+        quad(vec3(-0.32, 0., 1.55), 3.25 * X, 2.9 * Y),
+        [0.93, 0.97, 1.],
+        Sheet,
+        0.04,
+    );
+    s.add(
+        quad(vec3(0., 0.92, -0.24), 5.2 * X, 3.2 * Z),
+        [0.04, 0.025, 0.015],
+        Kind::Dielectric,
+        0.88,
+    );
+    s.add(
+        block(vec3(0.69, -0.05, -0.5), vec3(0.52, 1.55, 0.50)),
+        [0.28, 0.13, 0.045],
+        Kind::Dielectric,
+        0.86,
+    );
+    s.panel([0., -0.25, -1.65], 5.2, 3.2, [0.11, 0.16, 0.20], Matte);
+    s.add(
+        quad(vec3(-0.57, 0.71, 0.12), 0.55 * X, 0.20 * Y),
+        [20., 14., 8.],
+        Emit,
+        0.,
+    );
+    s.add(
+        quad(vec3(1.77, 0.34, 3.85), -0.13 * X, 0.94 * Y),
+        [6., 12., 21.],
+        Emit,
+        0.,
+    );
+    out.push(s);
+
     let mut s = Case::new("glass_refracted_receiver_motion");
     s.travel = 0.65;
     s.sky = [0.07, 0.09, 0.12];

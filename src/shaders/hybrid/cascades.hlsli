@@ -160,7 +160,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float3 ray=-v;
     float apparent=0;
     bool bent=false;
-#if HY_ENCLOSED || HY_NRC_REAR
+#if HY_ENCLOSED || HY_TRANSMISSION_REAR
 #if HY_ENCLOSED
     TiMedia media=hy_camera_volumes();
 #else
@@ -172,7 +172,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     from.t=length(start-HY_CAMERA);
     uint glossSeed=hy_seed(p,0xa1c569afu);
 #endif
-#if HY_NRC_REAR && TI_POINT_PROGRAM
+#if HY_TRANSMISSION_REAR && TI_POINT_PROGRAM
     uint region=ti_program_camera();
     float3 segmentLight=0;
 #endif
@@ -198,7 +198,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
         }else{
             bool through=true;
             if((m.boundary&2u)!=0u) {
-#if HY_ENCLOSED || HY_NRC_REAR
+#if HY_ENCLOSED || HY_TRANSMISSION_REAR
                 if(mirror)return;
 #if HY_DISPERSION
                 // A single rear guide cannot represent separated endpoints.
@@ -213,15 +213,15 @@ void hy_rear_probe(uint2 p,HySurface pane) {
                 if(eta>1 && cosT==0){
                     // Primary TIR belongs to the reflection branch. A
                     // Later smooth turns keep the medium and layer. The
-                    // NRC pass carries the actual sampled micro-normal.
+                    // The separate transmission pass uses the sampled micro-normal.
                     if(event==0u)return;
-#if !HY_NRC_REAR
+#if !HY_TRANSMISSION_REAR
                     if(!hy_delta(m))return;
 #endif
                     through=false;
                     float3 outDir=reflect(-v,micro);
                     if(dot(outDir,m.g)<=0)return;
-#if HY_NRC_REAR
+#if HY_TRANSMISSION_REAR
                     float nl=dot(outDir,m.n);
                     if(nl<=0)return;
                     beta*=hy_interface(m,dot(v,micro),m.transmit,1)*
@@ -253,16 +253,16 @@ void hy_rear_probe(uint2 p,HySurface pane) {
                 if(remaining==0u)return;
                 remaining--;
                 beta*=hy_sheet_weight(m,v);
-#if HY_NRC_REAR
+#if HY_TRANSMISSION_REAR
                 start=ti_scatter_origin(from,true,false,v,false);
 #endif
             }
-#if HY_NRC_REAR && TI_POINT_PROGRAM
+#if HY_TRANSMISSION_REAR && TI_POINT_PROGRAM
             if(through)region=ti_program_cross(region,uint(m.row),(m.boundary&1u)!=0u);
 #endif
         }
         if(!hy_closest(start,-v,id,m.g,hit))return;
-#if HY_NRC_REAR && TI_POINT_PROGRAM
+#if HY_TRANSMISSION_REAR && TI_POINT_PROGRAM
         ti_program_segment(region,false,start,-v,hit.t,p,event,beta,segmentLight);
 #endif
 #if HY_ENCLOSED
@@ -272,12 +272,12 @@ void hy_rear_probe(uint2 p,HySurface pane) {
             beta*=ti_beer(volume,hit.t,true);
         }
 #endif
-#if HY_ENCLOSED || HY_NRC_REAR
+#if HY_ENCLOSED || HY_TRANSMISSION_REAR
         // A volume retains its IOR after a transition. An open interface
         // bends the ray without pushing a volume; use its relative index.
         // Use physical distance for transport and only approximate guide depth.
         float ior=ti_current_ior(media);
-#if HY_NRC_REAR
+#if HY_TRANSMISSION_REAR
         if((m.boundary&6u)==6u)ior=rcp(eta);
 #endif
         apparent+=hit.t/ior;
@@ -289,7 +289,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
         bounce=mirror && m.metal==1 && m.transmit==0 && hy_delta(m) && hy_trace_specular(m);
         if(any(m.emission>0) || (!bounce && (m.transmit==0 || !hy_rear_candidate(m))))break;
         start=hit.position;
-#if HY_ENCLOSED || HY_NRC_REAR
+#if HY_ENCLOSED || HY_TRANSMISSION_REAR
         from=hit;
 #endif
         id=uint2(hit.obj,hit.prim);
@@ -303,7 +303,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     }
     float3 albedo=hy_diffuse(m);
     bool specularDominant=ti_luma(m.f0)>=ti_luma(albedo);
-#if HY_NRC_REAR
+#if HY_TRANSMISSION_REAR
     // F0 greater than a dark albedo does not imply a narrow specular lobe.
     // Keep rough dielectrics on the rear receiver when dedicated specular
     // tracing would also skip them as primary hits. See D1 and D81.
@@ -368,7 +368,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float2 mv=valid?hy_pixel(clip)-float2(p):float2(HY_INF,HY_INF);
     hy_write_guides(p,m,mv);
     uint packed=q.x|(q.y<<8u)|(q.z<<16u);
-#if HY_NRC_REAR
+#if HY_TRANSMISSION_REAR
     // PSR (D1, D81): modulate the filtered radiance with the receiver
     // response. Include its reflected highlights here so only the pane's
     // front reflection uses the original specular guides.

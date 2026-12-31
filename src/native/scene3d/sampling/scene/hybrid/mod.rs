@@ -303,7 +303,7 @@ impl Renderer {
         );
         let replace_primary = settings.view == ViewMode::Beauty
             && settings.reflections.is_some()
-            && (if effective.nrc.is_some() {
+            && (if effective.pixel_gi() {
                 material.has_glass
                     && settings
                         .reflections

@@ -333,6 +333,20 @@ Matt Pharr、Bartlomiej Wronski、Marco Salvi、Marcos Fajardo 的《Filtering A
 
 核对 NVIDIA RTX 团队 RTXGI 2.9／NRC 0.16 的重配置指南及 Vulkan 头文件，区分上下文重配和首轮查询记录。Tim Cheblokov（NVIDIA，2023）的 PSO 指南、NVIDIA 的 *Vulkan Do's and Don'ts* 和 Khronos Vulkan 工作组的 *Pipeline Cache* 及管线规范用于核对 CPU 编译、设备管线缓存与后台预热。已采用的暂停恢复由 Lumenfold 独立实现，复用 Tileink 的时域重置和官方 NRC 桥。后台 PSO 预热是待验证的首次启动方向，本轮没有采用。 [RTXGI NRC 指南](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md) · [NRC 头文件目录](https://github.com/NVIDIA-RTX/RTXGI/tree/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Libraries/Nrc) · [PSO 指南](https://developer.nvidia.com/blog/advanced-api-performance-pipeline-state-objects/) · [Vulkan 指南](https://developer.nvidia.com/blog/vulkan-dos-donts/) · [管线缓存](https://docs.vulkan.org/guide/latest/pipeline_cache.html) · [管线规范](https://docs.vulkan.org/spec/latest/chapters/pipelines.html) · [Tileink 先前冷启动实验](../query-cold-start.md)
 
+## 灯桥镇 ReSTIR GI 的玻璃透射引导
+
+基线 Tileink `fe80bae5b`、Lumenfold `7b987b0`。使用隔离的灯桥镇副本、Vulkan RTX 4090（621.47）、原生 1920×1080 DLAA、ReSTIR DI 与 ReSTIR GI、SIGMA 及两路 REBLUR、固定曝光和天气、六区块、反射粗糙度上限 0.80。复用观景台回放的原始机位与 48 帧轨迹。前 24 帧固定，后 24 帧沿 Z 移动 0.20 个方块。同步读回只用于画质检查。
+
+原版只在 NRC 分支运行独立透射接收面。逐像素 ReSTIR GI 跳过透射主表面，其后光学阶段将玻璃前方的镜面与后方透射一起送入镜面 REBLUR。把独立接收面移到漫射降噪前，逐像素 GI 共享同一入口。满足条件的透射复用漫射 REBLUR，无需添加另一个会话。玻璃前的镜面保留独立信号和原始引导。仍用现有采样、反弹和 NRD 参数。几何引导需重放已选光学路径，不能将新增引导派发算成独立蒙特卡洛样本。NRC 仍复用查询前缀纹理，其他逐像素 GI 按需分配一张全率 RGBA32F 光学中间纹理，原生 1080p 为 31.64 MiB。
+
+保留只分流 REBLUR 的版本。右侧木顶的固定机位相邻帧亮度差 P99 从 1.72 降到 1.21 级，右灯周围从 4.42 降到 3.34 级。左灯周围从 1.14 升到 2.51 级。走动时木顶颗粒减少，书架纹理和灯形更清楚。用两版共用的 16 像素图块平移拟合配准后，书架和灯边的残差仍大于原版。这项度量同时包含纹理对比度、遮挡变化与残余闪动，无法单独量化闪动。光斑仍能在部分亮边和反光处看到。原始轨迹为本地 `town-glass-restir-before.rgba` 和 `town-glass-restir-after.rgba`。
+
+另比较三种给最终 DLAA 增加折射引导的候选。第一种按确定性的界面反射和透射系数选虚像深度与运动。第二种保留发光端点的虚像几何，发光仍由光学合成给出。第三种保持玻璃深度，只替换运动。三种都复用一次 DLAA。它们在移动段降低了部分配准残差，静止机位灯边却有明显回退。带发光端点的两种试验中左灯 P99 分别为 21.07 和 18.27，均高于只分流 REBLUR 的 2.51。因这项回退，最终 DLAA 沿用原来的玻璃引导。
+
+新增 `glass_transmission_receiver_layers`，含薄玻璃、两个深度的粗糙接收面、玻璃后面灯和玻璃前的蓝色反光。Cycles 参考只渲一张 8192 SPP OIDN 1080p PNG。新场景两端 ReSTIR GI 的 RGB8 平均绝对差为 0.0086 级。相对参考的均差分别为 DX12 1.9897、Vulkan 1.9910 级。蓝色前表面反光仍有颗粒。两端复跑 `glass_refracted_receiver_motion`、`vitrine_frosted` 和 NRC 的 `glass_dark_rough_receiver`，并在 Vulkan 复跑新场景的 ORCA + SHaRC。NRC 两端输出与原先跟踪的图逐像素一致。DX12 实际加载 Agility SDK 620。
+
+接入参考 Alexey Panteleev（NVIDIA，2020）的主表面替换和单一 AA 运动的限制，NVIDIA RTX 团队的 NRD 4.18.0 引导协议，以及 RTXDI ReSTIR GI 指南的应用自有表面与 SDK 重采样边界。NVIDIA Streamline 团队的《DLSS Programming Guide》用于核对被弃用的最终 AA 深度和运动引导试验。Tileink 扩展已有透射接入和引导路径。Cycles 使用 Blender Authors 的 5.3.1 官方构建 `6dba84d904e6`。 [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#interaction-with-primary-surface-replacements-psrs) · [RTXDI ReSTIR GI](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [Streamline DLSS](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS.md) · [Blender 构建](https://cdn.builder.blender.org/download/daily/)
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)

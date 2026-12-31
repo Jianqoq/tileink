@@ -1,7 +1,7 @@
 // Visible GGX normals after Heitz (S3 in docs/native/research-credits.md).
 // Thin transparent layers, nested media and reflected paths share the
 // same interface and visible-normal sampling code as full path tracing.
-#if HY_OPTICS || HY_ENCLOSED || HY_NRC_REAR
+#if HY_OPTICS || HY_ENCLOSED || HY_TRANSMISSION_REAR
 TiInterface hy_boundary(TiMedia media,uint obj,HySurface m) {
     bool volume=(m.boundary&2u)!=0u;
     float flags=volume?read_image(0,int2(1,uint(m.row))).w:0;

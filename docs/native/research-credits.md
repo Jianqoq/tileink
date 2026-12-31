@@ -14,6 +14,8 @@ NVIDIA GameWorks，[Falcor 9.0 RenderGraphCompiler](https://github.com/NVIDIAGam
 
 [灯桥镇首次开启与同世界恢复](experiments/lumenfold-hybrid-noise.md#灯桥镇首次开启与同世界恢复)参考 NVIDIA RTX 团队的 RTXGI 2.9／NRC 0.16 协议、Tim Cheblokov（2023）的 PSO 编译建议和 Khronos Vulkan 管线缓存规范。Lumenfold 独立维护暂停时的场景资源，SDK 的算法和代码沿用官方桥。
 
+[灯桥镇 ReSTIR GI 的玻璃透射引导](experiments/lumenfold-hybrid-noise.md#灯桥镇-restir-gi-的玻璃透射引导)复核 Alexey Panteleev（NVIDIA，2020）的单一最终 AA 运动引导、NVIDIA RTX 团队的 NRD 4.18.0 与 RTXDI ReSTIR GI 的表面协议，以及 NVIDIA Streamline 团队的 DLSS 引导协议。Tileink 独立扩展已有光学记录和引导路由。固定参考由 Blender 5.3.1 Cycles 生成。
+
 [庭院区块边界和池沿高光](experiments/lumenfold-hybrid-noise.md#庭院区块边界和池沿高光)结合 Müller 等（2021）、NVIDIA RTXGI 2.9 的 NRC 集成指南、DLSS 集成指南及 NRD 4.18，修正混合管线的缓存生命周期、重投影和粗糙接收面直接镜面信号。报告列出用于排查的 Vulkan、RTXDI 和 NVIDIA 性能资料。
 
 [Minecraft 客户端对照](experiments/hybrid-garden-performance.md#minecraft-客户端复测)查阅 NVIDIA FrameView 1.4 指南与 NVIDIA Streamline 的 DLSS 4 接入说明，核对客户端帧间隔、GPU 提交与重建输入尺寸的报告口径。沿用 Lumenfold 的测试入口和 Tileink 桥接器计时。 [FrameView 1.4 指南](https://images.nvidia.com/content/geforce/technologies/frameview/frameview-1-4-user-guide-web-version.pdf#page=14) · [Streamline 的 DLSS 4 接入说明](https://developer.nvidia.com/blog/how-to-integrate-nvidia-dlss-4-into-your-game-with-nvidia-streamline)

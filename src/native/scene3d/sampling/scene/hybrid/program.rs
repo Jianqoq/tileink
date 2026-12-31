@@ -399,6 +399,17 @@ impl Programs {
 }
 
 impl Pass {
+    pub(super) const fn transmission_inputs(self, types: LightingTypes) -> &'static [&'static str] {
+        if !types.separate_transmission {
+            return &[];
+        }
+        match self {
+            Self::Optics(..) | Self::Resolve(_) => &["hy_transmission_out"],
+            Self::Compose(_) | Self::ComposeGuides(..) => &["hy_transmission"],
+            _ => &[],
+        }
+    }
+
     pub(super) const fn resource_names(self, types: LightingTypes) -> &'static [&'static str] {
         match (types.pixel_gi, self) {
             (true, Self::DiffuseSignal) if types.nrc_signal => &[
@@ -736,13 +747,7 @@ fn build(
     if types.enclosed && matches!(pass, Pass::GBuffer(_)) {
         inputs.push("next_queue");
     }
-    if types.separate_transmission {
-        inputs.push(if matches!(pass, Pass::Optics(..) | Pass::Resolve(_)) {
-            "hy_transmission_out"
-        } else {
-            "hy_transmission"
-        });
-    }
+    inputs.extend_from_slice(pass.transmission_inputs(types));
     if types.front_probes.grouped() && pass != Pass::ProbeFirst {
         inputs.push("hy_front_queue");
     }
@@ -821,8 +826,9 @@ fn build(
         }
     }
     if pass == Pass::RearTransmission {
-        header
-            .push_str("#define HY_SHEET_GUIDES 1\n#define HY_REAR_ONLY 1\n#define HY_NRC_REAR 1\n");
+        header.push_str(
+            "#define HY_SHEET_GUIDES 1\n#define HY_REAR_ONLY 1\n#define HY_TRANSMISSION_REAR 1\n",
+        );
     }
     if pass.geometry() {
         // Diffuse GI rays need only distance before decoding the hit material.
@@ -1232,7 +1238,7 @@ mod tests {
         }
     }
     #[test]
-    fn hybrid_nrc_transmission_receiver_compiles_for_open_and_closed_interfaces() {
+    fn hybrid_transmission_receiver_compiles_for_open_and_closed_interfaces() {
         let pass = Pass::RearTransmission;
         let layout = Layout {
             meshes: 2,
@@ -1250,7 +1256,7 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_nrc_separate_transmission_passes_compile() {
+    fn hybrid_separate_transmission_passes_compile() {
         let layout = Layout {
             meshes: 2,
             ..Layout::default()

@@ -675,7 +675,10 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
                 last=1u;
             }
 #endif
-            rear=sampleBehind.rgb;
+#if HY_SEPARATE_TRANSMISSION
+            if(!separate)
+#endif
+                rear=sampleBehind.rgb;
         }
     }
 #endif
