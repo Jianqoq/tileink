@@ -32,9 +32,15 @@ void hy_compose(uint2 p) {
             if(reflected.x<0)layer+=hy_unpack_rgb(reflected.y)*exp2(-reflected.x-64.f);
         }
         if(hy_reuse_receiver(m) && m.transmit>0 && TI_RAW(20u).w>0) {
-            float2 link=TI_LOAD(optical,p).zw;
-            if(link.x<=HY_RESPONSE_TAG)reflection*=hy_unpack_rgb(link.y);
-            else if(link.x<0)layer+=hy_unpack_rgb(link.y)*exp2(-link.x-64.f);
+#if HY_SEPARATE_TRANSMISSION
+            if(hy_rear_candidate(m))layer+=TI_LOAD(hy_transmission,p).rgb;
+            else
+#endif
+            {
+                float2 link=TI_LOAD(optical,p).zw;
+                if(link.x<=HY_RESPONSE_TAG)reflection*=hy_unpack_rgb(link.y);
+                else if(link.x<0)layer+=hy_unpack_rgb(link.y)*exp2(-link.x-64.f);
+            }
         }
     }
     float3 color=base.rgb+reflection+layer;

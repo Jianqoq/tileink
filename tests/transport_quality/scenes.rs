@@ -25,6 +25,7 @@ pub enum Kind {
     Metal,
     Solid,
     Sheet,
+    OpenGlass,
     Emit,
     Leaf,
     Mask,
@@ -1135,6 +1136,26 @@ fn nested_water(out: &mut Vec<Case>) {
 }
 
 fn glass_optics(out: &mut Vec<Case>) {
+    let mut s = Case::new("glass_refracted_receiver_motion");
+    s.travel = 0.65;
+    s.sky = [0.07, 0.09, 0.12];
+    s.add(
+        quad(vec3(0., 0., 1.), 4.1 * X, 2.75 * Y),
+        [1.; 3],
+        Kind::OpenGlass,
+        0.04,
+    );
+    s.panel([0., 0.65, -0.6], 4.8, 1.25, WHITE, Matte);
+    s.panel([0., -0.25, -1.55], 4.8, 3.3, [0.03, 0.055, 0.09], Matte);
+    s.point([0.7, 0.85, 0.3], [16., 15., 13.]);
+    s.add(
+        quad(vec3(2.35, 1.05, 5.7), -0.13 * X, 1.35 * Y),
+        [8., 3.4, 0.65],
+        Emit,
+        0.,
+    );
+    out.push(s);
+
     for (name, dispersion) in [("glass_prism", 0.), ("glass_dispersion", 0.08)] {
         let mut s = Case::new(name);
         s.panel([0., 0., -1.8], 7.4, 4.8, [0.016; 3], Emit);

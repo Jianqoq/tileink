@@ -153,10 +153,9 @@ impl Frame<'_> {
         inputs: &[Res],
         filter: Option<Res>,
     ) -> Result<()> {
+        let types = self.programs.types.for_pass(pass);
         if inputs.len()
-            != pass
-                .resource_names(self.programs.types.for_pass(pass))
-                .len()
+            != pass.resource_names(types).len() + usize::from(types.separate_transmission)
         {
             return Err(invalid("hybrid guide list mismatch"));
         }
@@ -189,7 +188,21 @@ impl Frame<'_> {
     ) -> Result<Res> {
         let camera = self.programs.types.enclosed && matches!(pass, Pass::GBuffer(_));
         let types = self.programs.types.for_pass(pass);
-        if inputs.len() != pass.resource_names(types).len() + usize::from(camera) {
+        let (inputs, deferred_transmission) = if self.programs.types.separate_transmission
+            && matches!(pass, Pass::Optics(_, OpticalPass::Reflect))
+        {
+            let (&transmission, inputs) = inputs
+                .split_last()
+                .ok_or_else(|| invalid("missing optical transmission output"))?;
+            (inputs, Some(transmission))
+        } else {
+            (inputs, None)
+        };
+        if inputs.len()
+            != pass.resource_names(types).len()
+                + usize::from(camera)
+                + usize::from(types.separate_transmission)
+        {
             return Err(invalid("hybrid resource list mismatch"));
         }
         let mut args = vec![self.config, self.raw];
@@ -257,9 +270,13 @@ impl Frame<'_> {
             self.programs.get(pass, extent, self.scene, self.point)?,
             &args,
         )?;
-        // Reuse exactly the same bindings, including the initialized output.
         // The first pass is the sole producer of the continuation queue.
         if let Pass::Optics(filter, OpticalPass::Reflect) = pass {
+            // The reflection-only pass cannot write transmission. Bind it
+            // only to the continuation that owns the glass paths.
+            if let Some(transmission) = deferred_transmission {
+                args.insert(2 + inputs.len(), transmission);
+            }
             b.profile_group("Hybrid optics / Continuation");
             b.record(
                 self.programs.get(
@@ -275,6 +292,12 @@ impl Frame<'_> {
     }
 }
 
+enum RearGuides<'a> {
+    Off,
+    Cascades(&'a super::super::light::LightSet),
+    Nrc,
+}
+
 impl Input<'_> {
     fn uniforms(
         &self,
@@ -282,12 +305,12 @@ impl Input<'_> {
         active: [Denoiser; 3],
         reuse_slots: u32,
         split_optics: bool,
-        guide_lights: Option<&super::super::light::LightSet>,
+        rear: RearGuides<'_>,
         local_emitters: (&[[u32; 4]], u32),
     ) -> Result<Vec<u8>> {
         let mut raw = vec![[0u32; 4]; super::filters::TABLE_START];
         raw[super::filters::FILTER_START..].copy_from_slice(&self.settings.filters.rows());
-        let sheet_guides = guide_lights.is_some();
+        let sheet_guides = !matches!(rear, RearGuides::Off);
         raw[super::filters::TABLE_START - 1][3] = u32::from(sheet_guides);
         let s = self.settings;
         let d = s.direct;
@@ -379,7 +402,8 @@ impl Input<'_> {
         raw[23] = [
             active[0] as u32,
             active[1] as u32,
-            u32::from(s.view == super::ViewMode::Beauty),
+            u32::from(s.view == super::ViewMode::Beauty)
+                | (u32::from(matches!(rear, RearGuides::Nrc)) << 1),
             active[2] as u32,
         ];
         // Screen-space colors are valid only if camera and continuation
@@ -434,7 +458,7 @@ impl Input<'_> {
         // D108. Surface replacement and point programs are exclusive.
         // Reuse a point-parameter row to index registered triangle emitters
         // for reflected next-event estimation and the complementary BSDF hit.
-        if let Some(set) = guide_lights
+        if let RearGuides::Cascades(set) = rear
             && hits.palette()?.may_have_mirror
             && let Some((_, last)) = set.keys.meshes.last()
         {
@@ -608,6 +632,7 @@ impl Lighting {
             pixel_gi: settings.pixel_gi(),
             nrc_signal: settings.nrc.is_some(),
             nrc_checkerboard: false,
+            separate_transmission: false,
             gi_continuation_roulette: settings
                 .restir_gi
                 .is_some_and(|gi| gi.continuation_roulette && gi.bounces > 1),
@@ -753,7 +778,7 @@ impl Lighting {
         }
         let reuse = self.active[1] == Denoiser::Nrd
             && settings.view == super::ViewMode::Beauty
-            && settings.indirect.levels > 0
+            && (settings.indirect.levels > 0 || settings.nrc.is_some())
             && settings.reflections.is_some();
         let modules = Modules {
             proposals: samples || !local_emitters.is_empty(),
@@ -813,18 +838,21 @@ impl Lighting {
             && settings
                 .reflections
                 .is_some_and(|r| r.transmission_layers > 0);
-        // Primary surface replacement shares the existing diffuse signal.
-        // Never use a pose from a different stream or a missing predecessor.
-        let sheet_guides = reuse
-            && !settings.pixel_gi()
+        let rear_guides = reuse
             && self.active[2] == Denoiser::Nrd
-            && (palette.may_have_mirror
-                || ((palette.has_thin_glass || palette.has_closed_volumes)
-                    && settings
-                        .reflections
-                        .is_some_and(|r| r.transmission_layers > 0)))
-            && palette.program.is_none()
             && (layout.software || input.previous.is_none() || hits.prior_view().is_some());
+        let transmission = settings
+            .reflections
+            .is_some_and(|r| r.transmission_layers > 0);
+        let sheet_guides = rear_guides
+            && !settings.pixel_gi()
+            && palette.program.is_none()
+            && (palette.may_have_mirror
+                || (transmission && (palette.has_thin_glass || palette.has_closed_volumes)));
+        // Use the existing diffuse REBLUR session for the transmitted receiver;
+        // its pixels have no primary diffuse, so NRC owns the rest of the image.
+        let nrc_sheet_guides = rear_guides && modules.nrc && transmission && palette.has_glass;
+        self.programs.types.separate_transmission = nrc_sheet_guides;
         // Group work only when the front already has its own RayGen.
         let group_front = self.programs.types.ray_generation
             && sheet_guides
@@ -852,7 +880,13 @@ impl Lighting {
             self.active,
             work.map_or(0, |work| work.slots),
             split_optics,
-            sheet_guides.then_some(&set),
+            if nrc_sheet_guides {
+                RearGuides::Nrc
+            } else if sheet_guides {
+                RearGuides::Cascades(&set)
+            } else {
+                RearGuides::Off
+            },
             (local_emitters, primary_emitters),
         )?)?;
         let mut geometry = scene.bind(&mut b)?;
@@ -1173,6 +1207,34 @@ impl Lighting {
                     b.profile_group("Hybrid indirect / NRC update and query");
                     bounce_ray = Some(network.record(&mut b, records, prefix, input.index)?);
                     nrc_distance = Some(prefix);
+                    if nrc_sheet_guides {
+                        let pose = if let Some((_, Some(snapshot))) = hits.prior_view() {
+                            b.import_texture(&snapshot.texture)?
+                        } else {
+                            receivers
+                        };
+                        let [motion, normal, depth] = guides
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing transmission guides"))?
+                            .guides;
+                        b.profile_group("Hybrid indirect / Transmission receivers");
+                        bounce_ray = Some(frame.run(
+                            &mut b,
+                            Pass::RearTransmission,
+                            &[
+                                receivers,
+                                ready(g)?,
+                                ready(queue)?,
+                                prefix,
+                                pose,
+                                ready(direct)?,
+                                motion,
+                                normal,
+                                depth,
+                            ],
+                            &network.output,
+                        )?);
+                    }
                 }
                 Stage::Diffuse => {
                     if let Some(ray) = bounce_ray {
@@ -1234,6 +1296,10 @@ impl Lighting {
                     if diffuse.is_some() {
                         args.push(ready(bounce_ray.or(ambient))?);
                     }
+                    // The NRC prefix has finished feeding the SDK and
+                    // diffuse NRD. Its storage now holds raw transmission.
+                    let transmission = nrc_distance.filter(|_| nrc_sheet_guides);
+                    args.extend(transmission);
                     let records = frame.run_with_filter(
                         &mut b,
                         Pass::Optics(diffuse.is_some(), pass),
@@ -1251,15 +1317,11 @@ impl Lighting {
                             .as_ref()
                             .ok_or_else(|| invalid("missing specular guides"))?
                             .guides;
-                        frame.run(
-                            &mut b,
-                            Pass::Resolve(true),
-                            &[
-                                g, reflect, records, queue, target, receivers, motion, normal,
-                                depth,
-                            ],
-                            &pair[1],
-                        )?
+                        let mut args = vec![
+                            g, reflect, records, queue, target, receivers, motion, normal, depth,
+                        ];
+                        args.extend(transmission);
+                        frame.run(&mut b, Pass::Resolve(true), &args, &pair[1])?
                     } else {
                         frame.run(&mut b, Pass::Resolve(false), &[g, reflect], &pair[1])?
                     });
@@ -1287,6 +1349,7 @@ impl Lighting {
                         let mut args = vec![receivers, g, base, records, reflection];
                         args.extend(virtual_image.into_iter().flatten());
                         args.extend(targets);
+                        args.extend(nrc_distance.filter(|_| nrc_sheet_guides));
                         b.profile_group("Hybrid compose and external guides");
                         frame.multi_filtered(
                             &mut b,
@@ -1295,18 +1358,20 @@ impl Lighting {
                             specular,
                         )?;
                     } else {
+                        let mut args = vec![
+                            receivers,
+                            g,
+                            direct,
+                            ready(ambient)?,
+                            base,
+                            records,
+                            reflection,
+                        ];
+                        args.extend(nrc_distance.filter(|_| nrc_sheet_guides));
                         hdr = Some(frame.run_with_filter(
                             &mut b,
                             Pass::Compose(specular.is_some()),
-                            &[
-                                receivers,
-                                g,
-                                direct,
-                                ready(ambient)?,
-                                base,
-                                records,
-                                reflection,
-                            ],
+                            &args,
                             specular,
                             &self.color,
                         )?);

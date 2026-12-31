@@ -155,6 +155,11 @@ impl Object {
             }
             Kind::Metal => mat.metallic = 1.,
             Kind::Sheet => mat.transmission = 1.,
+            Kind::OpenGlass => {
+                mat.transmission = 1.;
+                mat.thickness = 1.;
+                mat.open_interface = true;
+            }
             Kind::Solid | Kind::Water | Kind::Mist | Kind::Absorb => {
                 mat.transmission = 1.;
                 mat.thickness = 1.;

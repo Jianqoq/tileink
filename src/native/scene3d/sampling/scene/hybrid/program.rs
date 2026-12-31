@@ -25,6 +25,7 @@ pub(super) enum Pass {
     Ambient(bool, bool, bool),
     ProbeFirst,
     Probe(bool),
+    RearTransmission,
     Merge,
     RestirGi,
     RestirGiCandidate,
@@ -104,6 +105,7 @@ pub(super) struct LightingTypes {
     pub pixel_gi: bool,
     pub nrc_signal: bool,
     pub nrc_checkerboard: bool,
+    pub separate_transmission: bool,
     pub gi_continuation_roulette: bool,
     pub proposals: Proposals,
     pub storage: SurfaceLayout,
@@ -142,6 +144,7 @@ impl LightingTypes {
             pass,
             Pass::GBuffer(_)
                 | Pass::Probe(_)
+                | Pass::RearTransmission
                 | Pass::RestirGi
                 | Pass::RestirGiCandidate
                 | Pass::RestirGiResolve
@@ -162,12 +165,23 @@ impl LightingTypes {
             );
         types.nrc_checkerboard =
             self.nrc_checkerboard && matches!(pass, Pass::NrcTrace | Pass::DiffuseSignal);
+        types.separate_transmission = self.separate_transmission
+            && matches!(
+                pass,
+                Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
+                    | Pass::Resolve(true)
+                    | Pass::Compose(_)
+                    | Pass::ComposeGuides(..)
+            );
         types.gi_continuation_roulette &= matches!(pass, Pass::RestirGi | Pass::RestirGiCandidate);
         types.enclosed &=
             surfaces && !pass.restir_gi() && !matches!(pass, Pass::OrcaSharc(_) | Pass::NrcTrace);
         // A front-facing diffuse probe may enter glass on its second hit
         // even when its dispatch does not produce any rear guides.
-        types.dispersive &= matches!(pass, Pass::Probe(_) | Pass::Optics(..));
+        types.dispersive &= matches!(
+            pass,
+            Pass::Probe(_) | Pass::RearTransmission | Pass::Optics(..)
+        );
         types.scattering &= matches!(
             pass,
             Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
@@ -186,6 +200,7 @@ impl LightingTypes {
                             diffuse: true
                         }
                         | Pass::Probe(_)
+                        | Pass::RearTransmission
                         | Pass::Optics(..)
                 ) {
             LocalLighting::CompactEmitters
@@ -193,12 +208,14 @@ impl LightingTypes {
             LocalLighting::Off
         };
         types.ray_generation = self.ray_generation
-            && (matches!(pass, Pass::Probe(_) | Pass::Optics(..))
-                || self.indirect_ray_generation
-                    && matches!(
-                        pass,
-                        Pass::RestirGiCandidate | Pass::OrcaSharc(false) | Pass::NrcTrace
-                    ));
+            && (matches!(
+                pass,
+                Pass::Probe(_) | Pass::RearTransmission | Pass::Optics(..)
+            ) || self.indirect_ray_generation
+                && matches!(
+                    pass,
+                    Pass::RestirGiCandidate | Pass::OrcaSharc(false) | Pass::NrcTrace
+                ));
         types.indirect_ray_generation = false;
         types.front_probes = if self.ray_generation {
             match pass {
@@ -229,6 +246,9 @@ impl LightingTypes {
     }
 
     fn define(self, header: &mut String) {
+        if self.separate_transmission {
+            header.push_str("#define HY_SEPARATE_TRANSMISSION 1\n");
+        }
         if self.nrc_checkerboard {
             header.push_str("#define HY_NRC_CHECKERBOARD 1\n");
         }
@@ -466,6 +486,17 @@ impl Pass {
                 "next_queue",
                 "feedback_out",
             ],
+            Self::RearTransmission => &[
+                "receivers",
+                "gbuf",
+                "next_queue",
+                "feedback_out",
+                "prior_pose",
+                "hy_direct_rw",
+                "hy_motion_out",
+                "hy_normal_out",
+                "hy_depth_out",
+            ],
             Self::ProbeFirst => &["receivers", "gbuf", "hy_front_queue"],
             Self::RestirGi | Self::RestirGiCandidate | Self::RestirGiResolve => &[
                 "receivers",
@@ -611,6 +642,7 @@ impl Pass {
                 | Self::OrcaSharc(_)
                 | Self::NrcTrace
                 | Self::Probe(_)
+                | Self::RearTransmission
                 | Self::Optics(..)
         )
     }
@@ -637,7 +669,7 @@ impl Pass {
             Self::Direct(_) => ("HY_DIRECT", "hy_direct"),
             Self::Ambient(..) => ("HY_AMBIENT", "hy_ambient"),
             Self::ProbeFirst => ("HY_PROBE_FIRST", "hy_probe_first"),
-            Self::Probe(_) => ("HY_PROBE", "hy_probe"),
+            Self::Probe(_) | Self::RearTransmission => ("HY_PROBE", "hy_probe"),
             Self::DiffuseSignal => ("HY_COMBINED", "hy_diffuse_signal"),
             Self::Merge => ("HY_MERGE", "hy_merge_intervals"),
             Self::RestirGi => ("HY_GI_TRACE", "hy_restir_gi"),
@@ -677,6 +709,13 @@ fn build(
     }
     if types.enclosed && matches!(pass, Pass::GBuffer(_)) {
         inputs.push("next_queue");
+    }
+    if types.separate_transmission {
+        inputs.push(if matches!(pass, Pass::Optics(..) | Pass::Resolve(_)) {
+            "hy_transmission_out"
+        } else {
+            "hy_transmission"
+        });
     }
     if types.front_probes.grouped() && pass != Pass::ProbeFirst {
         inputs.push("hy_front_queue");
@@ -748,12 +787,20 @@ fn build(
             header.push_str("#define HY_REAR_ONLY 1\n");
         }
     }
+    if pass == Pass::RearTransmission {
+        header
+            .push_str("#define HY_SHEET_GUIDES 1\n#define HY_REAR_ONLY 1\n#define HY_NRC_REAR 1\n");
+    }
     if pass.geometry() {
         // Diffuse GI rays need only distance before decoding the hit material.
         // Optical rays can project the hit into the screen before shading.
         let material_hits = matches!(
             pass,
-            Pass::ProbeFirst | Pass::Probe(_) | Pass::OrcaSharc(_) | Pass::NrcTrace
+            Pass::ProbeFirst
+                | Pass::Probe(_)
+                | Pass::RearTransmission
+                | Pass::OrcaSharc(_)
+                | Pass::NrcTrace
         ) || pass.restir_gi();
         if material_hits && !layout.software {
             header.push_str("#define TI_RESOLVE_AT_MATERIAL 1\n");
@@ -813,17 +860,17 @@ fn build(
     }
     if matches!(
         pass,
-        Pass::GBuffer(true) | Pass::Probe(true) | Pass::Resolve(true)
+        Pass::GBuffer(true) | Pass::Probe(true) | Pass::RearTransmission | Pass::Resolve(true)
     ) {
         header.push_str("#define HY_NRD_GUIDES 1\n");
         header.push_str(shader!("denoise"));
     }
-    if pass == Pass::Probe(true) && !layout.software {
+    if matches!(pass, Pass::Probe(true) | Pass::RearTransmission) && !layout.software {
         header.push_str(include_str!(
             "../../../../../shaders/sampling/scene/motion.hlsli"
         ));
     }
-    if matches!(pass, Pass::Optics(..)) || types.enclosed {
+    if matches!(pass, Pass::Optics(..) | Pass::RearTransmission) || types.enclosed {
         if matches!(pass, Pass::Optics(_, OpticalPass::Continue))
             && types.enclosed
             && !types.dispersive
@@ -849,7 +896,7 @@ fn build(
         header.push_str(light_distribution::ADDRESS);
         header.push_str(LIGHTS);
         header.push_str(shader!("samples"));
-        if matches!(pass, Pass::Probe(_))
+        if matches!(pass, Pass::Probe(_) | Pass::RearTransmission)
             || (matches!(pass, Pass::Optics(..))
                 && types.proposals == Proposals::Pool
                 && types.local_lighting == LocalLighting::CompactEmitters)
@@ -873,6 +920,7 @@ fn build(
         Pass::Ambient(_, _, true)
             | Pass::ProbeFirst
             | Pass::Probe(_)
+            | Pass::RearTransmission
             | Pass::Merge
             | Pass::Base { indirect: true, .. }
             | Pass::DiffuseSignal
@@ -884,6 +932,7 @@ fn build(
         pass,
         Pass::ProbeFirst
             | Pass::Probe(_)
+            | Pass::RearTransmission
             | Pass::RestirGi
             | Pass::RestirGiCandidate
             | Pass::RestirGiResolve
@@ -902,7 +951,10 @@ fn build(
     ) {
         header.push_str(shader!("irradiance"));
     }
-    if matches!(pass, Pass::Probe(_) | Pass::Optics(..)) {
+    if matches!(
+        pass,
+        Pass::Probe(_) | Pass::RearTransmission | Pass::Optics(..)
+    ) {
         header.push_str(shader!("proposal"));
         if types.enclosed {
             header.push_str(shader!("embedded"));
@@ -910,7 +962,11 @@ fn build(
     }
     if matches!(
         pass,
-        Pass::Probe(_) | Pass::Merge | Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
+        Pass::Probe(_)
+            | Pass::RearTransmission
+            | Pass::Merge
+            | Pass::Base { indirect: true, .. }
+            | Pass::DiffuseSignal
     ) {
         if types.pixel_gi {
             header.push_str(shader!("restir_gi_resolve"));
@@ -1142,6 +1198,48 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn hybrid_nrc_transmission_receiver_compiles_for_open_and_closed_interfaces() {
+        let pass = Pass::RearTransmission;
+        let layout = Layout {
+            meshes: 2,
+            ..Layout::default()
+        };
+        for enclosed in [false, true] {
+            let types = LightingTypes {
+                enclosed,
+                ..Default::default()
+            }
+            .for_pass(pass);
+            let kernel = build(pass, [24, 16], layout, None, types).unwrap();
+            check(&kernel, pass.function().1);
+        }
+    }
+
+    #[test]
+    fn hybrid_nrc_separate_transmission_passes_compile() {
+        let layout = Layout {
+            meshes: 2,
+            ..Layout::default()
+        };
+        for pass in [
+            Pass::Optics(true, OpticalPass::Reflect),
+            Pass::Optics(true, OpticalPass::Continue),
+            Pass::Resolve(true),
+            Pass::ComposeGuides(true, false),
+        ] {
+            let types = LightingTypes {
+                enclosed: true,
+                separate_transmission: true,
+                ..Default::default()
+            }
+            .for_pass(pass);
+            let kernel = build(pass, [24, 16], layout, None, types)
+                .unwrap_or_else(|error| panic!("{pass:?}: {error}"));
+            check(&kernel, pass.function().1);
+        }
+    }
+
     #[test]
     fn hybrid_nrc_consumers_bind_distance_only_for_diffuse_packing() {
         let types = LightingTypes {

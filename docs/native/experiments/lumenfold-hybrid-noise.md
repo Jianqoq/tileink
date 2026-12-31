@@ -182,6 +182,31 @@ Tileink 独立实现了相位坐标、紧凑派发和信号打包。半宽派发
 
 本机 `artifact/lumenfold-three-gi` 中的 `nrc-lamp-reblur-closeup.png` 和 `nrc-lamp-stages.png` 为逐层对照。原始读回、客户端日志和逐像素统计分别为 `lamp-layer-taps-v2`、`lamp-layer-v2-nrc.log` 和 `nrc-lamp-stage-analysis.json`。
 
+### NRC 下的玻璃接收面引导
+
+沿用 Tileink 已有的主表面替换。清晰透射命中的第一个漫反射占优表面进入现有漫射 REBLUR，使用该表面的法线、表观深度和上帧位置。玻璃前表面的反射照常走现有镜面 REBLUR。接收面通道保留点程序的材质和透射路径回调，体积距离继续用实际光程。表观深度沿用近轴近似。未找到有效接收面时继续由光学管线处理。
+
+第一轮尝试复用了点程序禁用条件，导致庭院没有实际启用接收面替换。其第 87 帧目标暗格亮度中位数仍约为 209 个 RGB8 显示亮度级。后续版本保留点程序并将相应回调接入透射追踪。NVIDIA RTX 团队的 NRD 4.18.0 文档用于核对替换点的引导和材质解调。NRD Sample 主线用于对照透射与不透明重建的分层设计。RTXGI 2.9 指南用于区分 SDK 漫射解析与接收面着色。沿用本仓库 D1、D81 的实现，未移植样例代码。 [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#interaction-with-primary-surface-replacements) · [NRD Sample](https://github.com/NVIDIA-RTX/NRD-Sample/blob/main/README.md) · [RTXGI 2.9 NRC Guide](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-7-the-resolve-pass)
+
+只替换有效接收面时，近机位仍有亮带。第 87 帧坐标 `(1000,283)` 已使用接收面引导，镜面 REBLUR 输入线性亮度为 0.0147，输出升到约 0.577。相邻未替换像素的原始透射仍进入了镜面过滤，诊断中对应晚于第一层的全内反射和透射未命中。随后把这类未替换的清晰透射和额外光学分支独立合成，保留其原始传输。镜面 REBLUR 单独处理反射。回退透射复用已经结束生命周期的 NRC 前缀纹理，不增设 NRD 会话。
+
+分开后第 87 帧暗格的显示亮度中位数由 209.07 降至 73.95，旁边亮格为 216.84 → 219.31。独立合成的亮格仍有少量高频颗粒，继续用实际采到的微表面法线展开后续光滑全内反射，并沿用光学追踪中该反射的吞吐量。第 83、87、91 帧上部裁区相对 3 × 3 中值的绝对差 P95 由 7.71、7.38、7.59 降至 3.29、3.52、3.52 个 RGB8 显示亮度级。最终第 87 帧暗格和亮格的亮度中位数分别为 74.74 和 218.13。绿色叶纹及玻璃前表面的反射在逐帧对照中可见。没有唯一接收面的清晰透射独立合成，其余粗糙光学路径继续采用原有估计。
+
+以 `f64f3b654` 为基线，使用同一庭院 Vulkan 种子、RTX 4090、原生 1920 × 1080 DLAA、完整 NRC 漫射采样、SIGMA、两路 REBLUR 和 0.80 反射粗糙度上限。固定曝光和天气，使用同样的 6 区块和 239,408 个三角形。基准在预热后每版重复三次同一条 120 帧轨迹，收集 357 个客户端帧间隔，关闭逐帧截图和阶段计时。
+
+| 庭院移动 | 平均 FPS | 平均帧间隔 | P95 帧间隔 |
+| --- | ---: | ---: | ---: |
+| 基线 | 151.46 | 6.603 ms | 12.861 ms |
+| 接收面引导及分层 | 144.43 | 6.924 ms | 13.551 ms |
+
+这一轮移动平均增加 0.321 ms，FPS 下降 4.64%。起动机位沿用隔离世界上次保存的玩家位置，两轮分别为 Z 17.483 和 Z 16.958。采样区间均由脚本从固定机位 `(0.5, 65, 17.5)` 开始同一路线。表内未混入起动和静止预热窗口。原始日志为 `sheet-bench-{before,after}-nrc.log`。
+
+本机对照为 `artifact/lumenfold-three-gi/nrc-transmission-courtyard-compare.png` 和 `nrc-transmission-courtyard-motion.webp`。Vulkan 的 NRC 快照补上 `glass_refracted_receiver_motion`。该用例的 Cycles 5.3.1 参考以 8192 SPP、OptiX 和 OIDN 烘焙一次。
+
+闭合玻璃快照发现，只有反射的首段会把声明中的透射输出优化掉，因而未通过 SPIR-V 绑定验证。透射纹理随后只绑定给统一光学着色器或消费玻璃队列的续追着色器。庭院的点程序使用统一光学着色器，复跑快照所需的分派绑定修正未改变其测量路径。
+
+修正后生成并检查 `glass_refracted_receiver_motion`、`vitrine_clear` 和 `vitrine_frosted` 的 Vulkan NRC 快照。新场景的玻璃边缘暗框消失，背后明暗分界仍在。与只提供接收面引导的候选相比，透明展柜平均每通道变化 0.11 个显示级，毛玻璃逐像素一致。装置的倒影和灯亮度见 `nrc-transmission-snapshot-review.png`。
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)

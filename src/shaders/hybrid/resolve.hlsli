@@ -96,12 +96,13 @@ void hy_diffuse_signal(uint2 p) {
     if(tiled)hy_load_base(p);
     float4 light=TI_LOAD(sunlight,hy_plane(p,2u));
     HySurface m=hy_load(gbuf,p);
-#if !HY_NRC_GATHER
     if(hy_rear_candidate(m) && TI_LOAD(bounce_ray,p).w<0) {
+#if HY_NRC_GATHER
+        light=TI_LOAD(nrc_distance,p);
+#else
         light=TI_LOAD(optical,p);
-    }else
 #endif
-    if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
+    }else if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
         float4 local=TI_LOAD(ambient,p);
         float ao=tiled && local.w>0 ? hy_base_tile(p,m,HY_AO_KERNEL) : hy_resolve_ao(p,m,local);
         bool blocked=!any(light.xyz>0);
@@ -237,6 +238,21 @@ void hy_resolve(uint2 p) {
         }
     }else if(hy_reuse_receiver(m)) {
         float4 links=TI_LOAD(records,p);
+#if HY_SEPARATE_TRANSMISSION
+        if(hy_rear_candidate(m)) {
+            // Sky, unsupported chains and optical side paths have no
+            // unique rear receiver. Keep their radiance out of the
+            // front reflection history even when they cannot use PSR.
+            float3 transmitted=hy_transmission_out[p].rgb+hy_read_irradiance(links.zw);
+            if(links.z<0 && links.z>HY_RESPONSE_TAG)
+                transmitted+=hy_unpack_rgb(links.w)*exp2(-links.z-64.f);
+            hy_transmission_out[p]=float4(hy_clean(transmitted),0);
+            r.rgb+=hy_read_irradiance(links.xy);
+            hy_denoise_guides(p,m);
+            hy_resolved(p,m,r);
+            return;
+        }
+#endif
         // Glass still needs foreground guides for its own reflection.
         // Replaced mirrors keep the virtual receiver for both filters.
         if(hy_rear_candidate(m) && links.w>=0)hy_denoise_guides(p,m);

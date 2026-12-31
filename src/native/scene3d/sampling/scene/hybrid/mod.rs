@@ -297,12 +297,21 @@ impl Renderer {
             scene.materials.len(),
             material.standard && material.point_dielectric && material.program.is_none(),
         );
-        let replace_primary = material.program.is_none()
-            && (material.may_have_mirror || material.has_thin_glass || material.has_closed_volumes)
-            && settings.view == ViewMode::Beauty
+        let replace_primary = settings.view == ViewMode::Beauty
             && settings.reflections.is_some()
-            && settings.indirect.levels > 0
-            && !effective.pixel_gi()
+            && (if effective.nrc.is_some() {
+                material.has_glass
+                    && settings
+                        .reflections
+                        .is_some_and(|r| r.transmission_layers > 0)
+            } else {
+                material.program.is_none()
+                    && !effective.pixel_gi()
+                    && settings.indirect.levels > 0
+                    && (material.may_have_mirror
+                        || material.has_thin_glass
+                        || material.has_closed_volumes)
+            })
             && settings.diffuse.requests_nrd()
             && settings.specular.requests_nrd()
             && crate::native::runtime::reconstruction::nrd_sdk::available(

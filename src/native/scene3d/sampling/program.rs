@@ -171,9 +171,12 @@ pub(super) fn configured_kernel<'a>(
             "gi_records" => (R::Buffer, B::ReadWriteStructuredBuffer(32)),
             "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" | "cache_read"
             | "soft_data" | "soft_top" | "gi_options" => (R::Buffer, B::ReadBuffer),
-            "film_signals" | "nrc_records" | "path_layers" | "hy_direct_rw" | "gi_positions" => {
-                (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT))
-            }
+            "film_signals"
+            | "nrc_records"
+            | "path_layers"
+            | "hy_direct_rw"
+            | "gi_positions"
+            | "hy_transmission_out" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))
             }

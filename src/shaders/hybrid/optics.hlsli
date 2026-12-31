@@ -650,6 +650,10 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     // entirely if the separate diagnostic layer were added after the filter.
     // Preserve independent optical AOVs and the unfiltered fallback.
     bool combined=spec && glass && TI_RAW(23u).z!=0u && TI_RAW(23u).y==2u && m.depth<HY_NRD_RANGE;
+#if HY_SEPARATE_TRANSMISSION
+    bool separate=glass && hy_rear_candidate(m);
+    combined=combined && !separate;
+#endif
     float transHit=0;
     uint first=spec?0u:1u,last=glass?1u:0u;
     float3 rear=0;
@@ -739,6 +743,9 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
         r=(r+t)/probability;
         t=0;
     }
+#if HY_SEPARATE_TRANSMISSION
+    if(separate)hy_transmission_out[p]=float4(t,0);
+#endif
     feedback_out[p]=hy_reflected(r+rear,hit,source);
     // In the combined signal the transmission plane is otherwise unused.
     if(hy_reuse_receiver(m))TI_STORE(p,links);

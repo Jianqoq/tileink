@@ -160,13 +160,21 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float3 ray=-v;
     float apparent=0;
     bool bent=false;
+#if HY_ENCLOSED || HY_NRC_REAR
 #if HY_ENCLOSED
     TiMedia media=hy_camera_volumes();
+#else
+    TiMedia media=ti_media(1);
+#endif
     TiHit from=(TiHit)0;
     from.obj=id.x;from.prim=id.y;from.uv=face.zw;
     from.normal=m.g;from.position=start;
     from.t=length(start-HY_CAMERA);
     uint glossSeed=hy_seed(p,0xa1c569afu);
+#endif
+#if HY_NRC_REAR && TI_POINT_PROGRAM
+    uint region=ti_program_camera();
+    float3 segmentLight=0;
 #endif
     float3x3 rotation=float3x3(1,0,0,0,1,0,0,0,1),priorRotation=rotation;
     float3 offset=0,priorOffset=0;
@@ -188,8 +196,9 @@ void hy_rear_probe(uint2 p,HySurface pane) {
             if(dot(v,m.g)>=0)return;
             bounce=false;
         }else{
+            bool through=true;
             if((m.boundary&2u)!=0u) {
-#if HY_ENCLOSED
+#if HY_ENCLOSED || HY_NRC_REAR
                 if(mirror)return;
 #if HY_DISPERSION
                 // A single rear guide cannot represent separated endpoints.
@@ -203,10 +212,21 @@ void hy_rear_probe(uint2 p,HySurface pane) {
                 float f=ti_glass_fresnel(saturate(dot(v,micro)),eta,cosT);
                 if(eta>1 && cosT==0){
                     // Primary TIR belongs to the reflection branch. A
-                    // later delta turn keeps the current medium and layer.
-                    if(event==0u || !hy_delta(m))return;
+                    // Later smooth turns keep the medium and layer. The
+                    // NRC pass carries the actual sampled micro-normal.
+                    if(event==0u)return;
+#if !HY_NRC_REAR
+                    if(!hy_delta(m))return;
+#endif
+                    through=false;
                     float3 outDir=reflect(-v,micro);
                     if(dot(outDir,m.g)<=0)return;
+#if HY_NRC_REAR
+                    float nl=dot(outDir,m.n);
+                    if(nl<=0)return;
+                    beta*=hy_interface(m,dot(v,micro),m.transmit,1)*
+                          hy_escape(m,saturate(dot(m.n,v)),nl);
+#endif
                     float3 oldAnchor;
                     float3 oldN=hy_old_plane(start,micro,float4(id,from.uv),oldAnchor,planesValid);
                     hy_append_mirror(priorRotation,priorOffset,float4(oldN,dot(oldN,oldAnchor)));
@@ -233,18 +253,34 @@ void hy_rear_probe(uint2 p,HySurface pane) {
                 if(remaining==0u)return;
                 remaining--;
                 beta*=hy_sheet_weight(m,v);
+#if HY_NRC_REAR
+                start=ti_scatter_origin(from,true,false,v,false);
+#endif
             }
+#if HY_NRC_REAR && TI_POINT_PROGRAM
+            if(through)region=ti_program_cross(region,uint(m.row),(m.boundary&1u)!=0u);
+#endif
         }
         if(!hy_closest(start,-v,id,m.g,hit))return;
+#if HY_NRC_REAR && TI_POINT_PROGRAM
+        ti_program_segment(region,false,start,-v,hit.t,p,event,beta,segmentLight);
+#endif
 #if HY_ENCLOSED
         if(media.depth>0u){
             TiVolume volume=ti_volume(media);
             if(volume.rate>0)return;
             beta*=ti_beer(volume,hit.t,true);
         }
-        // Paraxial apparent depth for denoising only. Keep the physical
-        // path length for geometry, Beer attenuation and texture LOD.
-        apparent+=hit.t/ti_current_ior(media);
+#endif
+#if HY_ENCLOSED || HY_NRC_REAR
+        // A volume retains its IOR after a transition. An open interface
+        // bends the ray without pushing a volume; use its relative index.
+        // Use physical distance for transport and only approximate guide depth.
+        float ior=ti_current_ior(media);
+#if HY_NRC_REAR
+        if((m.boundary&6u)==6u)ior=rcp(eta);
+#endif
+        apparent+=hit.t/ior;
 #endif
         cone=ti_advance_cone(cone,hit.t,m.rough*m.rough,eta);
         m=hy_decode(hit,v,false,cone.x);
@@ -253,7 +289,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
         bounce=mirror && m.metal==1 && m.transmit==0 && hy_delta(m) && hy_trace_specular(m);
         if(any(m.emission>0) || (!bounce && (m.transmit==0 || !hy_rear_candidate(m))))break;
         start=hit.position;
-#if HY_ENCLOSED
+#if HY_ENCLOSED || HY_NRC_REAR
         from=hit;
 #endif
         id=uint2(hit.obj,hit.prim);
@@ -324,9 +360,24 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     valid=valid && clip.w>0 && clip.z>=0 && clip.z<=clip.w;
     float2 mv=valid?hy_pixel(clip)-float2(p):float2(HY_INF,HY_INF);
     hy_write_guides(p,m,mv);
-    feedback_out[p]=float4(hy_clean(irr),distance);
     uint packed=q.x|(q.y<<8u)|(q.z<<16u);
+#if HY_NRC_REAR
+    // PSR (D1, D81): modulate the filtered radiance with the receiver
+    // response. Include its reflected highlights here so only the pane's
+    // front reflection uses the original specular guides.
+    q=max(q,1u);
+    packed=q.x|(q.y<<8u)|(q.z<<16u);
+    float3 response=float3(q)*(1.f/255.f);
+    float3 transmitted=beta*(albedo*irr+highlight);
+#if TI_POINT_PROGRAM
+    transmitted+=segmentLight;
+#endif
+    feedback_out[p]=float4(hy_clean(transmitted/response),distance);
+    TI_STORE(p,float4(0,0,0,-float(packed)));
+#else
+    feedback_out[p]=float4(hy_clean(irr),distance);
     TI_STORE(p,float4(hy_clean(beta*highlight),-float(packed)));
+#endif
 }
 #endif
 

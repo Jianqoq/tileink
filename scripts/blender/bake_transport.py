@@ -123,11 +123,12 @@ def material(item, texture):
         links.new(shader("BsdfAnisotropic", (1, 1, 1)).outputs[0], bsdf.inputs[2])
     else:
         bsdf = shader(dict(emit="Emission", matte="BsdfDiffuse", solid="BsdfGlass", water="BsdfGlass",
+                           openglass="BsdfGlass",
                            absorb="BsdfGlass",
                            metal="BsdfAnisotropic")[kind], rgb)
-        if kind in ("solid", "water", "absorb", "metal"):
+        if kind in ("solid", "water", "absorb", "openglass", "metal"):
             bsdf.distribution = "GGX"
-        if kind in ("solid", "water", "absorb"):
+        if kind in ("solid", "water", "absorb", "openglass"):
             bsdf.inputs["IOR"].default_value = 1.333 if kind == "water" else 1.5
     if texture is not None:
         sample = make("ShaderNodeTexImage")
