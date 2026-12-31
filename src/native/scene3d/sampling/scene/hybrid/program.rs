@@ -31,7 +31,6 @@ pub(super) enum Pass {
     RestirGiResolve,
     OrcaSharc(bool),
     NrcTrace,
-    NrcSignal,
     DiffuseSignal,
     Base { diffuse: bool, indirect: bool },
     Optics(bool, OpticalPass),
@@ -103,6 +102,7 @@ impl FrontProbes {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct LightingTypes {
     pub pixel_gi: bool,
+    pub nrc_signal: bool,
     pub gi_continuation_roulette: bool,
     pub proposals: Proposals,
     pub storage: SurfaceLayout,
@@ -154,6 +154,12 @@ impl LightingTypes {
                 pass,
                 Pass::Ambient(..) | Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
             );
+        types.nrc_signal = self.nrc_signal
+            && types.pixel_gi
+            && matches!(
+                pass,
+                Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
+            );
         types.gi_continuation_roulette &= matches!(pass, Pass::RestirGi | Pass::RestirGiCandidate);
         types.enclosed &=
             surfaces && !pass.restir_gi() && !matches!(pass, Pass::OrcaSharc(_) | Pass::NrcTrace);
@@ -203,7 +209,7 @@ impl LightingTypes {
         };
         if !matches!(
             pass,
-            Pass::Samples | Pass::LocalSamples | Pass::Reconstructed | Pass::NrcSignal
+            Pass::Samples | Pass::LocalSamples | Pass::Reconstructed
         ) {
             types.storage = self.storage;
         }
@@ -222,6 +228,9 @@ impl LightingTypes {
     }
 
     fn define(self, header: &mut String) {
+        if self.nrc_signal {
+            header.push_str("#define HY_NRC_GATHER 1\n");
+        }
         if self.pixel_gi {
             header.push_str("#define HY_PIXEL_GI 1\n");
         }
@@ -355,8 +364,17 @@ impl Programs {
 }
 
 impl Pass {
-    pub(super) const fn resource_names(self, pixel_gi: bool) -> &'static [&'static str] {
-        match (pixel_gi, self) {
+    pub(super) const fn resource_names(self, types: LightingTypes) -> &'static [&'static str] {
+        match (types.pixel_gi, self) {
+            (true, Self::DiffuseSignal) if types.nrc_signal => &[
+                "gbuf",
+                "sunlight",
+                "ambient",
+                "receivers",
+                "bounce_ray",
+                "nrc_distance",
+                "hy_signal_out",
+            ],
             (true, Self::DiffuseSignal) => &[
                 "gbuf",
                 "sunlight",
@@ -463,7 +481,6 @@ impl Pass {
                 "orca_seeds",
             ],
             Self::NrcTrace => &["receivers", "gbuf", "nrc_records", "gi_options"],
-            Self::NrcSignal => &["cache_prediction", "bounce_ray"],
             Self::DiffuseSignal => &[
                 "gbuf",
                 "sunlight",
@@ -604,7 +621,6 @@ impl Pass {
                 | Self::Ambient(..)
                 | Self::Merge
                 | Self::DiffuseSignal
-                | Self::NrcSignal
                 | Self::Base { .. }
                 | Self::Resolve(_)
         )
@@ -625,7 +641,6 @@ impl Pass {
             Self::RestirGiResolve => ("HY_GI_TRACE", "hy_restir_gi"),
             Self::OrcaSharc(_) => ("HY_ORCA_SHARC", "hy_orca_sharc"),
             Self::NrcTrace => ("HY_NRC_TRACE", "hy_trace_nrc"),
-            Self::NrcSignal => ("HY_NRC_SIGNAL", "hy_nrc_signal"),
             Self::Base { .. } => ("HY_BASE", "hy_base"),
             Self::Optics(..) => ("HY_OPTICS", "hy_optics"),
             Self::Resolve(_) => ("HY_RESOLVE", "hy_resolve"),
@@ -654,7 +669,7 @@ fn build(
     if pass.split_probes(layout) {
         inputs.extend(pass.rear_inputs(pass.inputs(), layout));
     } else {
-        inputs.extend_from_slice(pass.resource_names(types.pixel_gi));
+        inputs.extend_from_slice(pass.resource_names(types));
     }
     if types.enclosed && matches!(pass, Pass::GBuffer(_)) {
         inputs.push("next_queue");
@@ -922,8 +937,6 @@ fn build(
         header.push_str(include_str!(
             "../../../../../shaders/sampling/scene/nrc_record.hlsli"
         ));
-    }
-    if matches!(pass, Pass::NrcTrace | Pass::NrcSignal) {
         header.push_str(shader!("nrc"));
     }
     if let Pass::OrcaSharc(seed) = pass {
@@ -1131,16 +1144,42 @@ mod tests {
         }
     }
     #[test]
-    fn hybrid_nrc_signal_does_not_bind_the_gbuffer() {
-        let pass = Pass::NrcSignal;
+    fn hybrid_nrc_consumers_bind_distance_only_for_diffuse_packing() {
         let types = LightingTypes {
-            storage: SurfaceLayout::Tagged,
+            pixel_gi: true,
+            nrc_signal: true,
             ..Default::default()
+        };
+        for pass in [
+            Pass::DiffuseSignal,
+            Pass::Base {
+                diffuse: true,
+                indirect: true,
+            },
+            Pass::Base {
+                diffuse: false,
+                indirect: true,
+            },
+        ] {
+            let scoped = types.for_pass(pass);
+            assert!(scoped.nrc_signal);
+            assert_eq!(
+                pass.resource_names(scoped).contains(&"nrc_distance"),
+                pass == Pass::DiffuseSignal
+            );
+            let kernel = build(pass, [17, 13], Layout::default(), None, scoped).unwrap();
+            check(&kernel, pass.function().1);
         }
-        .for_pass(pass);
-        assert!(types.storage == SurfaceLayout::Full);
-        let kernel = build(pass, [17, 13], Layout::default(), None, types).unwrap();
-        check(&kernel, pass.function().1);
+        let restir = LightingTypes {
+            nrc_signal: false,
+            ..types
+        }
+        .for_pass(Pass::DiffuseSignal);
+        assert!(
+            Pass::DiffuseSignal
+                .resource_names(restir)
+                .contains(&"optical")
+        );
     }
 
     #[test]
@@ -1199,12 +1238,7 @@ mod tests {
                     .all(|frame| !frame.for_pass(pass).ray_generation)
             );
         }
-        for pass in [
-            Pass::RestirGi,
-            Pass::RestirGiResolve,
-            Pass::OrcaSharc(true),
-            Pass::NrcSignal,
-        ] {
+        for pass in [Pass::RestirGi, Pass::RestirGiResolve, Pass::OrcaSharc(true)] {
             assert!(!vulkan.for_pass(pass).ray_generation);
         }
     }

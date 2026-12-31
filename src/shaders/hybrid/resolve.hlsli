@@ -130,9 +130,12 @@ void hy_diffuse_signal(uint2 p) {
     if(tiled)hy_load_base(p);
     float4 light=TI_LOAD(sunlight,hy_plane(p,2u));
     HySurface m=hy_load(gbuf,p);
+#if !HY_NRC_GATHER
     if(hy_rear_candidate(m) && TI_LOAD(bounce_ray,p).w<0) {
         light=TI_LOAD(optical,p);
-    }else if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
+    }else
+#endif
+    if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
         float4 local=TI_LOAD(ambient,p);
         float ao=1;
         bool blocked=!any(light.xyz>0);

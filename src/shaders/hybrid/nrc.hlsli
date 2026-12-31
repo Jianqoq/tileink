@@ -1,6 +1,5 @@
 // The optional NVIDIA RTXGI bridge learns the non-emissive suffix at the
 // first indirect diffuse hit, following Müller et al. (2021).
-#if HY_NRC_TRACE
 void hy_trace_nrc(uint2 p) {
     nrc_records[p]=0;
     HySurface receiver=hy_load(gbuf,p);
@@ -54,8 +53,3 @@ void hy_trace_nrc(uint2 p) {
     }
     TI_STORE(p,float4(hy_clean(sum),distance));
 }
-#else
-void hy_nrc_signal(uint2 p) {
-    TI_STORE(p,float4(hy_clean(TI_LOAD(cache_prediction,p).rgb),TI_LOAD(bounce_ray,p).w));
-}
-#endif

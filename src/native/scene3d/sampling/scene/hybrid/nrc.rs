@@ -7,7 +7,7 @@ use std::rc::{Rc, Weak};
 #[derive(Default)]
 pub(super) struct Cache {
     pub state: State,
-    pub images: Option<[NativeTexture; 2]>,
+    pub prefix: Option<NativeTexture>,
     scene: Option<Weak<()>>,
     pub training_frames: u32,
 }
@@ -32,15 +32,15 @@ impl Cache {
             self.scene = Some(identity);
         }
         if !self.state.prepare(true, device, size, scene) {
-            self.images = None;
+            self.prefix = None;
             return Ok(false);
         }
         if self
-            .images
+            .prefix
             .as_ref()
-            .is_none_or(|images| images[0].size != size)
+            .is_none_or(|prefix| prefix.size != size)
         {
-            self.images = Some([texture(device, size)?, texture(device, size)?]);
+            self.prefix = Some(texture(device, size)?);
             self.training_frames = 0;
         }
         Ok(true)
@@ -57,8 +57,8 @@ impl Cache {
 
     pub fn bytes(&self) -> u64 {
         self.state.current().map_or(0, |network| network.bytes())
-            + self.images.as_ref().map_or(0, |images| {
-                32 * u64::from(images[0].size[0]) * u64::from(images[0].size[1])
+            + self.prefix.as_ref().map_or(0, |prefix| {
+                16 * u64::from(prefix.size[0]) * u64::from(prefix.size[1])
             })
     }
 }

@@ -153,7 +153,11 @@ impl Frame<'_> {
         inputs: &[Res],
         filter: Option<Res>,
     ) -> Result<()> {
-        if inputs.len() != pass.resource_names(self.programs.types.pixel_gi).len() {
+        if inputs.len()
+            != pass
+                .resource_names(self.programs.types.for_pass(pass))
+                .len()
+        {
             return Err(invalid("hybrid guide list mismatch"));
         }
         let mut args = vec![self.config, self.raw];
@@ -180,8 +184,8 @@ impl Frame<'_> {
         output: &NativeTexture,
     ) -> Result<Res> {
         let camera = self.programs.types.enclosed && matches!(pass, Pass::GBuffer(_));
-        let pixel_gi = self.programs.types.for_pass(pass).pixel_gi;
-        if inputs.len() != pass.resource_names(pixel_gi).len() + usize::from(camera) {
+        let types = self.programs.types.for_pass(pass);
+        if inputs.len() != pass.resource_names(types).len() + usize::from(camera) {
             return Err(invalid("hybrid resource list mismatch"));
         }
         let mut args = vec![self.config, self.raw];
@@ -315,8 +319,15 @@ impl Input<'_> {
             d.angular_radius.tan(),
         ]
         .map(f32::to_bits);
+        // NRC supplies its own indirect visibility. Beauty never consumes
+        // the scalar AO channel, which remains available in the AO view.
+        let ao_radius = if s.nrc.is_some() && s.view == super::ViewMode::Beauty {
+            0.
+        } else {
+            s.occlusion.radius
+        };
         raw[5] = [
-            s.occlusion.radius,
+            ao_radius,
             s.occlusion.contact,
             s.occlusion.thickness,
             r.thickness,
@@ -589,6 +600,7 @@ impl Lighting {
             });
         self.programs.types = LightingTypes {
             pixel_gi: settings.pixel_gi(),
+            nrc_signal: settings.nrc.is_some(),
             gi_continuation_roulette: settings
                 .restir_gi
                 .is_some_and(|gi| gi.continuation_roulette && gi.bounces > 1),
@@ -885,6 +897,7 @@ impl Lighting {
         let mut ambient = None;
         let mut grid = None;
         let mut bounce_ray = None;
+        let mut nrc_distance = None;
         let mut diffuse = None;
         let mut base = None;
         let mut optical = None;
@@ -1130,10 +1143,10 @@ impl Lighting {
                         .state
                         .current()
                         .ok_or_else(|| invalid("missing NRC GI network"))?;
-                    let [prefix, signal] = cache
-                        .images
+                    let prefix = cache
+                        .prefix
                         .as_ref()
-                        .ok_or_else(|| invalid("missing NRC GI attachments"))?;
+                        .ok_or_else(|| invalid("missing NRC GI prefix"))?;
                     let records = b.overwrite_texture(&network.records)?;
                     let options = b.buffer(
                         bytemuck::cast_slice(&[
@@ -1150,10 +1163,8 @@ impl Lighting {
                         prefix,
                     )?;
                     b.profile_group("Hybrid indirect / NRC update and query");
-                    let prediction = network.record(&mut b, records, prefix, input.index)?;
-                    b.profile_group("Hybrid indirect / NRC signal resolve");
-                    bounce_ray =
-                        Some(frame.run(&mut b, Pass::NrcSignal, &[prediction, prefix], signal)?);
+                    bounce_ray = Some(network.record(&mut b, records, prefix, input.index)?);
+                    nrc_distance = Some(prefix);
                 }
                 Stage::Diffuse => {
                     if let Some(ray) = bounce_ray {
@@ -1161,12 +1172,12 @@ impl Lighting {
                         let g = ready(g)?;
                         let d = ready(direct)?;
                         let ao = ready(ambient)?;
-                        let optical = reflect.unwrap_or(ao);
+                        let guide = nrc_distance.or(reflect).unwrap_or(ao);
                         let signal = ready(signal(2))?;
                         let args: &[_] = if let Some(table) = grid {
-                            &[g, d, ao, receivers, table, ray, optical, signal]
+                            &[g, d, ao, receivers, table, ray, guide, signal]
                         } else {
-                            &[g, d, ao, receivers, ray, optical, signal]
+                            &[g, d, ao, receivers, ray, guide, signal]
                         };
                         frame.multi(&mut b, Pass::DiffuseSignal, args)?;
                     }
