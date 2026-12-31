@@ -1,14 +1,13 @@
 //! Use the existing optional RTXGI bridge with the hybrid diffuse signal.
-use super::super::reference::nrc::State;
+use super::super::reference::nrc::{Preparation, State};
 use super::{Result, SamplingDevice, World, invalid};
 use crate::{NativeTexture, scene3d::sampling::resident::texture};
-use std::rc::{Rc, Weak};
 
 #[derive(Default)]
 pub(super) struct Cache {
     pub state: State,
     pub prefix: Option<NativeTexture>,
-    scene: Option<Weak<()>>,
+    generation: Option<u64>,
     pub training_frames: u32,
 }
 
@@ -18,22 +17,23 @@ impl Cache {
         device: &SamplingDevice,
         world: World<'_>,
         size: [u32; 2],
+        generation: u64,
     ) -> Result<bool> {
         let World::Device(scene) = world else {
             return Ok(false);
         };
-        let identity = Rc::downgrade(world.bound().identity());
-        if self
-            .scene
-            .as_ref()
-            .is_none_or(|previous| !previous.ptr_eq(&identity))
-        {
+        if self.generation != Some(generation) {
+            self.state = State::default();
             self.training_frames = 0;
-            self.scene = Some(identity);
+            self.generation = Some(generation);
         }
-        if !self.state.prepare(true, device, size, scene) {
-            self.prefix = None;
-            return Ok(false);
+        match self.state.prepare(true, device, size, scene, true) {
+            None => {
+                self.prefix = None;
+                return Ok(false);
+            }
+            Some(Preparation::Configured) => self.training_frames = 0,
+            Some(Preparation::Reused) => {}
         }
         if self
             .prefix

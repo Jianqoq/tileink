@@ -372,11 +372,7 @@ impl Input<'_> {
         .map(f32::to_bits);
         raw[23] = [
             active[0] as u32,
-            if s.view == super::ViewMode::ReflectionSource {
-                s.specular as u32
-            } else {
-                active[1] as u32
-            },
+            active[1] as u32,
             u32::from(s.view == super::ViewMode::Beauty),
             active[2] as u32,
         ];
@@ -395,7 +391,6 @@ impl Input<'_> {
                 }),
         );
         // Row 33 keeps the point table count / flag in x / w.
-        raw[33][1..3].copy_from_slice(&s.filters.support_radii().map(f32::to_bits));
         if let Some(program) = &hits.palette()?.program {
             for (row, data) in raw[25..33].iter_mut().zip(program.parameters()) {
                 *row = data.map(f32::to_bits);
@@ -517,11 +512,12 @@ impl Lighting {
         world: super::World<'_>,
         size: [u32; 2],
         requested: bool,
+        generation: u64,
     ) -> Result<bool> {
         if requested {
             self.nrc
                 .get_or_insert_with(Default::default)
-                .prepare(device, world, size)
+                .prepare(device, world, size, generation)
         } else {
             self.nrc = None;
             Ok(false)
@@ -606,7 +602,6 @@ impl Lighting {
                 .is_some_and(|gi| gi.continuation_roulette && gi.bounces > 1),
             local_lighting: LocalLighting::Off,
             adaptive_screen_probes: false,
-            local_probe_mix: settings.filters.local_probe_mix,
             front_probes: FrontProbes::Ungrouped,
             proposals: if samples {
                 Proposals::Pool
@@ -1005,7 +1000,8 @@ impl Lighting {
                     let mut ao = vec![receivers, ready(g)?, ready(direct)?];
                     ao.extend(queue);
                     ao.extend(reflect);
-                    // With cascades one RELAX call filters both diffuse signals.
+                    // With cascades, pack direct and indirect diffuse together
+                    // after the indirect solve for a single REBLUR pass.
                     let packed = if modules.indirect { None } else { signal(2) };
                     ao.extend(packed);
                     ambient = Some(frame.run_with_filter(
@@ -1173,11 +1169,15 @@ impl Lighting {
                         let d = ready(direct)?;
                         let ao = ready(ambient)?;
                         let guide = nrc_distance.or(reflect).unwrap_or(ao);
-                        let signal = ready(signal(2))?;
+                        let images = guides
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing hybrid diffuse guides"))?;
+                        let depth = images.guides[2];
+                        let signal = images.input;
                         let args: &[_] = if let Some(table) = grid {
-                            &[g, d, ao, receivers, table, ray, guide, signal]
+                            &[g, d, ao, receivers, table, ray, guide, depth, signal]
                         } else {
-                            &[g, d, ao, receivers, ray, guide, signal]
+                            &[g, d, ao, receivers, ray, guide, depth, signal]
                         };
                         frame.multi(&mut b, Pass::DiffuseSignal, args)?;
                     }

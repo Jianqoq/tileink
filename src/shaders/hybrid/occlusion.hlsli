@@ -87,45 +87,6 @@ float hy_contact(uint2 p,float3 pos,HySurface m,float len,float thickness) {
     }
     return 1;
 }
-#if !HY_FILTERED
-float hy_key_filter(uint2 p,HySurface m,float3 origin,float vis){
-    if(TI_RAW(23u).x!=1u || HY_SUN.w<=0)return vis;
-    float width=hy_pixel_width(m.depth);
-    float4 kernel=HY_SHADOW_KERNEL;
-    int limit=int(kernel.x);
-    float distance=TI_LOAD(sunlight,hy_plane(p,1u)).w;
-    if(distance<=0)return vis;
-    // A clear ray has no blocker distance. Estimate one from blockers
-    // on this receiver, then normalize over *all* its valid rays. Skipping
-    // clear-clear pairs selectively removes light from the lit edge.
-    if(distance==HY_INF){
-        [loop]for(int y=-limit;y<=limit;y++){
-            [loop]for(int x=-limit;x<=limit;x++){
-                int2 q=int2(p)+int2(x,y);
-                if(any(q<0) || any(q>=int2(HY_SIZE)))continue;
-                float t=TI_LOAD(sunlight,hy_plane(uint2(q),1u)).w;
-                if(t>0 && t<distance && hy_receiver_weight(m,origin,uint2(q),width,kernel)>0)
-                    distance=t;
-            }
-        }
-        if(distance==HY_INF)return vis;
-    }
-    float radius=min(kernel.x,distance*asfloat(TI_RAW(4u).w)/max(width,1e-6f));
-    if(radius<HY_MIN_PENUMBRA)return vis;
-    float sum=vis,weight=1;
-    [loop]for(int y=-limit;y<=limit;y++){
-        [loop]for(int x=-limit;x<=limit;x++){
-            int2 q=int2(p)+int2(x,y);
-            if((x==0&&y==0) || any(q<0) || any(q>=int2(HY_SIZE)))continue;
-            if(TI_LOAD(sunlight,hy_plane(uint2(q),1u)).w<=0)continue;
-            float w=hy_receiver_weight(m,origin,uint2(q),width,kernel)*exp2(-kernel.w*float(x*x+y*y)/(radius*radius));
-            sum+=TI_LOAD(sunlight,uint2(q)).a*w;
-            weight+=w;
-        }
-    }
-    return sum/weight;
-}
-#endif
 // A pair of rays on a sloping plane can be far apart in depth. Find
 // their support in world space, capped by both the local cascade spacing
 // and the foreshortened pixel footprint. Reject separate parallel sheets.
@@ -150,7 +111,7 @@ bool2 hy_support(uint2 p,HySurface m,uint2 q,HySurface other) {
     float pitch=asfloat(TI_RAW(21u).x);
     bool diffuse=false;
     if(TI_RAW(0u).w!=0u && any(hy_diffuse(m)>0) && any(hy_diffuse(other)>0)){
-        // RELAX expects different samples at adjacent receivers. Sharing
+        // Diffuse NRD expects different samples at adjacent receivers. Sharing
         // a single draw across a quad also defeats its peak rejection.
         if(TI_RAW(23u).w!=2u || m.depth>=HY_NRD_RANGE)
             diffuse=all(hy_home(p,pitch)==hy_home(q,pitch));
@@ -218,10 +179,10 @@ uint hy_prepare(uint2 p,HySurface m) {
     if(present){
         uint seed=hy_seed(p,0xa1c569afu);
         seed+=2u*0x9e3779b9u;
-        bool filtered=TI_RAW(23u).y==2u && m.depth<HY_NRD_RANGE;
-        float end=filtered ? sqrt(0.08f) : 0.55f;
-        float rate=lerp(1,asfloat(TI_RAW(20u).z),smoothstep(0.08f,end,m.rough));
-        spec=!covered || glass || TI_RAW(23u).y==0u || hy_next(seed)<saturate((rate*4-1)/3);
+        // A skipped ray needs an active SDK and configured hit reconstruction.
+        bool sparse=TI_RAW(23u).y==2u && HY_REPAIR_HITS && m.depth<HY_NRD_RANGE;
+        float rate=lerp(1,asfloat(TI_RAW(20u).z),smoothstep(0.08f,sqrt(0.08f),m.rough));
+        spec=!sparse || !covered || glass || hy_next(seed)<saturate((rate*4-1)/3);
     }
 #if HY_PIXEL_GI
     bool joint=false;
@@ -251,7 +212,7 @@ void hy_ambient(uint2 p){
     uint share=hy_prepare(p,m);
 #endif
 #if HY_PACK_SIGNAL
-    hy_diff_signal(p);
+    hy_diff_signal(p,TI_LOAD(sunlight,hy_plane(p,2u)),m.depth);
 #endif
     float4 r=asfloat(TI_RAW(5u));
     float ao=1,contact=1,vis=TI_LOAD(sunlight,p).w;
@@ -265,8 +226,6 @@ void hy_ambient(uint2 p){
         float filtered=TI_LOAD(hy_filtered,p).x;
         if(m.depth<HY_NRD_RANGE && isfinite(filtered))
             vis=saturate(filtered*filtered)*(vis>0 ? vis : 1);
-#else
-        vis=hy_key_filter(p,m,origin,vis);
 #endif
     }
     // Reuse this exact decision if the oriented cell is absent or full.

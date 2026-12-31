@@ -23,6 +23,11 @@ pub(in crate::native::scene3d::sampling::scene) struct Network {
     pub output: NativeTexture,
 }
 
+pub(in crate::native::scene3d::sampling::scene) enum Preparation {
+    Reused,
+    Configured,
+}
+
 fn domain(scene: &QueryView) -> Option<[Vec3; 2]> {
     let mut low = Vec3::splat(f32::INFINITY);
     let mut high = -low;
@@ -72,31 +77,40 @@ impl State {
         device: &SamplingDevice,
         size: [u32; 2],
         scene: &QueryView,
-    ) -> bool {
+        reuse_geometry_parent: bool,
+    ) -> Option<Preparation> {
         if !enabled {
             *self = Self::default();
-            return false;
+            return None;
         }
         if self.failed {
-            return false;
+            return None;
         }
         let identity = Rc::downgrade(&scene.identity);
-        let existing = self
-            .network
-            .as_mut()
-            .filter(|n| n.scene.ptr_eq(&identity) && n.output.size() == (size[0], size[1]));
+        let parent = reuse_geometry_parent
+            .then_some(scene.geometry_parent.as_ref())
+            .flatten();
+        let existing = self.network.as_mut().filter(|n| {
+            n.output.size() == (size[0], size[1])
+                && (n.scene.ptr_eq(&identity)
+                    || parent.is_some_and(|previous| n.scene.ptr_eq(previous)))
+        });
+        // A pose revision can move geometry even when affine rows are stable.
         if existing.as_ref().is_some_and(|n| {
-            n.transform.ptr_eq(&scene.transform_revision) && scene.motion.is_none()
+            n.scene.ptr_eq(&identity)
+                && n.transform.ptr_eq(&scene.transform_revision)
+                && scene.motion.is_none()
         }) {
-            return true;
+            return Some(Preparation::Reused);
         }
         let bounds = domain(scene);
         if let Some(n) = existing
             && let Some([low, high]) = bounds
             && (0..3).all(|i| low[i] >= n.volume[i] && high[i] <= n.volume[i + 3])
         {
+            n.scene = identity;
             n.transform = Weak::clone(&scene.transform_revision);
-            return true;
+            return Some(Preparation::Reused);
         }
         self.network = None;
         self.network = (|| {
@@ -113,7 +127,7 @@ impl State {
             })
         })();
         self.failed = self.network.is_none();
-        !self.failed
+        self.network.as_ref().map(|_| Preparation::Configured)
     }
 }
 impl Network {

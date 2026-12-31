@@ -760,6 +760,26 @@ fn mesh_lights(out: &mut Vec<Case>) {
     s.point([1.8, -0.72, 1.5], [1.9; 3]);
     s.point([0.15, 1.37, 2.2], [2.3; 3]);
     out.push(s);
+
+    let mut s = Case::new("local_light_diffuse_and_glossy_motion");
+    s.panel([-1.6, 0., 0.], 3.2, 4., [0.52; 3], Matte);
+    s.add(quad(1.6 * X, 3.2 * X, 4. * Y), [0.62; 3], Metal, 0.42);
+    for (center, size, radiance) in [
+        (vec3(-1.8, 1.4, 1.4), 0.42, [14., 5., 1.]),
+        (vec3(0.4, 1.15, 1.6), 0.65, [1., 7., 12.]),
+        (vec3(1.75, 0.9, 1.0), 0.26, [13., 8., 2.]),
+    ] {
+        s.add(quad(center, size * X, -size * Y), radiance, Emit, 0.);
+    }
+    s.add(
+        block(vec3(-0.9, 0.24, 0.55), vec3(0.16, 1.3, 0.1)),
+        [0.18; 3],
+        Matte,
+        0.,
+    );
+    s.objects[5].motion = [0.45, 0., 0.];
+    s.shift = 0.1;
+    out.push(s);
 }
 
 fn normal_mapping(out: &mut Vec<Case>) {

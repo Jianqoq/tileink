@@ -92,6 +92,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | separate、merged | 十块发光面分成十个网格与合成一个网格，三角形和功率不变 |
 | textured_mesh_light | 同一双色发光贴图在直视、镜面倒影和漫反射墙地中的表现。暗像素用于检查光源采样与实际发光是否一致 |
 | sparse_textured_mesh_light_motion | 发光细条避开三角形功率估计的四个点，检查低概率高能直射样本与相机移动时的残留 |
+| local_light_diffuse_and_glossy_motion | 三个不同尺寸的网格灯照亮并排的漫射和粗糙金属面。观察移动遮挡的半影、漫射色噪和真实高光 |
 | mirrored_uv_normal | 同一张切线空间法线贴图施加给正常 UV 与镜像 UV 面板，检查高光方向和翻转的切线手性 |
 | hdr_spot | 线性 HDR 全景中加入小面积高能量光源。观察镜面亮斑、粗糙表面与遮挡产生的软阴影 |
 | skinned_mirror_shadow | 两关节 GPU 蒙皮逐帧弯曲，检查物体轮廓、投影和镜中形状是否同步 |

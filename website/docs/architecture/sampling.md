@@ -52,7 +52,7 @@ title: 独立采样
 
 清晰镜面里看到的材质可以同时有光泽和漫反射底色。启用本帧照度复用时，渲染器按两者的反射能量选择一个采样方向。匹配的接收面可以复用漫反射照度，高光保留在原像素。
 
-合成视图同时启用间接光和两路 NRD 光照降噪时，完全透光的清晰薄玻璃可以借用后方不透明漫射面的深度、法线和运动来引导 RELAX。运行 REBLUR 前会恢复玻璃的引导信息。两层仍使用已有的降噪器。多层玻璃、高光占优的接收面和不支持的运动使用原有光学路径。移动时窄高光仍可能有噪点。
+合成视图同时启用间接光和两路 NRD 光照降噪时，完全透光的清晰薄玻璃可以借用后方不透明漫射面的深度、法线和运动来引导漫射 REBLUR。运行镜面 REBLUR 前会恢复玻璃的引导信息。两层仍使用已有的降噪器。多层玻璃、高光占优的接收面和不支持的运动使用原有光学路径。移动时窄高光仍可能有噪点。
 
 启用漫反射 NRD 时，间接光会依据探针的投影范围与样本覆盖率混合本地样本。Tileink TSR 会在静止表面逐帧提高历史权重，用当前邻域限制色差，并在镜头移动时降低历史权重。重置历史后从当前帧开始重新积累。
 
@@ -60,19 +60,17 @@ title: 独立采样
 
 用 `ViewMode::AmbientOcclusion` 查看局部遮蔽。GTAO 默认在 5×5 邻域交错采样，只合并法线与平面相符的遮蔽值。将 `filters.ao.radius` 设为 0 可查看原始遮蔽，将 `occlusion.radius` 设为 0 可关闭 GTAO。用 `ViewMode::Indirect` 检查按接收面插值的间接光。
 
-`filters.local_probe_mix` 默认关闭。设为 `true` 可恢复 RELAX 前的探针邻域预滤，代价是更多邻域采样。切换时重置时域历史。
-
 `restir_gi` 可选用本机 RTXDI SDK 的 ReSTIR GI 预览替代漫反射级联。默认使用 Split RC。启用时需要将 `TILEINK_RTXDI_INCLUDE` 指向外部 SDK 的 Include 目录，并可设置反弹、历史与邻域预算。可启用 `RestirGi::continuation_roulette`，减少多段候选的续追射线。更少的续追样本可能增加间接光的方差，此选项默认关闭。
 
-`orca_sharc` 共用一批种子更新当帧 ORCA 和跨帧 SHaRC。`nrc` 使用可选的 NVIDIA RTXGI NRC SDK，SDK 不可用时回到 Split RC。三个预览方案一次只选一个。
+`orca_sharc` 共用一批种子更新当帧 ORCA 和跨帧 SHaRC。`nrc` 使用可选的 NVIDIA RTXGI NRC SDK，SDK 不可用时回到 Split RC。缺少 RTXDI 头文件或硬件求交时，ReSTIR GI 也回到 Split RC。三个预览方案一次只选一个，实际模式见 `report()`。
 
 一次只选一种最终重建。TSR 的宽高比例可设为 50%–100%。DLSS 提供 DLAA、质量、均衡、性能。FSR 3.1.4 提供原生抗锯齿、质量、均衡、性能。`fsr_version` 报告实际运行库返回的版本，无法查询时为空。缺少相应运行库时回退至 TSR，诊断视图直接按输出尺寸绘制。
 
 ### 分通道降噪
 
-用 `Settings.shadows`、`diffuse` 和 `specular` 分别设置主光软阴影、直接漫反射与镜面反射。各路可选 `Denoiser::Off`、`Spatial`（默认）或 `Nrd`。混合模式的降噪与最终抗锯齿独立，没有调用 RR。
+用 `Settings.shadows`、`diffuse` 和 `specular` 分别设置主光软阴影、直接漫反射与镜面反射。各路可选 `Denoiser::Off` 或 `Nrd`（默认）。混合模式的降噪与最终抗锯齿独立，没有调用 RR。
 
-`Settings.filters.nrd` 下的 `common`、`sigma`、`relax`、`reblur` 分别调整通用参数、阴影、直接漫反射与镜面反射。内置空间滤波使用 `filters.shadow`、`direct`、`ao`、`reflection`。下面的例子指定四轮 RELAX，并设置空间回退半径。
+`Settings.filters.nrd` 下的 `common` 调整通用参数，`sigma` 调整主光阴影，`reblur` 用于漫射与镜面两路。下面的例子设置 REBLUR 最大历史帧数。
 
 ```rust
 use tileink::scene3d::hybrid::{Denoiser, Settings};
@@ -81,16 +79,11 @@ let mut settings = Settings {
     diffuse: Denoiser::Nrd,
     ..Settings::default()
 };
-settings.filters.nrd.relax.iterations = 4;
-settings.filters.direct.radius = 2;
+settings.filters.nrd.reblur.history_frames = 36;
 settings.filters.validate()?;
 ```
 
-同时使用间接光级联和 RELAX 时，`Settings.filters.nrd.relax.anti_firefly` 还会在乘反照率之前，检查共享探针范围外的漫反射照明。这可能减弱真实的小范围漫射亮斑。镜面和自发光分量单独合成。
-
-间接光与两路 NRD 共同启用时，粗糙不透明表面可在恢复材质颜色前抑制彩色斑点。两路各自的 `anti_firefly` 开关和 `prepass_radius` 控制该路的邻域检查。半径为零或启用 NRD 分屏时会跳过这一步。镜面保留中心亮度。检查可能减弱窄小的彩色反光。
-
-自定义 NRD 参数需要配套的 Tileink 桥接库 ABI 5。库缺失或旧库无法应用参数时，仅受影响的通道回退到空间滤波。用 `report()` 查看实际运行的算法。设置 `filters.nrd.common.split_screen = 0.5` 可在运行 NRD 的通道对照左侧输入与右侧输出。切换参数后会重新积累历史。
+漫射 REBLUR 需要 Tileink NRD 桥接库 ABI 6。库缺失或旧库无法应用参数时，受影响的通道直接用本帧样本合成。用 `report()` 查看实际运行的算法。设置 `filters.nrd.common.split_screen = 0.5` 可在运行 NRD 的通道对照左侧输入与右侧输出。切换参数后会重新积累历史。
 
 ## GPU 光照传输
 

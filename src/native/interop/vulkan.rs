@@ -64,6 +64,21 @@ pub struct HostGraphicsFeatures<'a> {
     pub shader_storage_image_write_without_format: bool,
 }
 
+/// Additional requirements enabled for the NVIDIA RTXGI NRC 0.16 Vulkan SDK.
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent Vulkan feature bits"
+)]
+pub struct HostNrcFeatures<'a> {
+    pub device_extensions: &'a [&'a std::ffi::CStr],
+    pub instance_extensions: &'a [&'a std::ffi::CStr],
+    pub shader_int64: bool,
+    pub scalar_block_layout: bool,
+    pub uniform_buffer_standard_layout: bool,
+    pub storage_buffer16_bit_access: bool,
+}
+
 impl NativeContext {
     /// Import a host-owned compute-capable Vulkan queue.
     ///
@@ -116,6 +131,26 @@ impl NativeContext {
         rays: Option<HostRayFeatures<'_>>,
         graphics: HostGraphicsFeatures<'_>,
     ) -> Result<Self, NativeError> {
+        // SAFETY: the required host contract is identical.
+        unsafe {
+            Self::from_vulkan_with_nrc(descriptor, rays, graphics, HostNrcFeatures::default())
+        }
+    }
+
+    /// Import a graphics host that also negotiated NRC device and instance requirements.
+    ///
+    /// # Safety
+    /// The lifetime and serialization rules of [`Self::from_vulkan`] apply.
+    /// Every declaration must describe the enabled capabilities of these exact handles.
+    ///
+    /// # Errors
+    /// Returns the same import errors as [`Self::from_vulkan_with_rendering`].
+    pub unsafe fn from_vulkan_with_nrc(
+        descriptor: ContextDescriptor,
+        rays: Option<HostRayFeatures<'_>>,
+        graphics: HostGraphicsFeatures<'_>,
+        nrc: HostNrcFeatures<'_>,
+    ) -> Result<Self, NativeError> {
         use crate::native::runtime::vulkan::device;
         let mut enabled = if let Some(rays) = rays {
             device::host_rays(&descriptor, rays).map_err(NativeError::Initialization)?
@@ -123,6 +158,7 @@ impl NativeContext {
             device::Enabled::default()
         };
         device::host_graphics(&descriptor, graphics, &mut enabled);
+        device::host_nrc(&descriptor, nrc, &mut enabled);
         Self::import_vulkan(descriptor, enabled)
     }
 

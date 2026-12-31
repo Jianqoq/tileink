@@ -228,7 +228,7 @@ float4 hy_spatial(uint2 p,HySurface m,out float3 stats) {
 #if HY_LOCAL_SAMPLES
 float4 hy_local_connections(uint2 p,HySurface m,float3 pos,float3 eye,uint2 id) {
     // Permute columns within each of the eight equal-probability rows.
-    // Odd strides visit all columns. The spatial inverse is in hy_local_light.
+    // Odd strides visit all columns.
     uint phase=(p.x+3u*p.y+5u*TI_RAW(hy_local_table()).y)&7u;
     float3 sum=0;
     float active=0;
@@ -325,7 +325,7 @@ void hy_direct(uint2 p) {
                 if(HY_FILTER_DIFFUSE && any(albedo>0)) {
                     c=glossy;
                     diffuse=light*weight;
-                    // D113. RELAX needs a near-zero distance at contact
+                    // D113. Diffuse NRD needs a near-zero distance at contact
                     // (NRD 4.18). An occluded sample ends at the blocker.
                     distance=min(r.distance_to_light,connection.distance);
                 }

@@ -117,7 +117,6 @@ pub(super) struct LightingTypes {
     pub indirect_ray_generation: bool,
     pub local_lighting: LocalLighting,
     pub adaptive_screen_probes: bool,
-    pub local_probe_mix: bool,
     pub front_probes: FrontProbes,
 }
 impl LightingTypes {
@@ -218,7 +217,6 @@ impl LightingTypes {
                 pass,
                 Pass::Ambient(_, _, true) | Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
             );
-        types.local_probe_mix = self.local_probe_mix && pass == Pass::DiffuseSignal;
         types.surface = if surfaces {
             self.surface
         } else {
@@ -239,9 +237,6 @@ impl LightingTypes {
         }
         if self.adaptive_screen_probes {
             header.push_str("#define HY_SCREEN_PROBES 1\n");
-        }
-        if self.local_probe_mix {
-            header.push_str("#define HY_LOCAL_PROBE_MIX 1\n");
         }
         if self.dispersive {
             header.push_str("#define HY_DISPERSION 1\n");
@@ -373,6 +368,7 @@ impl Pass {
                 "receivers",
                 "bounce_ray",
                 "nrc_distance",
+                "virtual_depth",
                 "hy_signal_out",
             ],
             (true, Self::DiffuseSignal) => &[
@@ -382,6 +378,7 @@ impl Pass {
                 "receivers",
                 "bounce_ray",
                 "optical",
+                "virtual_depth",
                 "hy_signal_out",
             ],
             (true, Self::Base { indirect: true, .. }) => {
@@ -489,6 +486,7 @@ impl Pass {
                 "frame_grid",
                 "bounce_ray",
                 "optical",
+                "virtual_depth",
                 "hy_signal_out",
             ],
             Self::Merge => &["receivers", "gbuf", "frame_grid", "cache_read"],
@@ -789,16 +787,6 @@ fn build(
     if types.local_lighting == LocalLighting::CompactEmitters {
         header.push_str(shader!("emitters"));
     }
-    if matches!(
-        pass,
-        Pass::Base {
-            indirect: true,
-            diffuse: true,
-        } | Pass::Compose(true)
-            | Pass::ComposeGuides(true, _)
-    ) {
-        header.push_str(shader!("support"));
-    }
     if pass == Pass::Samples {
         header.push_str(light_distribution::ADDRESS);
         header.push_str(concat!(
@@ -807,7 +795,10 @@ fn build(
         ));
         header.push_str(shader!("samples"));
     }
-    if matches!(pass, Pass::Direct(true) | Pass::Ambient(_, true, _)) {
+    if matches!(
+        pass,
+        Pass::Direct(true) | Pass::Ambient(_, true, _) | Pass::DiffuseSignal
+    ) {
         header.push_str("#define HY_PACK_SIGNAL 1\n");
         header.push_str(shader!("denoise"));
     }
@@ -1180,33 +1171,6 @@ mod tests {
                 .resource_names(restir)
                 .contains(&"optical")
         );
-    }
-
-    #[test]
-    fn hybrid_local_probe_mix_only_specializes_the_relax_input() {
-        let mut cfg = super::super::Settings::default();
-        assert!(!cfg.filters.local_probe_mix);
-        let original = cfg;
-        cfg.filters.local_probe_mix = true;
-        assert!(!cfg.shares_history(&original));
-
-        let layout = Layout::default();
-        for enabled in [false, true] {
-            let frame = LightingTypes {
-                local_probe_mix: enabled,
-                ..Default::default()
-            };
-            let pass = Pass::DiffuseSignal;
-            let types = frame.for_pass(pass);
-            assert_eq!(types.local_probe_mix, enabled);
-            let fallback = Pass::Base {
-                diffuse: false,
-                indirect: true,
-            };
-            assert!(!frame.for_pass(fallback).local_probe_mix);
-            let kernel = build(pass, [17, 13], layout, None, types).unwrap();
-            check(&kernel, pass.function().1);
-        }
     }
 
     #[test]

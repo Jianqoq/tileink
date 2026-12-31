@@ -30,25 +30,33 @@ void hy_penumbra(uint2 p, float t,float lit) {
     hy_signal_out[p]=float4(value,0,0,0);
 }
 #endif
-#if HY_AMBIENT && HY_PACK_SIGNAL
-void hy_diff_signal(uint2 p) {
-    // RELAX accepts linear radiance and the actual light distance, in
-    // world units. The primary camera depth is already a separate guide.
-    float4 light=TI_LOAD(sunlight,hy_plane(p,2u));
-    hy_signal_out[p]=float4(min(light.xyz,65504),clamp(light.w,1.e-5f,65504));
+#if HY_PACK_SIGNAL
+float4 hy_pack_reblur(float3 rgb,float hit) {
+    rgb=clamp(rgb,0,65504);
+    float luma=dot(rgb,float3(0.25f,0.5f,0.25f));
+    return float4(luma,(rgb.r-rgb.b)*0.5f,rgb.g-luma,hit);
+}
+float hy_reblur_range(float depth,float rough) {
+    float spread=sqrt(rough)*(1-exp2(-200*rough*rough));
+    float3 scale=HY_HIT_SCALE;
+    return (scale.x+scale.y*depth)*lerp(scale.z,1,spread);
+}
+#endif
+#if HY_PACK_SIGNAL && (HY_AMBIENT || HY_COMBINED)
+void hy_diff_signal(uint2 p,float4 light,float depth) {
+    // Diffuse has a hemispherical lobe, so use roughness 1 for hit normalization.
+    // This is the same view depth as the receiver used by REBLUR.
+    float range=hy_reblur_range(max(0,depth),1);
+    hy_signal_out[p]=hy_pack_reblur(light.rgb,clamp(light.w/range,0.0001f,1));
 }
 #endif
 #if HY_RESOLVE && HY_PACK_SIGNAL
 void hy_spec_signal(uint2 p,HySurface m,float4 ray) {
-    float3 rgb=clamp(ray.rgb/max(0.025f,m.f0),0,65504);
-    float luma=dot(rgb,float3(0.25f,0.5f,0.25f));
-    float spread=sqrt(m.rough)*(1-exp2(-200*m.rough*m.rough));
-    float3 scale=HY_HIT_SCALE;
-    float range=(scale.x+scale.y*m.depth)*lerp(scale.z,1,spread);
+    float range=hy_reblur_range(m.depth,m.rough);
     float hit=ray.w>0 ? clamp(ray.w/range,0.0001f,1) : 1;
     // The SDK uses zero exclusively for an untraced sample. Real misses
     // keep the maximum distance so that they cannot invent reflected light.
     if(HY_REPAIR_HITS && ray.w<0)hit=0;
-    hy_signal_out[p]=float4(luma,(rgb.r-rgb.b)*0.5f,rgb.g-luma,hit);
+    hy_signal_out[p]=hy_pack_reblur(ray.rgb/max(0.025f,m.f0),hit);
 }
 #endif

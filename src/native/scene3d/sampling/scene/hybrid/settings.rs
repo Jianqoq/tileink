@@ -190,8 +190,9 @@ pub enum AntiAliasing {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Denoiser {
     Off,
-    #[default]
+    /// Legacy setting. Requests NRD on the same channel.
     Spatial,
+    #[default]
     Nrd,
 }
 
@@ -325,12 +326,8 @@ impl Default for Settings {
     }
 }
 impl Denoiser {
-    pub(super) const fn fallback(self) -> Self {
-        if matches!(self, Self::Off) {
-            Self::Off
-        } else {
-            Self::Spatial
-        }
+    pub(super) const fn requests_nrd(self) -> bool {
+        !matches!(self, Self::Off)
     }
 }
 

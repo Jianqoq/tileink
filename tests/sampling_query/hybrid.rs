@@ -1070,7 +1070,7 @@ fn hybrid_adaptive_screen_probe_switch_resets_history() -> Result<()> {
         assert!(!renderer.report().unwrap().adaptive_screen_probes);
 
         settings.indirect.levels = 1;
-        settings.diffuse = Denoiser::Spatial;
+        settings.diffuse = Denoiser::Off;
         renderer
             .render(&scene, &target, View::default(), settings, &lights)?
             .wait()?;
@@ -1545,108 +1545,6 @@ fn hybrid_gtao_grazing_floor_has_one_contact_trough() -> Result<()> {
     Ok(())
 }
 
-/// A straight half-plane cuts a smooth segment out of a distant disk.
-/// A filter that drops pairs of open rays produces a dark fringe inside
-/// the penumbra even though the blocker has a single edge.
-#[test]
-fn hybrid_spatial_sun_preserves_open_samples_in_penumbra() -> Result<()> {
-    let ctx = graphics::context()?;
-    let d = SamplingDevice::new(&ctx);
-    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
-    ready.wait()?;
-    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
-    let chain = LodChain::new(&mesh);
-    let target = ctx.create_texture(192, 144)?;
-    let materials = [
-        matte(),
-        pbr::Material {
-            ray_visibility: pbr::RayVisibility::Secondary,
-            ..matte()
-        },
-    ];
-    let view = View::default();
-    let pitch = 6. * (view.vertical_fov * 0.5).tan() / 144.;
-    for mode in modes(&d) {
-        let mut renderer = Renderer::new(&ctx);
-        for angle in [0., 0.47] {
-            let instances = [
-                pbr::Instance {
-                    motion_id: 1,
-                    geometry: &chain,
-                    material: 0,
-                    model: Mat4::IDENTITY,
-                },
-                pbr::Instance {
-                    motion_id: 2,
-                    geometry: &chain,
-                    material: 1,
-                    model: Mat4::from_rotation_z(angle)
-                        * Mat4::from_translation(Vec3::new(-4., 0., 1.)),
-                },
-            ];
-            let scene = pbr::Scene {
-                atlas: &atlas,
-                materials: &materials,
-                instances: &instances,
-                msaa: Msaa::Off,
-                max_error_pixels: 0.,
-                max_transparent_layers: 1,
-            };
-            for radius in [0., 0.06_f32] {
-                let settings = Settings {
-                    intersection: mode,
-                    view: ViewMode::Direct,
-                    direct: Direct {
-                        angular_radius: radius,
-                        ..Default::default()
-                    },
-                    shadows: Denoiser::Spatial,
-                    ..direct_only()
-                };
-                renderer
-                    .render(&scene, &target, view, settings, &[sun()])?
-                    .wait()?;
-                let pixels = d.read_f32(renderer.linear().unwrap())?;
-                let mut peak = 0.0_f32;
-                let mut error = 0.;
-                let mut count = 0;
-                for y in 16..128 {
-                    let mut prev = 0.;
-                    for x in 24..168 {
-                        let v = pixels[192 * y + x][0];
-                        let dist = ((x as f32 - 95.5) * angle.cos()
-                            - (y as f32 - 71.5) * angle.sin())
-                            * pitch;
-                        if radius == 0. {
-                            assert!((v - if dist > 0. { 1. } else { 0. }).abs() < 0.001);
-                        } else if dist.abs() <= 2. * radius.tan() {
-                            let t = (dist / radius.tan()).clamp(-1., 1.);
-                            let lit =
-                                0.5 + (t.asin() + t * (1. - t * t).sqrt()) / std::f32::consts::PI;
-                            peak = peak.max(prev - v);
-                            error += (lit - v).abs();
-                            count += 1;
-                        }
-                        prev = v;
-                    }
-                }
-                if radius > 0. {
-                    let mae = error / count as f32;
-                    eprintln!(
-                        "penumbra {mode:?} angle {angle}, peak reversal {peak:.5}, MAE {mae:.5}"
-                    );
-                    assert!(mae < 0.09 && peak < 0.09, "noisy penumbra: {mae} {peak}");
-                }
-            }
-        }
-    }
-    ctx.check_validation()?;
-    Ok(())
-}
-
-/// A receiver at a convex corner can quantize to the same raster depth
-/// as the exit face. Even the first subpixel on the near side must see
-/// the entry normal, independent of draw order and the query backend.
 #[test]
 fn hybrid_silhouette_resolves_the_entry_face_at_subpixel_boundaries() -> Result<()> {
     let ctx = graphics::context()?;
@@ -1921,7 +1819,7 @@ fn hybrid_shared_ray_keeps_visible_lights_out_of_unfiltered_direct() -> Result<(
         let mut cfg = Settings {
             intersection,
             environment: [0., 0., 1.],
-            specular: Denoiser::Spatial,
+            specular: Denoiser::Off,
             reflections: Some(Reflections {
                 min_rate: 0.25,
                 screen_steps: 0,
@@ -4836,7 +4734,7 @@ fn hybrid_sparse_sources_do_not_inherit_a_previous_ray() -> Result<()> {
                     min_rate: 0.25,
                     ..Default::default()
                 }),
-                specular: Denoiser::Spatial,
+                specular: Denoiser::Off,
                 indirect: Cascades {
                     levels,
                     capacity: 128,
@@ -5019,7 +4917,7 @@ fn hybrid_live_rgba_omm_preserves_unknown_texels_and_invalidates_on_reload() -> 
 }
 
 #[test]
-fn hybrid_spatial_filter_does_not_borrow_from_a_sharp_optical_record() -> Result<()> {
+fn hybrid_unfiltered_reflections_keep_sharp_optical_records_separate() -> Result<()> {
     let ctx = graphics::context()?;
     let device = SamplingDevice::new(&ctx);
     // One instance, one material, but two different signal domains.
@@ -5070,14 +4968,14 @@ fn hybrid_spatial_filter_does_not_borrow_from_a_sharp_optical_record() -> Result
     let mut renderer = Renderer::new(&ctx);
     let settings = Settings {
         environment: [1.; 3],
-        specular: Denoiser::Spatial,
+        specular: Denoiser::Off,
         reflections: Some(Reflections {
             min_rate: 1.,
             ..Default::default()
         }),
         ..direct_only()
     };
-    // Exercise tiled fetches and the fallback in the final partial group.
+    // Check geometry both within complete workgroups and at the image border.
     for height in [32, 10] {
         let target = ctx.create_texture(32, height)?;
         renderer
@@ -5557,22 +5455,27 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
         Denoiser::Off,
     ] {
         cfg.diffuse = mode;
+        let mut reported = Denoiser::Off;
         for frame in 0..5 {
             renderer
                 .render(&scene, &target, View::default(), cfg, &lights)?
                 .wait()?;
             let report = renderer.report().unwrap();
             assert_eq!(report.history_valid, frame > 0);
-            let expected = match (mode, std::env::var("TILEINK_REQUIRE_RELAX").as_deref()) {
-                (Denoiser::Nrd, Ok("0")) => Denoiser::Spatial,
-                (Denoiser::Nrd, Ok("1")) => Denoiser::Nrd,
-                (Denoiser::Nrd, _) => {
-                    assert_ne!(report.diffuse, Denoiser::Off);
+            let expected = match (
+                mode,
+                std::env::var("TILEINK_REQUIRE_REBLUR_DIFFUSE").as_deref(),
+            ) {
+                (Denoiser::Nrd | Denoiser::Spatial, Ok("0")) => Denoiser::Off,
+                (Denoiser::Nrd | Denoiser::Spatial, Ok("1")) => Denoiser::Nrd,
+                (Denoiser::Nrd | Denoiser::Spatial, _) => {
+                    assert_ne!(report.diffuse, Denoiser::Spatial);
                     report.diffuse
                 }
                 _ => mode,
             };
             assert_eq!(report.diffuse, expected);
+            reported = report.diffuse;
         }
         let pixels = dev.read_f32(renderer.linear().unwrap())?;
         assert!(pixels.iter().flatten().all(|v| v.is_finite()));
@@ -5601,7 +5504,7 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
         let mean = [sum[0] / counts[0], sum[1] / counts[1]];
         eprintln!("Diffuse {mode:?} mean {mean:?}, MAE {error}");
         assert!(mean.into_iter().all(|v| (v - 1.).abs() < 0.12));
-        if mode == Denoiser::Off {
+        if reported == Denoiser::Off {
             if let Some(first) = &raw {
                 assert_eq!(first, &pixels);
             } else {
@@ -5616,8 +5519,7 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
         }
     }
     cfg.diffuse = Denoiser::Nrd;
-    // Exercise the parameter path with exactly the same draw. Isolating
-    // the spatial radius must affect noise without a new light or camera.
+    // Exercise the SDK parameter path with the same light and camera.
     let mut draw = |cfg: Settings| -> Result<_> {
         renderer
             .render(&scene, &target, View::default(), cfg, &lights)?
@@ -5632,21 +5534,8 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
             .sum::<f32>();
         Ok((report, difference))
     };
-    cfg.diffuse = Denoiser::Spatial;
-    cfg.filters.direct.radius = 1;
-    let (short, near) = draw(cfg)?;
-    assert!(!short.history_valid && draw(cfg)?.0.history_valid);
-    cfg.filters.direct.radius = 5;
-    cfg.filters.direct.falloff = 0.04;
-    let (wide, far) = draw(cfg)?;
-    assert!(
-        !wide.history_valid && far < near * 0.8,
-        "direct filter {near} -> {far}"
-    );
-
     cfg.diffuse = Denoiser::Nrd;
-    cfg.filters.nrd.relax.iterations = 2;
-    cfg.filters.nrd.relax.anti_firefly = false;
+    cfg.filters.nrd.reblur.anti_firefly = false;
     cfg.filters.nrd.common.frame_time_ms = 16.;
     let (active, smooth) = draw(cfg)?;
     if std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref() == Ok("1") {
@@ -5658,9 +5547,9 @@ fn hybrid_diffuse_filters_reduce_reservoir_noise_without_bleeding_base_color() -
     if active.diffuse == Denoiser::Nrd {
         // The SDK's full-input split must skip its own denoising. Merely
         // changing constants in the native front end cannot pass this.
-        assert!(noisy > smooth * 1.3, "RELAX split {smooth} -> {noisy}");
+        assert!(noisy > smooth * 1.3, "REBLUR split {smooth} -> {noisy}");
     } else {
-        assert_eq!(active.diffuse, Denoiser::Spatial);
+        assert_eq!(active.diffuse, Denoiser::Off);
         assert_eq!(smooth, noisy);
     }
     cfg.filters.nrd.common.split_screen = 0.;
@@ -5790,17 +5679,18 @@ fn hybrid_independent_filters_preserve_fractional_shadow_reflection_and_aa() -> 
                 .wait()?;
             let report = renderer.report().unwrap();
             assert_eq!(report.history_valid, frame != 0);
-            if cfg.diffuse != Denoiser::Off {
-                assert_ne!(report.diffuse, Denoiser::Off);
-            }
-            for (requested, actual) in [(shadows, report.shadows), (specular, report.specular)] {
+            for (requested, actual) in [
+                (shadows, report.shadows),
+                (specular, report.specular),
+                (cfg.diffuse, report.diffuse),
+            ] {
                 if requested == Denoiser::Off {
                     assert_eq!(actual, Denoiser::Off);
                 } else {
                     match std::env::var("TILEINK_REQUIRE_NRD").as_deref() {
                         Ok("1") => assert_eq!(actual, Denoiser::Nrd),
-                        Ok("0") => assert_eq!(actual, Denoiser::Spatial),
-                        _ => assert_ne!(actual, Denoiser::Off),
+                        Ok("0") => assert_eq!(actual, Denoiser::Off),
+                        _ => assert_ne!(actual, Denoiser::Spatial),
                     }
                 }
             }
@@ -5856,7 +5746,6 @@ fn hybrid_independent_filters_preserve_fractional_shadow_reflection_and_aa() -> 
     cfg.diffuse = Denoiser::Nrd;
     cfg.filters.nrd.sigma.stabilization_frames = 0;
     cfg.filters.nrd.common.alternate_class = SurfaceClass::Metallic;
-    cfg.filters.nrd.relax.material_floor = MaterialSeparation::All;
     cfg.filters.nrd.reblur = Reblur {
         distance_base: 1.,
         distance_depth: 0.25,

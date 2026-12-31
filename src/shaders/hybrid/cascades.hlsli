@@ -87,7 +87,7 @@ void hy_add(uint addr,float x) {
 #endif
 #if HY_PROBE
 // A clear thin sheet or a perfect mirror has no primary diffuse lobe.
-// Feed its actual receiver to RELAX. A zero tag leaves the ordinary
+// Feed its actual receiver to diffuse NRD. A zero tag leaves the ordinary
 // walker in charge of misses and unsupported optical chains (M1, M5, D81).
 #if HY_SHEET_GUIDES
 float3 hy_previous_point(TiHit h,out bool valid) {
@@ -282,7 +282,7 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     uint2 receiver=uint2(hit.obj,hit.prim);
     float3 direct=hy_sample_light(m,hit.position,v,receiver,seed,false,irr,false,visible,true,true,true);
     // A moving blocker changes the shadow without moving the receiver.
-    // Bypass RELAX only for deterministic lighting, once per optical pixel.
+    // Bypass diffuse NRD only for deterministic lighting, once per optical pixel.
     if(settings.options.w>0u) {
         float3 stable=hy_exact_lights(m,hit.position,v,receiver,true,hit.uv);
         hy_direct_rw[p]+=float4(beta*stable,0);
@@ -640,38 +640,6 @@ void hy_merge_intervals(uint2 p) {
 }
 #endif
 #if HY_GATHER
-// Reconstruct only the demodulated diffuse probe contribution. Sample
-// the configured footprint on the receiver plane, bounded by a cascade
-// cell. The rotating Hammersley disk keeps the tap count independent of
-// the projected pitch. See D87 and RELAX's prepass (D35).
-float3 hy_local_probes(uint2 p,HySurface m,float3 pos,float3 central) {
-    float width=hy_pixel_width(m.depth);
-    float4 kernel=HY_DIRECT_KERNEL;
-    float radius=min(HY_DIFFUSE_SUPPORT,HY_PITCH/width);
-    if(radius<1 || kernel.x<=0)return central;
-    uint rng=hy_seed(p,0xb47a751du);
-    float2 shift=hy_draw(rng);
-    float3 sum=central;
-    float total=1;
-    uint side=uint(kernel.x)*2u+1u;
-    uint taps=side*side-1u;
-    [loop]for(uint i=0;i<taps;i++) {
-        float2 unit;
-        sincos(2*HY_PI*(shift.x+ti_unit(reversebits(i))),unit.y,unit.x);
-        float2 offset=round(unit*radius*sqrt((float(i)+shift.y)/float(taps)));
-        uint2 q=uint2(int2(p)+int2(offset));
-        if(any(q>=HY_SIZE))continue;
-        if(TI_LOAD(ambient,q).w!=1.f)continue;
-        float w=hy_receiver_weight(m,pos,q,width,kernel);
-        if(w<=0)continue;
-        float4 probe=TI_LOAD(bounce_ray,q);
-        if(probe.w<0)continue;
-        w*=exp2(-kernel.w*dot(offset,offset)*kernel.x*kernel.x/(radius*radius));
-        sum+=w*probe.rgb;
-        total+=w;
-    }
-    return sum/total;
-}
 float3 hy_gather(uint2 p, HySurface m, float ao, out float firstHit) {
     firstHit=0;
     float4 total=0;
@@ -731,11 +699,6 @@ float3 hy_gather(uint2 p, HySurface m, float ao, out float firstHit) {
         // A skipped lane in a shared quad has no distance of its own.
         float4 probe=TI_LOAD(bounce_ray,at);
         firstHit=probe.w;
-        // The RELAX input can use one traced sample at the receiver. Its
-        // optional local prefilter leaves the uncombined gather unchanged.
-#if !HY_COMBINED || HY_LOCAL_PROBE_MIX
-        if(filtered)probe.rgb=hy_local_probes(p,m,pos,probe.rgb);
-#endif
         float diameter=(2*HY_DIRECT_KERNEL.x+1)*hy_pixel_width(m.depth);
         float covered=total.w*min(1,diameter/HY_PITCH);
         light=lerp(probe.rgb,light,covered/(covered+float(HY_DIRS)));

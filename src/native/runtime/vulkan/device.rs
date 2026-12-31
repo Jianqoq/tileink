@@ -2,7 +2,7 @@
 //! Physical support alone never proves a host enabled an extension.
 use super::{Result, vk};
 use crate::native_interop::vulkan::{
-    ContextDescriptor, HostGraphicsFeatures, HostRayFeatures, PresentationOptions,
+    ContextDescriptor, HostGraphicsFeatures, HostNrcFeatures, HostRayFeatures, PresentationOptions,
 };
 
 #[test]
@@ -135,6 +135,85 @@ pub(in crate::native) fn host_graphics(
         });
         host_graphics_contract(features, api, graphics, memory, enabled);
     }
+}
+
+pub(in crate::native) fn host_nrc(
+    descriptor: &ContextDescriptor,
+    features: HostNrcFeatures<'_>,
+    enabled: &mut Enabled,
+) {
+    if !host_nrc_contract(features, enabled) {
+        return;
+    }
+    // SAFETY: import requires these exact handles to stay live. A physical
+    // property can reject the host's declaration but never enable a feature.
+    let properties = unsafe {
+        descriptor
+            .instance
+            .get_physical_device_properties(descriptor.physical_device)
+    };
+    enabled.nrc = properties.vendor_id == 0x10de;
+}
+
+fn host_nrc_contract(features: HostNrcFeatures<'_>, enabled: &Enabled) -> bool {
+    // RTXGI NRC 0.16 Vulkan integration contract (docs/native/nrc.md).
+    // These lists describe logical device creation, not physical support.
+    enabled.ngx
+        && enabled.fsr
+        && enabled.ray_queries
+        && features.shader_int64
+        && features.scalar_block_layout
+        && features.uniform_buffer_standard_layout
+        && features.storage_buffer16_bit_access
+        && features
+            .instance_extensions
+            .contains(&ash::khr::get_physical_device_properties2::NAME)
+        && [
+            ash::ext::memory_budget::NAME,
+            ash::khr::buffer_device_address::NAME,
+        ]
+        .iter()
+        .all(|extension| features.device_extensions.contains(extension))
+}
+
+#[test]
+fn host_nrc_requires_explicit_instance_and_device_capabilities() {
+    let enabled = Enabled {
+        ngx: true,
+        fsr: true,
+        ray_queries: true,
+        ..Enabled::default()
+    };
+    let mut features = HostNrcFeatures {
+        device_extensions: &[
+            ash::ext::memory_budget::NAME,
+            ash::khr::buffer_device_address::NAME,
+        ],
+        instance_extensions: &[ash::khr::get_physical_device_properties2::NAME],
+        shader_int64: true,
+        scalar_block_layout: true,
+        uniform_buffer_standard_layout: true,
+        storage_buffer16_bit_access: true,
+    };
+    assert!(!host_nrc_contract(HostNrcFeatures::default(), &enabled));
+    assert!(!host_nrc_contract(features, &Enabled::default()));
+    assert!(host_nrc_contract(features, &enabled));
+    assert!(!host_nrc_contract(
+        HostNrcFeatures {
+            instance_extensions: &[],
+            ..features
+        },
+        &enabled
+    ));
+    assert!(!host_nrc_contract(
+        HostNrcFeatures {
+            device_extensions: &[ash::ext::memory_budget::NAME],
+            ..features
+        },
+        &enabled
+    ));
+    features.storage_buffer16_bit_access = false;
+    assert!(!host_nrc_contract(features, &enabled));
 }
 
 #[test]

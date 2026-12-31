@@ -30,8 +30,9 @@ pub enum MaterialSeparation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum HitReconstruction {
-    #[default]
+    /// Legacy name for disabling NRD hit reconstruction and tracing every pixel.
     Spatial,
+    #[default]
     Area3x3,
     Area5x5,
 }
@@ -41,6 +42,7 @@ pub enum HitReconstruction {
 pub struct NrdSettings {
     pub common: NrdCommon,
     pub sigma: Sigma,
+    /// Legacy bridge fields. Hybrid diffuse uses `reblur`.
     pub relax: Relax,
     pub reblur: Reblur,
 }
@@ -55,7 +57,6 @@ impl NrdSettings {
             || self.common.strand_class != SurfaceClass::Unassigned
             || self.common.alternate_class != SurfaceClass::Unassigned
             || self.reblur.material_floor != MaterialSeparation::None
-            || self.relax.material_floor != MaterialSeparation::None
     }
 }
 
@@ -302,7 +303,7 @@ pub struct Reblur {
     pub outlier_scale: f32,
     /// Limit mixing across selected surface classes.
     pub material_floor: MaterialSeparation,
-    /// Choose how to fill missing sparse reflections. NRD reconstruction replaces the built-in fill.
+    /// Choose NRD hit distance reconstruction. When disabled, every eligible pixel is traced.
     pub reconstruction: HitReconstruction,
     /// Suppress isolated bright samples in reflections. Tiny highlights may dim.
     pub anti_firefly: bool,

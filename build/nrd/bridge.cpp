@@ -34,8 +34,14 @@ struct Context {
     void init(const Device& dev, uint16_t width, uint16_t height, SignalType type) {
         signal = type;
         vulkan = dev.instance != 0;
-        const auto method = signal == SignalType::Penumbra ? nrd::Denoiser::SIGMA_SHADOW :
-            signal == SignalType::Diffuse ? nrd::Denoiser::RELAX_DIFFUSE : nrd::Denoiser::REBLUR_SPECULAR;
+        nrd::Denoiser method;
+        switch (signal) {
+        case SignalType::Penumbra: method = nrd::Denoiser::SIGMA_SHADOW; break;
+        case SignalType::Specular: method = nrd::Denoiser::REBLUR_SPECULAR; break;
+        case SignalType::DiffuseRelax: method = nrd::Denoiser::RELAX_DIFFUSE; break;
+        case SignalType::DiffuseReblur: method = nrd::Denoiser::REBLUR_DIFFUSE; break;
+        default: throw std::runtime_error("Unsupported NRD signal");
+        }
         nrd::DenoiserDesc denoiser{id, method};
         nrd::InstanceCreationDesc instance{};
         instance.denoisers = &denoiser;
@@ -109,7 +115,7 @@ struct Context {
             std::copy_n(frame.sun,3,sigma.lightDirection);
             if (integration.SetDenoiserSettings(id, &sigma) != nrd::Result::SUCCESS)
                 throw std::runtime_error("SIGMA rejected the light settings");
-        } else if (signal == SignalType::Diffuse) {
+        } else if (signal == SignalType::DiffuseRelax) {
             nrd::RelaxSettings settings{};
             settings.diffuseMaxAccumulatedFrameNum = frame.filters.relax.history_frames;
             settings.diffuseMaxFastAccumulatedFrameNum = frame.filters.relax.fast_frames;
@@ -161,21 +167,25 @@ struct Context {
             settings.roughnessFraction = frame.filters.reblur.roughness_fraction;
             settings.planeDistanceSensitivity = frame.filters.reblur.plane_sensitivity;
             settings.fireflySuppressorMinRelativeScale = frame.filters.reblur.outlier_scale;
-            settings.minMaterialForSpecular = static_cast<float>(frame.filters.reblur.material_floor);
+            if (signal == SignalType::DiffuseReblur)
+                settings.minMaterialForDiffuse = static_cast<float>(frame.filters.reblur.material_floor);
+            else
+                settings.minMaterialForSpecular = static_cast<float>(frame.filters.reblur.material_floor);
             settings.hitDistanceReconstructionMode = static_cast<nrd::HitDistanceReconstructionMode>(frame.filters.reblur.reconstruction);
             settings.enableAntiFirefly = frame.filters.reblur.anti_firefly != 0;
             settings.usePrepassOnlyForSpecularMotionEstimation = frame.filters.reblur.motion_only != 0;
             if (integration.SetDenoiserSettings(id, &settings) != nrd::Result::SUCCESS)
-                throw std::runtime_error("REBLUR rejected the reflection settings");
+                throw std::runtime_error("REBLUR rejected the radiance settings");
         }
         nrd::ResourceSnapshot snap{};
         snap.restoreInitialState = true;
+        const bool diffuse = signal == SignalType::DiffuseRelax || signal == SignalType::DiffuseReblur;
         const Type resources[ImageCount] = {
             Type::IN_MV, Type::IN_NORMAL_ROUGHNESS, Type::IN_VIEWZ,
             signal == SignalType::Penumbra ? Type::IN_PENUMBRA :
-            signal == SignalType::Diffuse ? Type::IN_DIFF_RADIANCE_HITDIST : Type::IN_SPEC_RADIANCE_HITDIST,
+            diffuse ? Type::IN_DIFF_RADIANCE_HITDIST : Type::IN_SPEC_RADIANCE_HITDIST,
             signal == SignalType::Penumbra ? Type::OUT_SHADOW_TRANSLUCENCY :
-            signal == SignalType::Diffuse ? Type::OUT_DIFF_RADIANCE_HITDIST : Type::OUT_SPEC_RADIANCE_HITDIST,
+            diffuse ? Type::OUT_DIFF_RADIANCE_HITDIST : Type::OUT_SPEC_RADIANCE_HITDIST,
         };
         for (size_t i=0; i<ImageCount; i++) {
             nrd::Resource resource{};
@@ -201,11 +211,10 @@ struct Context {
 };
 }
 
-TK_API uint32_t tileink_nrd_version() { return 5; }
+TK_API uint32_t tileink_nrd_version() { return 6; }
 TK_API void* tileink_nrd_create(const Device* device, uint32_t w, uint32_t h, SignalType type) noexcept {
     try {
-        if (!w || !h || w > UINT16_MAX || h > UINT16_MAX ||
-                (type != SignalType::Penumbra && type != SignalType::Specular && type != SignalType::Diffuse)) return nullptr;
+        if (!w || !h || w > UINT16_MAX || h > UINT16_MAX) return nullptr;
         auto context = std::make_unique<Context>();
         context->init(*device, uint16_t(w), uint16_t(h), type);
         return context.release();

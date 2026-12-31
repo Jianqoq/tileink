@@ -23,6 +23,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 通用 3D 帧图、混合光追阶段裁剪、Bistro 与 Falcor | [同机位双后端帧图对照](hybrid-render-graph.md) |
 | Bistro 混合光追分阶段 GPU 开销、前侧探针和全路径基线 | [Bistro 帧图计时](bistro-render-graph-timing.md)，含 [ReSTIR GI 重采样终点自交与真实近端遮挡](bistro-render-graph-timing.md#终点自交修复) |
 | 混合光追与路径追踪同机位性能，ReSTIR DI、间接光、反射滤波 | [Lumenfold 庭院双后端](hybrid-garden-performance.md) |
+| Lumenfold 庭院颗粒、NRD 信号及 Split RC、ReSTIR GI、NRC、ORCA + SHaRC | [庭院噪声分路和间接光测试](lumenfold-hybrid-noise.md) |
 | Bistro、3D 画质修复前后 GPU 帧时、混合光追描述符容量 | [同回放短测与修复](bistro-snapshot-cost.md) |
 | Bistro 全路径因薄玻璃透光修复增加了多少查询和着色 | [薄片重查与着色的实际频率](bistro-snapshot-cost.md#薄片重查与着色的实际频率)。双后端事件计数、Nsight 采集限制和精确路径性能试验。 |
 | Bistro、玻璃长路径、线程负载、RayGen、SER 和候选光源重放 | [混合光追的工作分配与开销](bistro-hybrid-lanes.md) |

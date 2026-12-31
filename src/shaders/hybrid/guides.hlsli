@@ -7,7 +7,7 @@ void hy_write_guides(uint2 p,float viewZ,bool mirror,float3 rgb) {
     velocity+=asfloat(TI_RAW(1u).zw)-asfloat(TI_RAW(22u).xy);
     float2 motion=HY_HISTORY && all(abs(velocity)<1e6f) ? clamp(velocity/float2(HY_SIZE),-2,2) : 0;
 #if HY_VIRTUAL_GUIDES
-    // External AA must follow the same virtual image as RELAX (M1).
+    // External AA must follow the same virtual image as diffuse NRD (M1).
     if(mirror) {
         viewZ=TI_LOAD(virtual_depth,p).x;
         motion=TI_LOAD(virtual_motion,p).xy;

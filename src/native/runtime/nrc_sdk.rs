@@ -26,6 +26,10 @@ fn load() -> Option<Api> {
     if !path.is_absolute() || !path.is_file() {
         return None;
     }
+    // LoadLibraryExW resolves the bridge's dependencies relative to its
+    // directory. Use Win32 path separators even if TILEINK_NRC used '/'.
+    #[cfg(windows)]
+    let path = std::path::absolute(&path).ok()?;
     // SAFETY: application-selected bridge, ABI checked before using functions.
     unsafe {
         #[cfg(windows)]

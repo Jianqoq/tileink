@@ -227,6 +227,12 @@ impl Renderer {
         // Keep the user's choice in the history key. Different presets can
         // resolve to the same native TSR frame when an SDK is unavailable.
         let mut effective = *settings;
+        if settings.restir_gi.is_some()
+            && (backend != Intersection::Hardware
+                || !crate::native::runtime::program_shader::dxc::rtxdi_gi_available())
+        {
+            effective.restir_gi = None;
+        }
         let shading_size = match settings.anti_aliasing {
             AntiAliasing::SuperResolution(request) if settings.temporal() => {
                 self.resolution.select(request);
@@ -272,10 +278,13 @@ impl Renderer {
             World::Device(scene.transport_queries(&mut state.queries)?)
         };
         let query = world.bound();
-        if !state
-            .render
-            .prepare_nrc(&self.device, world, shading_size, effective.nrc.is_some())?
-        {
+        if !state.render.prepare_nrc(
+            &self.device,
+            world,
+            shading_size,
+            effective.nrc.is_some(),
+            settings.generation,
+        )? {
             effective.nrc = None;
         }
         let material = state.hits.hybrid_palette()?;
@@ -292,8 +301,16 @@ impl Renderer {
             && settings.reflections.is_some()
             && settings.indirect.levels > 0
             && !effective.pixel_gi()
-            && settings.diffuse == Denoiser::Nrd
-            && settings.specular == Denoiser::Nrd;
+            && settings.diffuse.requests_nrd()
+            && settings.specular.requests_nrd()
+            && crate::native::runtime::reconstruction::nrd_sdk::available(
+                crate::native::runtime::reconstruction::nrd_sdk::Signal::Diffuse,
+                &settings.filters.nrd,
+            )
+            && crate::native::runtime::reconstruction::nrd_sdk::available(
+                crate::native::runtime::reconstruction::nrd_sdk::Signal::Specular,
+                &settings.filters.nrd,
+            );
         state
             .hits
             .set_pose_retention(replace_primary && matches!(world, World::Device(_)));
@@ -409,7 +426,7 @@ impl Renderer {
             specular: state.render.active[1],
             diffuse: state.render.active[2],
             adaptive_screen_probes: state.render.adaptive_screen_probes(),
-            restir_gi: settings.restir_gi.is_some(),
+            restir_gi: effective.restir_gi.is_some(),
             orca_sharc: settings.orca_sharc.is_some(),
             nrc: effective.nrc.is_some(),
             anti_aliasing: state.render.anti_aliasing(),

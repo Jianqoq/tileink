@@ -600,9 +600,10 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
                 case.name, active.opacity_mapped_triangles, active.opacity_micromaps_supported
             );
         }
+        let has_mesh_light = case.objects.iter().any(|o| matches!(o.kind, Kind::Emit));
         if active.anti_aliasing != cfg.anti_aliasing
-            || [active.shadows, active.diffuse, active.specular]
-                .contains(&hybrid::Denoiser::Spatial)
+            || active.specular != hybrid::Denoiser::Nrd
+            || (has_mesh_light && active.diffuse != hybrid::Denoiser::Nrd)
         {
             return Err(format!("Missing NRD or DLAA bridge: {active:?}").into());
         }

@@ -7,6 +7,7 @@ Thanks to the researchers, standards editors and maintainers whose work informs 
 - [SVG regression fixtures](#svg-regression-fixtures) and [font credits](src/svg/fonts/README.md)
 - [3D rendering and shared reconstruction](#3d-rendering-and-shared-reconstruction)
 - [3D bibliography and design decisions](docs/native/research-credits.md)
+- [Hybrid lighting noise and NRD REBLUR signal integration](docs/native/experiments/lumenfold-hybrid-noise.md)
 
 ## 2D drawing, SVG and text
 

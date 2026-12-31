@@ -105,7 +105,7 @@ bool hy_visible_irradiance(TiHit h,HySurface m,out float3 lit){
     if(n.depth<=0 || n.depth>=HY_NRD_RANGE || n.slot!=m.slot || n.row!=m.row ||
        dot(n.n,m.n)<0.98f || dot(n.g,m.g)<0.99f ||
        n.live<=0 || n.transmit>0 || n.metal>0.1f || n.rough<0.35f || n.back>0 || !any(hy_diffuse(n)>0))return false;
-    float3 f=TI_LOAD(hy_filtered,q).rgb;
+    float3 f=hy_unpack_reblur(TI_LOAD(hy_filtered,q).rgb);
     if(!all(isfinite(f)))return false;
     lit=hy_diffuse(m)*max(0,f);
     return true;
@@ -733,7 +733,7 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     }
     if(combined){
         // The shorter positive segment guides the combined rough-glass
-        // signal (NRD 4.18, D105). A replaced receiver is in RELAX.
+        // signal (NRD 4.18, D105). A replaced receiver is in the diffuse signal.
         bool merged=(m.boundary&2u)!=0u && !replaced && m.rough>=0.08f;
         if(hit<=0 || (merged && transHit>0 && transHit<hit))hit=transHit;
         r=(r+t)/probability;

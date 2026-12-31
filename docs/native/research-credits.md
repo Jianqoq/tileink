@@ -10,6 +10,8 @@ NVIDIA GameWorks，[Falcor 9.0 RenderGraphCompiler](https://github.com/NVIDIAGam
 
 路径追踪接入共享帧图时，查阅 NVIDIA GameWorks 的 Falcor 9.0《Path Tracer》《Getting Started》和 RenderGraph / PathTracer 源码，核对可见性输入、按输出需求启用阶段及图与积分器的边界。Tileink 独立声明路径视口的依赖，复用本项目的图编译器和原有渲染阶段。 [Path Tracer](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/docs/usage/path-tracer.md) · [Getting Started](https://github.com/NVIDIAGameWorks/Falcor/blob/master/docs/getting-started.md) · [RenderGraph](https://github.com/NVIDIAGameWorks/Falcor/tree/master/Source/Falcor/RenderGraph) · [PathTracer 源码](https://github.com/NVIDIAGameWorks/Falcor/tree/master/Source/RenderPasses/PathTracer)
 
+[Lumenfold 庭院的颗粒与漫射 REBLUR](experiments/lumenfold-hybrid-noise.md)核对 NVIDIA NRD 4.18.0 的色彩编码、归一化命中距离及后方接收面引导。复用 Tileink 的 REBLUR 信号转换与旧分支桥接方式，接入本机官方 SDK。ReSTIR DI、SVGF 和 Split RC 的作者资料用于对照噪声来源，完整出处见报告。
+
 [Minecraft 客户端对照](experiments/hybrid-garden-performance.md#minecraft-客户端复测)查阅 NVIDIA FrameView 1.4 指南与 NVIDIA Streamline 的 DLSS 4 接入说明，核对客户端帧间隔、GPU 提交与重建输入尺寸的报告口径。沿用 Lumenfold 的测试入口和 Tileink 桥接器计时。 [FrameView 1.4 指南](https://images.nvidia.com/content/geforce/technologies/frameview/frameview-1-4-user-guide-web-version.pdf#page=14) · [Streamline 的 DLSS 4 接入说明](https://developer.nvidia.com/blog/how-to-integrate-nvidia-dlss-4-into-your-game-with-nvidia-streamline)
 
 同一报告记录 Microsoft DXR 和 Khronos Vulkan 的最近命中确认约定，以及 Jack Tollenaar 的 Split RC、Majercik 等人的生产版 DDGI、AMD GPUOpen 的 GI-1.0/Brixelizer GI 和两篇相干射线研究。硬件遮挡搜索由 Tileink 独立实现。探针研究用于诊断与原型选型。
@@ -408,5 +410,7 @@ Nsight 连接症状参考 NVIDIA 开发者工具组的 [How to Launch and Connec
 - Christopher A. Burns、Warren A. Hunt（2013）的《The Visibility Buffer》用于核对光栅的可见 ID 与后续材质求值职责。Benedikt Bitterli、Chris Wyman、Matt Pharr、Peter Shirley、Aaron Lefohn、Wojciech Jarosz（2020）的 ReSTIR 论文用于区分初始候选与时空复用。NVIDIA DLSS 产品文档用于确认 DLAA 保持原生分辨率。相机和重建的对照继续使用 Tileink 自有首交、储样及 TSR。 [Visibility Buffer](https://jcgt.org/published/0002/02/04/) · [ReSTIR](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [NVIDIA DLAA](https://developer.nvidia.com/rtx/dlss)
 
 实测见 [NRC 配置下的光学续追与整帧](experiments/bistro-render-graph-timing.md#nrc-配置下的光学续追与整帧)。
+
+Lumenfold 的 NRC 导入、RTXDI 模式回退、REBLUR 信号及 ORCA + SHaRC 的资料见[庭院对照](experiments/lumenfold-hybrid-noise.md#研究资料)。NRC 的 Windows 路径修复参考 Microsoft 的 `LoadLibraryExW` 契约，以及 Rust 标准库对 `std::path::absolute` 的说明。 [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw) · [Rust](https://doc.rust-lang.org/std/path/fn.absolute.html)
 
 [混合光追实验](experiments/bistro-hybrid-transport.md)与[测量表](experiments/bistro-hybrid-transport.csv)记录具体机位、参考、采样预算、失败项和取舍。Bistro 的遮挡率、帧时间和玻璃残差均为本地实测，不归于上述文献作者。镜面和窗口的早期对照分别见[立镜运动](bistro-mirror-motion.md)及[窗户运动](experiments/bistro-window-motion.md)。

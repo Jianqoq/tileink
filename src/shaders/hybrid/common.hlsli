@@ -10,19 +10,20 @@
 #define HY_INF 3.402823466e38f
 #define HY_PI 3.141592653589793f
 // FilterSettings::rows. The point table follows these fixed-size rows.
-#define HY_SHADOW_KERNEL asfloat(TI_RAW(34u))
 #define HY_DIRECT_KERNEL asfloat(TI_RAW(35u))
 #define HY_AO_KERNEL asfloat(TI_RAW(36u))
 #define HY_AO_HALF int(HY_AO_KERNEL.x)
 #define HY_SPEC_KERNEL asfloat(TI_RAW(37u))
-#define HY_SPEC_WEIGHT asfloat(TI_RAW(38u))
 #define HY_NRD_RANGE asfloat(TI_RAW(39u).x)
 #define HY_HIT_SCALE asfloat(TI_RAW(39u).yzw)
-#define HY_MIN_PENUMBRA asfloat(TI_RAW(40u).x)
+
+// Both radiance signals use the NRD 4.18 REBLUR color representation (D1).
+float3 hy_unpack_reblur(float3 signal) {
+    float rb=signal.x-signal.z;
+    return float3(rb+signal.y,signal.x+signal.z,rb-signal.y);
+}
 #define HY_REPAIR_HITS (TI_RAW(40u).y != 0u)
 #define HY_CLASS_GUIDE (TI_RAW(40u).z != 0u)
-#define HY_DIFFUSE_SUPPORT asfloat(TI_RAW(33u).y)
-#define HY_SPECULAR_SUPPORT asfloat(TI_RAW(33u).z)
 
 uint hy_hash(uint n) {
     n ^= n >> 16; n *= 0x7feb352du;

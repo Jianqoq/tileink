@@ -62,7 +62,7 @@ impl Filters {
             .enumerate()
         {
             let enable =
-                requested[i] == Denoiser::Nrd && nrd_sdk::available(signal, &settings.filters.nrd);
+                requested[i].requests_nrd() && nrd_sdk::available(signal, &settings.filters.nrd);
             if enable != self.request[i] {
                 self.request[i] = enable;
                 self.sessions[i] = if enable {
@@ -72,9 +72,11 @@ impl Filters {
                 };
                 self.last = None;
             }
-            if self.sessions[i].is_none() {
-                requested[i] = requested[i].fallback();
-            }
+            requested[i] = if self.sessions[i].is_some() {
+                Denoiser::Nrd
+            } else {
+                Denoiser::Off
+            };
         }
         if self.sessions.iter().all(Option::is_none) {
             self.guides = None;

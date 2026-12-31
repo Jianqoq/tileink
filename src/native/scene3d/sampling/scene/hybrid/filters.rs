@@ -1,20 +1,19 @@
-//! Full-resolution spatial reconstruction and per-signal NRD settings.
+//! NRD controls and receiver geometry settings for hybrid lighting.
 use super::{NrdSettings, Result, invalid};
 
 /// User controls for hybrid denoising.
 ///
-/// Select each filter separately in `Settings`. Spatial parameters also
-/// apply on fallback. AO is spatial only. A radius of zero disables its filter.
+/// Select each NRD channel in `Settings`. The AO footprint is independent
+/// of the lighting denoisers.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct FilterSettings {
     pub nrd: NrdSettings,
+    /// Retained for source compatibility with older hosts.
     pub shadow: ShadowFilter,
     pub direct: DiffuseFilter,
     pub ao: AoFilter,
     pub reflection: ReflectionFilter,
-    /// Mix nearby traced probes into the indirect diffuse sample before RELAX.
-    /// Defaults to off. Enable it for the original geometry-aware spatial
-    /// prefilter. Larger `direct` radii increase the number of taps.
+    /// Retained for hosts that serialized the former probe prefilter option.
     pub local_probe_mix: bool,
 }
 
@@ -42,21 +41,6 @@ impl FilterSettings {
             return Err(invalid("invalid spatial reconstruction settings"));
         }
         Ok(())
-    }
-
-    /// Current-frame support for the two demodulated signals. Negative means
-    /// bypass. A zero diffuse radius still allows the isolated-peak check.
-    pub(super) fn support_radii(&self) -> [f32; 2] {
-        let nrd = self.nrd;
-        // A wide gather must never mix the raw and filtered halves of a split.
-        if nrd.common.split_screen > 0. {
-            return [-1.; 2];
-        }
-        [
-            (nrd.relax.anti_firefly, nrd.relax.prepass_radius),
-            (nrd.reblur.anti_firefly, nrd.reblur.prepass_radius),
-        ]
-        .map(|(enabled, radius)| if enabled { radius } else { -1. })
     }
 
     pub(super) fn rows(&self) -> [[u32; 4]; FILTER_ROWS] {
@@ -256,23 +240,6 @@ impl ReflectionFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn hybrid_signal_support_obeys_independent_anti_firefly_switches_and_split() {
-        let mut f = FilterSettings::default();
-        f.nrd.relax.prepass_radius = 7.25;
-        f.nrd.reblur.prepass_radius = 19.5;
-        assert_eq!(f.support_radii(), [7.25, 19.5]);
-        f.nrd.relax.anti_firefly = false;
-        assert_eq!(f.support_radii(), [-1., 19.5]);
-        f.nrd.relax.anti_firefly = true;
-        f.nrd.reblur.anti_firefly = false;
-        f.nrd.relax.prepass_radius = 0.;
-        assert_eq!(f.support_radii(), [0., -1.]);
-        f.nrd.reblur.anti_firefly = true;
-        f.nrd.common.split_screen = 0.5;
-        assert_eq!(f.support_radii(), [-1.; 2]);
-    }
-
     #[test]
     fn hybrid_denoisers_validate_linked_controls_and_preserve_signal_units() {
         let mut f = FilterSettings::default();

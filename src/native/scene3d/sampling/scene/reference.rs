@@ -510,19 +510,23 @@ impl GpuReferenceTracer {
             .environment
             .as_ref()
             .is_some_and(|sky| sky.cosine_mix == 0.);
-        let use_nrc = self.nrc.prepare(
-            self.nrc_requested
-                && local_path
-                && options.samples == 1
-                && self.caustics == 1
-                && !self.split
-                && self.lighting_quarters == 4
-                && sampling == super::PathSampling::Stratified
-                && input.frame_seeds.is_none(),
-            device,
-            size,
-            scene,
-        );
+        let use_nrc = self
+            .nrc
+            .prepare(
+                self.nrc_requested
+                    && local_path
+                    && options.samples == 1
+                    && self.caustics == 1
+                    && !self.split
+                    && self.lighting_quarters == 4
+                    && sampling == super::PathSampling::Stratified
+                    && input.frame_seeds.is_none(),
+                device,
+                size,
+                scene,
+                false,
+            )
+            .is_some();
         let probe = window.is_some_and(|w| w.probe);
         if probe {
             // A dedicated 1x1 tracer owns the entire record. Header and

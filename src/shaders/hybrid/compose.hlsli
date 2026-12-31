@@ -1,9 +1,9 @@
 float3 hy_reflection(uint2 p,HySurface m){
 #if HY_FILTERED
     [branch]if(hy_trace_specular(m) && m.depth<HY_NRD_RANGE) {
-        float3 rgb=hy_support_signal(p);
+        float3 rgb=hy_unpack_reblur(TI_LOAD(hy_filtered,p).rgb);
         if(all(isfinite(rgb)))
-            return hy_joint_support(p,m,max(0,rgb),HY_SPECULAR_SUPPORT)*max(0.025f,m.f0);
+            return max(0,rgb)*max(0.025f,m.f0);
     }
 #endif
     return TI_LOAD(resolved,p).rgb;
@@ -17,9 +17,6 @@ void hy_compose(uint2 p) {
         if(hy_mirror_demodulation(m)) {
             float2 factor=TI_LOAD(optical,p).zw;
             if(factor.x<0) {
-#if HY_FILTERED
-                reflection=hy_filter_mirror_receiver(p,m,factor.x,reflection);
-#endif
                 reflection*=hy_unpack_rgb(factor.y);
             }
         }

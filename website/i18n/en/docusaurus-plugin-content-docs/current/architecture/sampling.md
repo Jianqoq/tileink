@@ -52,7 +52,7 @@ Inspect reflections and transmission separately with `ViewMode::Reflections` and
 
 A sharp mirror can show a material with both a glossy finish and a diffuse base. With current-frame irradiance reuse enabled, the renderer samples both responses over successive draws. Each draw follows one direction. Diffuse lighting can be shared with matching surfaces, while each pixel keeps its own highlights.
 
-With indirect light and both NRD lighting filters active, Beauty can use an opaque diffuse surface behind a fully transmissive thin sheet to guide RELAX. The renderer restores the glass surface guides for REBLUR. This uses the existing denoisers and gives the two surfaces separate depth, normal and motion information. Layered glass, strong highlights and unsupported motion still use the optical path. Narrow highlights may remain noisy in motion.
+With indirect light and both NRD lighting filters active, Beauty can use an opaque diffuse surface behind a fully transmissive thin sheet to guide diffuse REBLUR. The renderer restores the glass surface guides for specular REBLUR. This uses the existing denoisers and gives the two surfaces separate depth, normal and motion information. Layered glass, strong highlights and unsupported motion still use the optical path. Narrow highlights may remain noisy in motion.
 
 With diffuse NRD enabled, the indirect pass blends in local samples according to projected probe size and sample coverage. After a history reset, Tileink TSR gradually increases the weight of previous frames on stationary surfaces. It constrains color to the current neighborhood and reduces history weight during camera motion.
 
@@ -60,19 +60,17 @@ Set `hybrid::Settings::adaptive_screen_probes` to opt in to experimental adaptiv
 
 Use `ViewMode::AmbientOcclusion` to inspect local occlusion. GTAO interleaves samples across a 5×5 neighborhood by default and combines occlusion values only on compatible normals and receiver planes. Set `filters.ao.radius` to zero to inspect unfiltered occlusion or `occlusion.radius` to zero to disable GTAO. Use `ViewMode::Indirect` to inspect indirect lighting interpolated on the receiving surface.
 
-`filters.local_probe_mix` defaults to off. Set it to `true` to restore the probe neighborhood prefilter before RELAX at the cost of additional neighboring samples. Toggling this setting restarts temporal accumulation.
-
 `restir_gi` selects the optional RTXDI ReSTIR GI preview for diffuse indirect lighting. Split RC is the default. When selecting ReSTIR GI, set `TILEINK_RTXDI_INCLUDE` to the Include directory of the local SDK and configure the bounce, history, and neighbor budgets. Enable `RestirGi::continuation_roulette` to trace fewer continuation rays for multi-segment candidates. Fewer samples can increase indirect lighting variance. The option is off by default.
 
-`orca_sharc` shares a seed pass between current-frame ORCA and persistent SHaRC. `nrc` uses the optional NVIDIA RTXGI NRC SDK and falls back to Split RC when the SDK is unavailable. Select one preview at a time.
+`orca_sharc` shares a seed pass between current-frame ORCA and persistent SHaRC. `nrc` uses the optional NVIDIA RTXGI NRC SDK and falls back to Split RC when the SDK is unavailable. ReSTIR GI also falls back to Split RC without the RTXDI headers or hardware traversal. Select one preview at a time and check `report()` for the active method.
 
 Select one reconstruction method. TSR accepts a per-axis scale of 50%–100%. DLSS offers DLAA, Quality, Balanced and Performance. FSR 3.1.4 offers Native AA, Quality, Balanced and Performance. Check `fsr_version` for the version reported by the active provider. It is empty when unavailable. Missing upscalers fall back to TSR. Diagnostic views run directly at output resolution.
 
 ### Denoising by signal
 
-Set `Settings.shadows`, `diffuse` and `specular` independently for the key light’s soft shadows, direct diffuse lighting and reflections. Each accepts `Denoiser::Off`, `Spatial` (the default) or `Nrd`. Hybrid denoising runs separately from final anti-aliasing and does not use RR.
+Set `Settings.shadows`, `diffuse` and `specular` independently for the key light’s soft shadows, direct diffuse lighting and reflections. Each accepts `Denoiser::Off` or `Nrd` (the default). Hybrid denoising runs separately from final anti-aliasing and does not use RR.
 
-Under `Settings.filters.nrd`, use `common` for shared controls, `sigma` for shadows, `relax` for direct diffuse lighting and `reblur` for reflections. The built-in spatial filters use `filters.shadow`, `direct`, `ao` and `reflection`. This example requests four RELAX iterations and sets a spatial fallback radius.
+Under `Settings.filters.nrd`, use `common` for shared controls, `sigma` for shadows, and `reblur` for diffuse and specular lighting. This example sets the REBLUR history limit.
 
 ```rust
 use tileink::scene3d::hybrid::{Denoiser, Settings};
@@ -81,16 +79,11 @@ let mut settings = Settings {
     diffuse: Denoiser::Nrd,
     ..Settings::default()
 };
-settings.filters.nrd.relax.iterations = 4;
-settings.filters.direct.radius = 2;
+settings.filters.nrd.reblur.history_frames = 36;
 settings.filters.validate()?;
 ```
 
-With cascaded indirect lighting and RELAX, `Settings.filters.nrd.relax.anti_firefly` also checks diffuse illumination beyond the shared probe footprint before applying albedo. This can attenuate small, real pools of diffuse light. It leaves the explicit specular and emission terms alone.
-
-With indirect lighting and both NRD filters active, rough opaque receivers can use nearby illumination to reduce color blotches before material colors are restored. Each signal uses its own `anti_firefly` switch and `prepass_radius`. A zero radius or NRD split screen bypasses this check. It preserves the center pixel's specular luminance and can soften small colored highlights.
-
-Custom NRD parameters require Tileink bridge ABI 5. If the library is missing or an older bridge cannot honor an override, only affected signals fall back to spatial filtering. Check `report()` for the active methods. Set `filters.nrd.common.split_screen = 0.5` to compare the input on the left with the output on the right for signals running NRD. Changing filter settings resets history.
+Diffuse REBLUR requires Tileink NRD bridge ABI 6. If the library is missing or an older bridge cannot honor an override, the affected signals use the current frame's samples. Check `report()` for the active methods. Set `filters.nrd.common.split_screen = 0.5` to compare the input on the left with the output on the right for signals running NRD. Changing filter settings resets history.
 
 ## GPU light transport
 

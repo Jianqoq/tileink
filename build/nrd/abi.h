@@ -116,4 +116,5 @@ static_assert(offsetof(FilterOptions, reblur) == 128);
 static_assert(offsetof(ReblurOptions, motion_only) == 109);
 
 enum Image : uint32_t { Motion, Normal, Depth, Signal, Filtered, ImageCount };
-enum class SignalType : uint32_t { Penumbra = 1, Specular = 2, Diffuse = 3 };
+// ABI 6 adds diffuse REBLUR without changing the resource or frame layout.
+enum class SignalType : uint32_t { Penumbra = 1, Specular = 2, DiffuseRelax = 3, DiffuseReblur = 4 };

@@ -35,6 +35,10 @@ use std::{
 #[path = "dxc/rtxdi_headers.rs"]
 mod rtxdi_headers;
 
+pub(crate) fn rtxdi_gi_available() -> bool {
+    rtxdi_headers::load().is_ok()
+}
+
 pub(crate) struct Compiled {
     pub(crate) bytes: Vec<u8>,
     pub(crate) key: String,
