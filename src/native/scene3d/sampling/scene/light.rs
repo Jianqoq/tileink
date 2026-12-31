@@ -188,6 +188,15 @@ pub(super) struct LightSet {
 }
 
 impl GpuLights {
+    pub(super) fn has_punctual_spots(&self) -> bool {
+        self.source.iter().any(|light| {
+            light.emission != [0.; 3]
+                && matches!(light.kind, LightKind::Spot { .. })
+                && light.radius == 0.
+                && light.smooth_spot.is_none_or(|[_, floor]| floor == 0.)
+        })
+    }
+
     pub(super) fn distant_only(&self, set: &LightSet) -> bool {
         set.mesh_ranges.is_empty() && self.directional_analytics()
     }

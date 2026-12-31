@@ -32,6 +32,7 @@ pub(super) struct Evaluation {
     pub has_closed_volumes: bool,
     pub has_transmission: bool,
     pub has_glass: bool,
+    pub has_refractive_interface: bool,
     pub has_dispersion: bool,
     pub has_thin_glass: bool,
     pub may_have_mirror: bool,
@@ -810,6 +811,12 @@ impl Evaluation {
                 .iter()
                 .any(|m| m.thickness > 0. && !m.open_interface),
             has_glass: materials.iter().any(|m| m.transmission != 0.),
+            has_refractive_interface: atlas.program.is_some()
+                || materials.iter().any(|m| {
+                    m.shader.is_some()
+                        || ((m.transmission != 0. || m.thickness > 0.)
+                            && (m.ior != 1. || m.dispersion_code() != 0.))
+                }),
             has_dispersion: materials
                 .iter()
                 .any(|m| m.dispersion_code() != 0. && m.thickness > 0.),

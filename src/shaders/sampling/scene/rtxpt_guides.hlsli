@@ -28,6 +28,9 @@ struct TiRtxptPlane {
     float travel, weight;
     uint branch;
     bool blocked,sky,directSky;
+#if TI_SCATTERING_GUIDES
+    float3 scattering;
+#endif
 };
 struct TiRtxptLobes {
     float3 diffuse, specular, reflection, transmission;
@@ -198,7 +201,19 @@ TiRtxptPlane ti_rtxpt_follow(TiHit start,TiLobes first,float3 incoming,
         }
         travel+=h.t;
         if(!isfinite(travel))break;
-        throughput*=ti_beer(ti_volume(media),h.t,true);
+        TiVolume medium=ti_volume(media);
+        float3 transmittance=ti_beer(medium,h.t,true);
+#if TI_SCATTERING_GUIDES
+        // For a straight ray in an index-matched medium, the probability
+        // of reaching the surface and that of scattering are distinct.
+        // Accumulate the latter in the guide walk, independent of the
+        // stochastic lighting path. PBRT (D82), Hofmann et al. (D101).
+        if(through && ratio==1 && medium.rate>0){
+            float3 scatterFraction=medium.rate/(medium.rate+medium.absorption);
+            result.scattering+=throughput*(1-transmittance)*scatterFraction*medium.albedo;
+        }
+#endif
+        throughput*=transmittance;
         if(!all(isfinite(throughput)) || !any(throughput>0))break;
         cone=ti_advance_cone(cone,h.t,spread,ratio);
 #if !TI_RESOLVE_AT_MATERIAL
@@ -381,6 +396,21 @@ void ti_rtxpt_guides(uint2 p,TiHit hit,float3 view,float4 m[16],TiLobes l,
         diffuse=w.x*diffuse+w.y*reflected.diffuse+w.z*transmitted.diffuse;
         specular=w.x*specular+w.y*reflected.specular+w.z*transmitted.specular;
     }
+#if TI_SCATTERING_GUIDES
+    // The transport signal is still combined. Weight the surface cues by
+    // the surviving surface reflectance relative to the volume's albedo.
+    // Isotropic scattering has no material normal or specular lobe.
+    float scatterShare=ti_rtxpt_mean(transmitted.scattering);
+    if(scatterShare>0 && behind && !mirror && !block && l.eta==1){
+        float surface=transmitted.weight*ti_rtxpt_mean(transmitted.diffuse+transmitted.specular)
+            +ti_rtxpt_mean(transmitted.stable);
+        float weight=scatterShare/(scatterShare+surface);
+        normal=lerp(normal,view,weight);
+        diffuse=lerp(diffuse,transmitted.scattering,weight);
+        specular*=1-weight;
+        rough=lerp(rough,1,weight);
+    }
+#endif
     if(block)rough*=0.2375f;
     if(rough>=0.25f)branch=0u;
     float tag=1;

@@ -552,6 +552,14 @@ float3 ti_reference(
         TiVolume v=ti_volume(media);
 #endif
         float distance=found?hit.t:3.402823466e38f;
+#if TI_VOLUME_SPOT
+        // Condition only the camera and specular segments. After a diffuse
+        // vertex or a phase sample the existing free-flight estimate is valid.
+        bool segmentSpot=atom && v.rate>0 && found && distance>0 && bounce<=settings.features.y;
+        if(segmentSpot)radiance+=beta*ti_volume_spot_direct(v,origin,-view,distance,p,bounce,index,ti_current_ior(media));
+#else
+        const bool segmentSpot=false;
+#endif
 #if TI_POINT_PROGRAM && !TI_PREPARE_GUIDES
         // Hit-driven invocations do not carry the camera origin through
         // the payload. Only the first segment needs its exact origin.
@@ -625,7 +633,7 @@ float3 ti_reference(
 #if TI_NEE_FEEDBACK
             ti_at_vertex(bounce,true);
 #endif
-            TiConnection c=ti_connect(hit,true,true,p,bounce,index,(TiLobes)0,0,0,ti_current_ior(media));
+            TiConnection c=ti_connect(hit,true,true,p,bounce,index,(TiLobes)0,0,0,ti_current_ior(media),segmentSpot);
             x.pdf=0.079577471546f;
             if(c.weight>0){
                 float3 direct=beta*x.pdf*ti_incident(c,x.pdf,v);

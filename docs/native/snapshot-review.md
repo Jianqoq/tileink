@@ -275,6 +275,10 @@ The direct distance and CDF ticket were both advancing linearly with the stratum
 
 DX12 and Vulkan passed the independent narrow-cone check and the single/double-scatter slab. Software and hardware DX12 pilot relative RMS were 1.954% before the stratification change (the single-light test does not depend on ticket order). The reverse-facing case stays black unless a nonzero floor is present. Both global/pooled shader variants compiled. Final DX12 / Vulkan beam MAE is 2.124 / 2.124, down from 2.589 / 2.589, with worst patches at 9 instead of 16. The soft shadow reached 2.053 / 2.053 and the control without fog remained 0.122. The new support test is geometric. No intensity or material multiplier changed.
 
+## Path fog beams
+
+At native 1080p, the Path snapshots reproduce a dark wall-floor edge in fog. [The D115 review](experiments/path-fog.md) records the HDR checkpoints, the existing Cycles comparisons, and the cost of retaining cone-conditioned volume sampling on camera and delta segments.
+
 ## Keeping the other lobe inside glass
 
 In the clear showcase the first set of overhead lights was visible. Other sets seen by Cycles were missing at the top and behind the first row. For instance the reference and Hybrid center column luminances at y=285 were 123 and 58. A closed box with a red light behind the eye and a green light behind the box isolates partial reflection independently of diffuse lighting, light picking or reconstruction. With air and index 1.5 at normal incidence the transmission AOV should have green (1−0.04)² after two events. At three it also needs red 0.04(1−0.04)². The previous linear reading was (0, 0.9216, 0) in both cases.

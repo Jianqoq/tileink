@@ -638,6 +638,10 @@ impl GpuReferenceTracer {
             prepare_guides: false,
             stratify_glass: self.rtxpt
                 && input.settings.mode == super::TransportMode::Path
+                // An index-matched fog boundary has no Fresnel choices.
+                && (palette.no_scattering
+                    || palette.has_refractive_interface
+                    || options.exterior_ior != 1.)
                 && !self.guiding
                 && !self.split
                 && !photons
@@ -661,6 +665,8 @@ impl GpuReferenceTracer {
             core_repeat: local_path && palette.core_repeat,
             simple_lobes: local_path && palette.core_maps && palette.simple_lobes,
             no_scattering: local_path && palette.core_maps && palette.no_scattering,
+            scattering_guides: self.rtxpt && palette.has_solids && !palette.no_scattering,
+            punctual_volume_spots: !palette.no_scattering && lights.has_punctual_spots(),
             linear_repeat,
             linear_page: false,
             rough_base,

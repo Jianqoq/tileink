@@ -139,6 +139,10 @@ TiEmitterRay ti_environment_draw(uint key,float2 u,float3 axis){
 }
 // The same direct-light proposal also weights an escaping BSDF sample.
 // Keep its sidedness even when a per-face material overrides the instance.
+#define TI_VOLUME_SPOT (TI_PUNCTUAL_VOLUME_SPOTS && !TI_NO_SCATTERING && !TI_OPEN_ONLY && !TI_SURFACE_ONLY \
+    && !TI_DISTANT && !TI_DIRECTIONAL_ANALYTICS && !TI_SKY_ONLY && !TI_POINT_PROGRAM \
+    && !TI_PREPARE_GUIDES && !TI_VCM && !TI_SHARC)
+
 struct TiConnection {
     TiEmitterRay ray;
     float weight,mass;
@@ -214,13 +218,25 @@ float3 ti_path_visibility(TiHit hit,uint2 face,TiEmitterRay ray,float3 departure
     return ti_light_visibility(hit.position,face,ray,departure);
 }
 #endif
-TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,uint key,float weight,float2 uv){
+#if TI_VOLUME_SPOT
+bool ti_volume_spot_has_cone(uint key){
+    float3 shape=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
+    return shape.x==0 && shape.z==0;
+}
+#endif
+
+TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,uint key,float weight,float2 uv,bool segmentSpot=false){
     TiConnection c=(TiConnection)0;
 #if TI_SKY_ONLY
     // Keep the original HDRI distribution, rotation, cosine mixture and MIS.
     const uint kind=6u;
 #else
     uint kind=uint(TI_LOAD(emitters,ti_emitter_at(key,0)).w);
+#endif
+#if TI_VOLUME_SPOT
+    // The independent segment estimator already covers this integrand.
+    // Skip its score as well as evaluating its emitter and visibility.
+    if(segmentSpot && kind==2u && ti_volume_spot_has_cone(key))return c;
 #endif
     c.mass=TI_RAW(17).x!=0u?rcp(weight):1;
 #if TI_NEE_FEEDBACK
@@ -257,7 +273,7 @@ TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,ui
     return c;
 }
 TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,uint frame,
-                           TiLobes lobes,float3 view,float3 departure,float exterior){
+                           TiLobes lobes,float3 view,float3 departure,float exterior,bool segmentSpot=false){
     if(settings.region.z==0u)return (TiConnection)0;
     // All candidates at this vertex use the same receiver and hemisphere.
 #if TI_DECODED_AXIS
@@ -316,7 +332,7 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #else
         uint key=ti_at_draw(choice,weight,screen,spatial);
 #endif
-        TiConnection candidate=ti_light_candidate(h,volume,transmit,axis,key,weight,surface);
+        TiConnection candidate=ti_light_candidate(h,volume,transmit,axis,key,weight,surface,segmentSpot);
         if(candidate.weight<=0)continue;
         TiEmitterRay ray=candidate.ray;
         float solid=ray.density>0?rcp(ray.density):
@@ -374,14 +390,14 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
 #if !TI_SINGLE_LIGHT
     if(settings.region.z>1u)key=ti_select_source(h.position,axis,u,weight);
 #endif
-    return ti_light_candidate(h,volume,transmit,axis,key,weight,uv);
+    return ti_light_candidate(h,volume,transmit,axis,key,weight,uv,segmentSpot);
 #endif
 }
 TiConnection ti_propose(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0,float exterior=1){
     return ti_propose_at(h,volume,transmit,p,depth,index,settings.region.w,lobes,view,departure,exterior);
 }
-TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0,float exterior=1){
-    TiConnection c=ti_propose(h,volume,transmit,p,depth,index,lobes,view,departure,exterior);
+TiConnection ti_connect(TiHit h,bool volume,bool transmit,uint2 p,uint depth,uint index,TiLobes lobes,float3 view,float3 departure=0,float exterior=1,bool segmentSpot=false){
+    TiConnection c=ti_propose_at(h,volume,transmit,p,depth,index,settings.region.w,lobes,view,departure,exterior,segmentSpot);
     if(c.weight>0){
         uint2 face=volume?uint2(~0u,~0u):uint2(h.obj,h.prim);
 #if TI_THIN_DIRECT
@@ -404,3 +420,57 @@ float3 ti_incident(TiConnection c,float pdf,TiVolume v){
 #endif
     return r.emission*factor*ti_beer(v,r.distance_to_light,true);
 }
+
+#if TI_VOLUME_SPOT
+// Condition the equiangular proposal on the light cone (D82, D102).
+// The separately sampled free flight still owns continuation and all other
+// direct-light sources. A point spot cannot also be hit by that continuation.
+float3 ti_volume_spot_direct(TiVolume fog,float3 o,float3 d,float len,
+                             uint2 pixel,uint bounce,uint index,float exterior){
+    if(settings.region.z==0u || !any(fog.albedo>0))return 0;
+    float inverseMass=1;
+    uint key=0;
+#if !TI_SINGLE_LIGHT
+    float2 ticket=ti_vertex_sample(pixel,settings.layout_info.x,0u,bounce,index,settings.region.w);
+    if(settings.region.z>1u)key=ti_select_source(o,0,ticket,inverseMass);
+#endif
+    if(TI_LOAD(emitters,ti_emitter_at(key,0)).w!=2 || !ti_volume_spot_has_cone(key))return 0;
+    float4 cone=TI_LOAD(emitters,ti_emitter_at(key,2));
+    float3 delta=TI_LOAD(emitters,ti_emitter_at(key,1)).xyz-o;
+    float t=dot(delta,d);
+    float3 radial=t*d-delta;
+    float r=length(radial);
+    float u=ti_vertex_sample(pixel,settings.layout_info.y,1u,bounce,index,settings.region.w).x;
+    float distance=u*len,inversePdf=len;
+    if(r>0){
+        float2 axis=float2(dot(radial/r,cone.xyz),dot(d,cone.xyz));
+        float disc=dot(axis,axis)-cone.w*cone.w;
+        if(disc<=0)return 0;
+        float lo=atan2(-t,r),hi=atan2(len-t,r);
+        float center=atan2(axis.y,axis.x);
+        float width=atan2(sqrt(disc),cone.w);
+        if(hi>lo){
+            float start=max(lo,center-width),end=min(hi,center+width);
+            if(end<=start)return 0;
+            distance=clamp(t+r*tan(lerp(start,end,u)),0,len);
+            inversePdf=(end-start)*(r*r+(distance-t)*(distance-t))/r;
+        }
+    }
+    TiHit hit=(TiHit)0;
+    hit.position=o+distance*d;
+    TiConnection c=(TiConnection)0;
+    c.ray=ti_light_ray(key,2u,hit.position,0);
+    if(!(c.ray.distance_to_light>0 && c.ray.cone>0))return 0;
+    c.weight=inverseMass;
+#if TI_CONNECTION_PROFILE
+    c.id=uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
+#endif
+#if TI_THIN_DIRECT
+    c.ray.emission*=ti_path_visibility(hit,~0u,c.ray,0,exterior);
+#else
+    c.weight*=ti_light_visibility(hit.position,~0u,c.ray,0);
+#endif
+    const float phase=0.079577471546f;
+    return ti_incident(c,phase,fog)*ti_beer(fog,distance,true)*fog.albedo*(phase*fog.rate*inversePdf);
+}
+#endif

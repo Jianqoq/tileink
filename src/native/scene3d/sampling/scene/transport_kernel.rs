@@ -135,6 +135,8 @@ pub(super) struct Features {
     pub core_repeat: bool,
     pub simple_lobes: bool,
     pub no_scattering: bool,
+    pub scattering_guides: bool,
+    pub punctual_volume_spots: bool,
     pub linear_repeat: bool,
     pub linear_page: bool,
     pub rough_base: bool,
@@ -635,6 +637,8 @@ pub(super) fn kernel(
         core_repeat,
         simple_lobes,
         no_scattering,
+        scattering_guides,
+        punctual_volume_spots,
         linear_repeat,
         linear_page,
         rough_base,
@@ -929,6 +933,12 @@ pub(super) fn kernel(
     }
     if no_scattering {
         specialization.push_str("#define TI_NO_SCATTERING 1\n");
+    }
+    if rtxpt && scattering_guides {
+        specialization.push_str("#define TI_SCATTERING_GUIDES 1\n");
+    }
+    if punctual_volume_spots {
+        specialization.push_str("#define TI_PUNCTUAL_VOLUME_SPOTS 1\n");
     }
     if core_repeat {
         specialization.push_str("#define TI_CORE_REPEAT 1\n");
@@ -1254,6 +1264,8 @@ mod tests {
             core_repeat: false,
             simple_lobes: false,
             no_scattering: false,
+            scattering_guides: false,
+            punctual_volume_spots: false,
             linear_repeat: false,
             linear_page: false,
             rough_base: false,
