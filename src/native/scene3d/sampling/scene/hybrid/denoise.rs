@@ -12,8 +12,9 @@ use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct Filters {
-    request: [bool; 3],
+    request: [Option<Signal>; 3],
     sessions: [Option<Rc<Session>>; 3],
+    checkerboard: bool,
     guides: Option<Box<Images>>,
     last: Option<Camera>,
 }
@@ -33,6 +34,7 @@ pub(super) struct Bindings {
     current: Camera,
     previous: Camera,
     index: u32,
+    checkerboard_phase: u32,
     sun: [f32; 3],
     filters: super::NrdSettings,
 }
@@ -47,7 +49,11 @@ impl Filters {
     ) -> Result<[Denoiser; 3]> {
         let settings = frame.settings;
         let mut requested = [settings.shadows, settings.specular, settings.diffuse];
-        if !noisy_direct {
+        let checkerboard = settings.nrc.is_some_and(|nrc| nrc.checkerboard)
+            && settings.view == super::ViewMode::Beauty
+            && size[0] >= 2
+            && nrd_sdk::available(Signal::DiffuseCheckerboard, &settings.filters.nrd);
+        if !noisy_direct && !checkerboard {
             requested[2] = Denoiser::Off;
         }
         if frame.key.is_none() || settings.direct.angular_radius <= 0. {
@@ -57,19 +63,31 @@ impl Filters {
             requested[1] = Denoiser::Off;
         }
         let ctx = &device.context;
-        for (i, signal) in [Signal::Penumbra, Signal::Specular, Signal::Diffuse]
+        let diffuse = if checkerboard {
+            Signal::DiffuseCheckerboard
+        } else {
+            Signal::Diffuse
+        };
+        for (i, signal) in [Signal::Penumbra, Signal::Specular, diffuse]
             .into_iter()
             .enumerate()
         {
-            let enable =
-                requested[i].requests_nrd() && nrd_sdk::available(signal, &settings.filters.nrd);
-            if enable != self.request[i] {
-                self.request[i] = enable;
-                self.sessions[i] = if enable {
-                    Session::denoise(ctx, size, signal)
-                } else {
-                    None
-                };
+            let request = (requested[i].requests_nrd()
+                && nrd_sdk::available(signal, &settings.filters.nrd))
+            .then_some(signal);
+            if request != self.request[i] {
+                self.request[i] = request;
+                self.sessions[i] = request.and_then(|signal| Session::denoise(ctx, size, signal));
+                if i == 2 {
+                    self.checkerboard =
+                        request == Some(Signal::DiffuseCheckerboard) && self.sessions[i].is_some();
+                }
+                if noisy_direct
+                    && request == Some(Signal::DiffuseCheckerboard)
+                    && !self.checkerboard
+                {
+                    self.sessions[i] = Session::denoise(ctx, size, Signal::Diffuse);
+                }
                 self.last = None;
             }
             requested[i] = if self.sessions[i].is_some() {
@@ -97,6 +115,10 @@ impl Filters {
             }));
         }
         Ok(requested)
+    }
+
+    pub const fn checkerboard(&self) -> bool {
+        self.checkerboard
     }
 
     pub fn bytes(&self) -> u64 {
@@ -136,6 +158,7 @@ impl Filters {
             current,
             previous: previous.unwrap_or(current),
             index: if previous.is_some() { input.index } else { 0 },
+            checkerboard_phase: input.index & 1,
             sun: sun.to_array(),
             filters: input.settings.filters.nrd,
         }))
@@ -150,7 +173,7 @@ impl Filters {
         let index = match signal {
             Signal::Penumbra => 0,
             Signal::Specular => 1,
-            Signal::Diffuse => 2,
+            Signal::Diffuse | Signal::DiffuseCheckerboard => 2,
         };
         let (Some(t), Some(session)) = (targets, &self.sessions[index]) else {
             return Ok(None);
@@ -165,6 +188,7 @@ impl Filters {
                     sun: t.sun,
                     index: t.index,
                     filters: t.filters,
+                    checkerboard_phase: t.checkerboard_phase,
                 })),
                 images: Box::new([motion.0, normal.0, z.0, t.input.0, t.output.0]),
             })

@@ -1,6 +1,6 @@
 // The optional NVIDIA RTXGI bridge learns the non-emissive suffix at the
 // first indirect diffuse hit, following Müller et al. (2021).
-void hy_trace_nrc(uint2 p) {
+void hy_trace_nrc_sample(uint2 p) {
     nrc_records[p]=0;
     HySurface receiver=hy_load(gbuf,p);
     if(receiver.live<=0 || receiver.transmit>0 || !any(hy_diffuse(receiver)>0)){
@@ -52,4 +52,24 @@ void hy_trace_nrc(uint2 p) {
         m=hy_decode(hit,-d,false,cone.x);
     }
     TI_STORE(p,float4(hy_clean(sum),distance));
+}
+
+void hy_trace_nrc(uint2 p) {
+#if HY_NRC_CHECKERBOARD
+    uint2 selected=hy_nrc_checker_pixel(p);
+    if(selected.x<HY_SIZE.x)hy_trace_nrc_sample(selected);
+    uint2 omitted=uint2(selected.x^1u,selected.y);
+    if(omitted.x>=HY_SIZE.x)return;
+    // Keep every original training seed. The raw composition outside the
+    // NRD range still requires its own full-rate sample.
+    if(all(omitted==ti_nrc_seed(omitted/8u,HY_SIZE,HY_FRAME))
+        || hy_load(gbuf,omitted).depth>=HY_NRD_RANGE) {
+        hy_trace_nrc_sample(omitted);
+    }else{
+        nrc_records[omitted]=0;
+        TI_STORE(omitted,0);
+    }
+#else
+    hy_trace_nrc_sample(p);
+#endif
 }

@@ -103,6 +103,7 @@ impl FrontProbes {
 pub(super) struct LightingTypes {
     pub pixel_gi: bool,
     pub nrc_signal: bool,
+    pub nrc_checkerboard: bool,
     pub gi_continuation_roulette: bool,
     pub proposals: Proposals,
     pub storage: SurfaceLayout,
@@ -159,6 +160,8 @@ impl LightingTypes {
                 pass,
                 Pass::Base { indirect: true, .. } | Pass::DiffuseSignal
             );
+        types.nrc_checkerboard =
+            self.nrc_checkerboard && matches!(pass, Pass::NrcTrace | Pass::DiffuseSignal);
         types.gi_continuation_roulette &= matches!(pass, Pass::RestirGi | Pass::RestirGiCandidate);
         types.enclosed &=
             surfaces && !pass.restir_gi() && !matches!(pass, Pass::OrcaSharc(_) | Pass::NrcTrace);
@@ -226,6 +229,9 @@ impl LightingTypes {
     }
 
     fn define(self, header: &mut String) {
+        if self.nrc_checkerboard {
+            header.push_str("#define HY_NRC_CHECKERBOARD 1\n");
+        }
         if self.nrc_signal {
             header.push_str("#define HY_NRC_GATHER 1\n");
         }
@@ -977,7 +983,9 @@ fn build(
     if matches!(pass, Pass::Guides(_) | Pass::Reconstructed) {
         header.push_str(shader!("guides"));
     }
-    let bounds = if pass == Pass::OrcaSharc(true) {
+    let bounds = if types.nrc_checkerboard {
+        "uint2((HY_SIZE.x+1u)/2u,HY_SIZE.y)"
+    } else if pass == Pass::OrcaSharc(true) {
         "gi_options.Load2(20u)"
     } else if pass == Pass::LocalSamples {
         // All lanes of the last group participate in the area reduction.
@@ -1171,6 +1179,33 @@ mod tests {
                 .resource_names(restir)
                 .contains(&"optical")
         );
+    }
+
+    #[test]
+    fn hybrid_nrc_checkerboard_limits_specialization_to_trace_and_pack() {
+        let full = LightingTypes {
+            pixel_gi: true,
+            nrc_signal: true,
+            ..Default::default()
+        };
+        let half = LightingTypes {
+            nrc_checkerboard: true,
+            ..full
+        };
+        let scene = Layout {
+            meshes: 2,
+            ..Default::default()
+        };
+        for pass in [Pass::NrcTrace, Pass::DiffuseSignal, Pass::Compose(true)] {
+            let types = half.for_pass(pass);
+            if matches!(pass, Pass::NrcTrace | Pass::DiffuseSignal) {
+                assert!(types.nrc_checkerboard);
+                let kernel = build(pass, [9, 13], scene, None, types).unwrap();
+                check(&kernel, pass.function().1);
+            } else {
+                assert!(types == full.for_pass(pass));
+            }
+        }
     }
 
     #[test]

@@ -77,6 +77,101 @@ Lumenfold 在 F7 的「间接光」中保留 Split RC，新增 ReSTIR GI、NVIDI
 
 NVIDIA NRD 4.18.0 把发射密度和降噪的处理分辨率列作独立控制。它支持棋盘格发射并在全分辨率降噪，也支持低分辨率降噪结合全分辨率的引导重建。NVIDIA 的 Vulkan 示例为便于阅读同时追踪漫射与镜面完整输入，生产建议用分层概率在预算内选择一个光瓣。逐像素独立探针是 Tileink 对此输入路径的选择。Freeman、Sannikov 和 Pitt-Francis 的 Split RC v2 通过可见表面发射、稀疏世界空间探针和区间合并计算间接光，并展示单帧及时间累积两种模式。Jack Tollenaar 说明减少发射可提速，代价包括更慢的累积及拖影。Tileink 以前在 Bistro 移动中尝试过稀疏发射，实测省时但窗边亮斑回归，默认继续采用当前策略。 [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#iq-vs-performance-tracing-and-denoising-resolution) · [Martin-Karl Lefrançois、Mathias Heyer，NVIDIA Vulkan 示例](https://github.com/nvpro-samples/vk_denoise_nrd/blob/main/README.md#splitting-diffuse-and-specular-signals) · [Split RC v2](https://arxiv.org/abs/2607.20384v2) · [Tollenaar](https://www.jacktollenaar.top/articles/split-rc.html#lowering-ray-count) · [Bistro 对照](bistro-render-graph-timing.md#自适应屏幕采样与级联区间重建)
 
+## NRC 运行时的降噪开销
+
+基于 `ee21bce35` 的渲染器和 `f99df03` 的 Lumenfold，与前述实机四档测试保持同一机位、RTX 4090／621.47、原生 1080p Vulkan、6 区块、239,408 个三角形、固定曝光和 TSR。实际启用 RTXGI NRC 0.16.0，沿用默认反弹和训练预算。仅在隔离客户端加上阶段计时。对照三路 NRD、仅关闭漫射和三路全关，每档载入后取第二组 120 帧的客户端数据，GPU 取最后 120 帧。图像采用同一稳定段截图。三档均确认实际运行 NRC，跳过 Split RC 的探针及合并阶段。
+
+GPU 时间戳的 NRC 追踪包括到间接命中、材质求值和准备训练或查询记录。SDK 阶段包括桥内记录、训练、查询和输出合成，不能将该组完全视为 Tensor 核执行时间。接口的阶段定义见 NVIDIA RTX 团队的 [RTXGI 2.9 NRC Guide，步骤 6–7](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-6-query-and-train)。本次使用现有桥和帧图标记，没有改 SDK 及光照算法。
+
+| 每帧平均 GPU 耗时 | 三路 NRD | 仅关漫射 | 三路全关 |
+| --- | ---: | ---: | ---: |
+| NRC 追踪 | 0.671 ms | 0.674 ms | 0.645 ms |
+| NRC SDK 更新、查询与解析 | 0.992 ms | 0.960 ms | 0.999 ms |
+| 漫射打包与 REBLUR | 0.592 ms | — | — |
+| SIGMA 与镜面降噪阶段 | 0.836 ms | 0.848 ms | — |
+| 反射、折射追踪与解析 | 1.315 ms | 1.334 ms | 2.621 ms |
+| GPU 整帧 / P95 | 6.989 / 7.300 ms | 6.374 / 6.707 ms | 6.757 / 7.043 ms |
+| 客户端 FPS / P95 | 135.30 / 8.58 ms | 148.52 / 7.63 ms | 140.05 / 8.22 ms |
+| 设备显存读数 | 2793 MiB | 2681 MiB | 2470 MiB |
+
+三路都开时 NRC 合计 1.663 ms，占 GPU 帧时约 24%。关漫射省 0.615 ms，NRC 合计只变 0.029 ms。三路全关时，镜面无命中距离重建的像素会改为完整密度追踪。从仅关漫射切到三路全关，光学组增加 1.287 ms，超过省掉的 0.848 ms 阴影和镜面降噪阶段。池沿和地面的颗粒在关闭漫射后可见，三路全关还露出池沿较明显的镜面亮点。最快的诊断档仍超过 180 FPS 的 5.56 ms 整帧预算，继续保留原默认。
+
+原始日志、截图和裁切图保存于本机 `artifact/lumenfold-three-gi`，分别为 `profile-{all-nrd,diffuse-off,all-off}-nrc.log`、同名 PNG 和 `nrc-denoising-detail.png`。
+
+## 全开 NRD 时的 TSR 内部尺寸
+
+用上述相同的庭院机位、曝光、6 区块、RTX 4090／621.47 和 Vulkan，重新启动两次生产构建。基线为 Tileink `ee21bce35` 和 Lumenfold `f99df03`。只用隔离实例已有的 TSR 自定义比例，将内部宽高从 100% 改为 85%。两次的输出仍为 1920 × 1080，无插帧。帧报告均确认 NRC、SIGMA 和两路 REBLUR 实际开启，硬件求交和 239,408 个三角形保持一致。第二组 120 帧用于游戏计时，GPU 记录取最后 120 帧。这轮用于验证完整 NRD 配置下的 180 FPS 目标，未改变渲染算法。
+
+| TSR 内部尺寸 | 游戏 FPS | 游戏 P95 | GPU 均值 | GPU P95 | 设备显存 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100% · 1920 × 1080 | 138.95 | 8.24 ms | 6.824 ms | 7.140 ms | 2795 MiB |
+| 85% · 1632 × 918 | 181.72 | 6.34 ms | 5.228 ms | 5.562 ms | 2381 MiB |
+
+85% 档两组分别为 180.82 和 181.72 FPS。内部像素减少 27.75%，同时减少首交、光照、NRD 等阶段的工作。第二组平均游戏帧间隔减少 1.694 ms，GPU 均值减少 1.596 ms。游戏 P95 高于 5.56 ms，仍有一部分帧超过 180 FPS 对应的帧间隔。检查等像素裁切时，顶棚纹路略软，池沿高光和轮廓仍可见。两个裁区相对原生图的 RGB8 平均绝对通道差分别为 2.19 和 1.64，包含采样变化和重建差异。固定机位结果只覆盖静态画面。颜色、运动中的稳定性和场景泛化需要各自验证。
+
+原先庭院的 183.88 FPS 来自 Split RC、内置空间滤波和原生 TSR。当前 NRC 与原生三路 NRD 的平均游戏帧间隔为 7.197 ms，距离 5.556 ms 仍需省 1.641 ms。上一节的阶段数据表明，NRC 追踪及 SDK 处理约 1.66 ms，NRD 相关阶段约 1.43 ms，反射折射追踪与解析约 1.32 ms。这些是带阶段计时的独立采样窗口。NRC 只替换间接光分支，当前仍从每个符合条件的接收像素追踪漫射首跳，再为命中的有效漫射表面生成查询。训练种子为每 8 × 8 一条。
+
+原生输出仍有两个可独立试验的参数。先在保留 SIGMA 和镜面分辨率的条件下验证减少漫射样本，检查 NRC 首跳和查询数是否实际下降。官方 REBLUR 棋盘格需按约定打包采样和正确的命中距离。当前漫射会话还接收局部灯的信号，因此独立的 GI 稀疏化需要验证直接光的输入有效性和细阴影。再验证漫射 NRD 单独使用较小的处理尺寸，以及用全尺寸深度、法线和材质边界重建。两项都要核对池沿、格栅和相机运动中的噪声与历史。训练种子密度可单独控制，稳态收益需先分拆 SDK 训练和查询成本。以上是候选，未计入已证实的性能。 [NVIDIA RTX 团队，NRD 4.18.0 的采样及降噪分辨率](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#iq-vs-performance-tracing-and-denoising-resolution) · [NVIDIA RTX 团队，RTXGI 2.9 NRC Guide 的查询、训练和解析职责](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-6-query-and-train)
+
+原始日志和截图为本机 `artifact/lumenfold-three-gi/budget-{100,85}-nrc.{log,png}`，等像素裁切对照为 `nrc-budget-compare.png`。隔离实例的临时脚本为 `run-nrc-budget.ps1`。用户的游戏设置未参与修改。
+
+## 原生 DLAA 与反射粗糙度上限
+
+同一生产构建和庭院改用 NVIDIA DLAA，运行库文件版本 310.9.16.0。两档实际报告为 `SuperResolution(Dlaa)`，NRC、SIGMA、漫射 REBLUR 和镜面 REBLUR 全部启用。反射采样率 25%，内部和输出尺寸均为 1920 × 1080。只改变已暴露的 `reflect_rough`，从 0.85 降到 0.80。Lumenfold 的基础不透明方块粗糙度为 0.82，玻璃和水的基础值为 0.04、0.065。这一档可以检查庭院大面积粗糙接收面的专用反射开销。超出阈值的表面保留直接镜面照明，额外反射射线跳过。上限分流也见 Epic Games 的 UE 5.9 指南。本次沿用 Tileink 已有实现。 [Epic Games，Lumen 反射粗糙度阈值](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine#lumen-reflection-roughness-threshold)
+
+| 最大反射粗糙度 | 游戏 FPS | 游戏 P95 | GPU 均值 | GPU P95 | 设备显存 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.85（默认） | 131.92 | 8.65 ms | 7.175 ms | 7.606 ms | 2931 MiB |
+| 0.80 | 153.02 | 7.49 ms | 6.164 ms | 6.422 ms | 2929 MiB |
+
+0.80 档节省 1.011 ms GPU 时间，距 180 FPS 的平均游戏帧间隔还差 0.98 ms。等像素裁切中玻璃轮廓保持，池沿顶面和地砖出现更明显的细颗粒。玻璃与灯裁区以及池沿与地砖裁区相对 0.85 的 RGB8 平均绝对通道差分别为 1.41、5.99，两处 P95 分别为 5、20。整图第一人称皮肤随离线会话变化，裁区不包含手部。此档作为手动性能取舍，默认仍为 0.85。未验证运动、其他资源包和其他场景。原始日志与截图为 `budget-dlaa-nrc.{log,png}` 和 `budget-dlaa-rough80-nrc.{log,png}`，对照为 `nrc-dlaa-roughness-compare.png`，均在本机上述产物目录。
+
+## NRC 漫射棋盘格
+
+以 Tileink `ee21bce35` 和 Lumenfold `f99df03` 为基线，使用同一个候选构建与支持棋盘格的 NRD ABI 7 对照 100% 和 50%。RTX 4090／621.47、硬件求交、原生 1920 × 1080 DLAA、反射粗糙度上限 0.85 和 25% 反射采样下限。庭院用 Vulkan、相同的 6 区块、曝光和 239,408 个三角形，确认 SIGMA、漫射与镜面 REBLUR 都实际开启。Bistro 使用既有 Outside 固定机位、曝光、六个光学事件和 191,446 个 OMM 三角形，DX12 自动加载 Agility 620 与 DXC 1.8.2502.8。有漫射及镜面 REBLUR，场景未提供单独的主方向灯，SIGMA 实际为 Off。Bistro 取 60 帧预热后的 120 帧 GPU 时间，庭院取第二组游戏 120 帧和最后 120 帧的 GPU 时间。
+
+Tileink 独立实现了相位坐标、紧凑派发和信号打包。半宽派发计算相邻两个像素中匹配相位的一点，隔帧换相位。保留每个原训练种子，NRD 作用范围外也保留完整采样。SDK 的查询记录和最终输出仍在全尺寸布局中。局部灯仍逐像素计算，REBLUR 以全尺寸几何和运动引导重建含该漫射直接光和 NRC 的紧凑输入。档位默认 100%，在旧桥、没有漫射 REBLUR 或非 Beauty 视图时实际继续全率。棋盘格在 NVIDIA 原版的 NRD 4.18 中实现，此处直接调用 SDK。 [NVIDIA RTX 团队，NRD 4.18.0 棋盘格信号](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#iq-vs-performance-tracing-and-denoising-resolution) · [相位和输入协议](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/Include/NRDSettings.h)
+
+| 场景与口径 | 100% | 50% |
+| --- | ---: | ---: |
+| 庭院客户端 FPS | 132.40 | 133.85 |
+| 庭院客户端 P95 | 8.65 ms | 8.52 ms |
+| 庭院 GPU 均值 / P95 | 7.138 / 7.439 ms | 7.038 / 7.333 ms |
+| 庭院设备显存 | 2929 MiB | 2971 MiB |
+| Bistro GPU FPS | 67.60 | 68.33 |
+| Bistro GPU P95 | 16.532 ms | 16.510 ms |
+| Bistro 设备显存峰值 | 5771.0 MiB | 5784.9 MiB |
+
+庭院 GPU 均值省 0.100 ms，离 180 FPS 的客户端预算还差约 1.92 ms。Bistro 固定机位整图与 100% 的平均 RGB8 通道差是 1.58，P95 为 5。菜单、柱脚和门口局部阴影仍可见。该差值衡量两个实时档位之间的采样和重建变化。固定机位的游戏图和 Bistro 输出分别是 `nrc-checkerboard-courtyard.png` 和 `nrc-checkerboard-bistro.png`，原始日志与图保存在本机 `artifact/lumenfold-three-gi`。
+
+在 0.85 档加入阶段时间戳单独复测。GPU 整帧 7.347 → 7.243 ms。NRC 追踪阶段 0.654 → 0.768 ms，SDK 更新与查询阶段 0.989 → 0.821 ms，漫射打包和 REBLUR 合计 0.617 → 0.562 ms。GI 追踪派发宽度减半，仍需处理每格训练种子及未采样像素的记录。这次的时间戳显示省下的工作主要落在 SDK 阶段；追踪反而增加 0.114 ms。该阶段尚无单独的射线数、寄存器或波前分歧计数。带时间戳日志为 `checker-profile-{0,1}-nrc.log`，前面的 FPS 采用普通构建。
+
+早期隔离桥构建在受限 MSBuild 子进程启动处停住，改用本机编译后完成。Bistro 第一次启动的独立回放未找到本机 DXC，没有产生计时。将已经安装的编译器放到回放程序的自动发现目录后再测，两个档使用同一套依赖。首次运动采集误用了含实体测试墙的轨迹场景，该数据不进入原庭院的画质判断。
+
+### 运动与灯旁亮度波动
+
+回到同一 239,408 三角形庭院。保持原生 DLAA、三路 NRD、反射上限和曝光，分别取 100%、50% 和 100% 绕过网络预测的 120 个连续帧。每次在世界渲染 240 帧后开始，同一轨迹先固定 24 帧，再横移最多 0.9 个方块，前后移动最多 1.5 个方块。无预测诊断在隔离构建把训练预热设为支持的 4096 帧，采集期间执行原有漫射后缀求值，仍维持 SDK 会话，直接光与降噪设置一致。初次用超界预热数被设置校验拒绝，修正后再采。逐帧读回与性能短测分开。
+
+固定机位在玻璃、发光块与周围墙面、池沿和阴影的裁区，三档相邻帧显示亮度差的 P99 分别约 0.93、1.00 和 0.79 个 RGB8 亮度级，三个裁区都没有超过 12 级的单像素跳变。运动段同机位配对的亮度差均值，50% 相对 100% 在玻璃灯区约 0.73 级，在池沿和地面阴影约 0.86 级。对两个档位的同帧差作相邻帧差分，固定偏色在计算中抵消，两个裁区的差分绝对值 P95 分别约 0.93、1.00 级。抽查画面保留了池沿细阴影，未观察到新出现的明显颗粒或闪斑。
+
+玻璃上部在前后移约 1.5 个方块时出现宽亮带和反光变软。无预测对照在同一机位、同一阶段也出现，因此该变化可由网络预测之外的光学或重建环节产生。固定取景未复现用户描述的灯旁突然亮斑，暂无依据将其归因于 NRC 训练或 Tileink 的某一段实现。NRC 论文说明训练和查询估计间接辐射，Tileink 的合成另外保留独立的直接光、自发光及镜面分量。 [Thomas Müller、Fabrice Rousselle、Jan Novák、Alexander Keller，Real-Time Neural Radiance Caching for Path Tracing，2021](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/) · [NVIDIA RTXGI 2.9 NRC Guide](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-6-query-and-train)
+
+连续帧对照为本机 `nrc-checkerboard-motion.webp`（慢放）、`nrc-checkerboard-motion.png`（等像素裁切）、`nrc-checkerboard-motion-metrics.json` 和 `nrc-checkerboard-motion-aligned.json`。
+
+### 反射粗糙度上限 0.80 的复测
+
+按修正后的配置将最大反射粗糙度设为 0.80，继续使用原生 1080p DLAA 和 NRC。庭院的两个档位都实际开启 SIGMA 和两路 REBLUR。游戏先完成两个固定机位计时窗口，再从第 450 帧开始读回同一条 120 帧轨迹。表内庭院 FPS 和 P95 来自读回前的第二个 120 帧窗口。Bistro 沿用上面的 DX12 静态配置和 120 帧 GPU 计时，没有单独的主方向灯，保留两路 REBLUR。现有的 `Reflections::max_roughness` 和 `NrcGi::checkerboard` 被独立控制，其他参数按前面的配置。
+
+| 场景、反射上限 | 100% FPS / P95 | 50% FPS / P95 |
+| --- | ---: | ---: |
+| 庭院 Vulkan，0.80 | 150.74 / 7.88 ms | 156.21 / 7.31 ms |
+| Bistro DX12，0.80（GPU） | 67.88 / 16.568 ms | 67.12 / 16.505 ms |
+| Bistro DX12，0.85（GPU） | 67.60 / 16.532 ms | 68.33 / 16.510 ms |
+
+庭院 50% 档平均帧间隔为 6.402 ms，距 180 FPS 仍差 0.846 ms。Bistro 单独改 0.80 时，整图平均绝对通道差为 0.42 个 RGB8 级，P95 为 1；车身、街面、橱窗及菜单局部裁区的平均差为 0.14–0.40 级。随后打开棋盘格，和 0.80 全率图的平均全图差为 1.59，P95 为 5。车身反光和菜单脚下细阴影在静态图中仍清楚。此阈值只会使粗糙度超出上限的表面跳过专用反射追踪；不同场景的收益取决于这部分接收面的覆盖与光路。 [Epic Games，UE 5.9 Lumen 反射预算说明](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine#lumen-reflection-roughness-threshold)
+
+0.80 下仍有池沿颗粒，100% 和 50% 的运动裁区都能看到。三个静止裁区的相邻帧亮度差 P99 均约 1 个显示亮度级，依然没有超过 12 级的像素跳变。前后移动的玻璃亮带在全率、50% 及绕过预测的三档同样出现。Bistro 静态对照保存在本机 `nrc-rough80-bistro.png`，庭院逐帧等像素对照和慢放为 `nrc-checkerboard-rough80-motion.png` 和 `nrc-checkerboard-rough80-motion.webp`。Bistro 的运动泛化不在这次取样范围内。
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)

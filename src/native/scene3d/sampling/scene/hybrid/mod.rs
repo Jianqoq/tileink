@@ -56,6 +56,8 @@ pub struct Report {
     pub orca_sharc: bool,
     /// The NVIDIA neural cache was available and recorded for this frame.
     pub nrc: bool,
+    /// Alternating diffuse NRC samples are active for this frame.
+    pub nrc_checkerboard: bool,
     pub anti_aliasing: AntiAliasing,
     /// Active upscaler provider (major, minor, patch). Absent for other
     /// modes and when the provider does not identify its version.
@@ -429,6 +431,7 @@ impl Renderer {
             restir_gi: effective.restir_gi.is_some(),
             orca_sharc: settings.orca_sharc.is_some(),
             nrc: effective.nrc.is_some(),
+            nrc_checkerboard: state.render.nrc_checkerboard(),
             anti_aliasing: state.render.anti_aliasing(),
             fsr_version: state.render.fsr_version(),
         });

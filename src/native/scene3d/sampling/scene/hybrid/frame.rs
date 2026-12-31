@@ -163,7 +163,11 @@ impl Frame<'_> {
         let mut args = vec![self.config, self.raw];
         args.extend_from_slice(inputs);
         args.extend(filter);
-        b.record(self.programs.get(pass, self.size, self.scene, None)?, &args)?;
+        let mut extent = self.size;
+        if self.programs.types.for_pass(pass).nrc_checkerboard {
+            extent[0] = extent[0].div_ceil(2);
+        }
+        b.record(self.programs.get(pass, extent, self.scene, None)?, &args)?;
         Ok(())
     }
     pub(super) fn run(
@@ -214,7 +218,9 @@ impl Frame<'_> {
         }
         let out = b.overwrite_texture(output)?;
         args.push(out);
-        let extent = if pass == Pass::LocalSamples {
+        let extent = if types.nrc_checkerboard {
+            [self.size[0].div_ceil(2), self.size[1]]
+        } else if pass == Pass::LocalSamples {
             super::emitters::STRATA_SIZE
         } else if matches!(
             pass,
@@ -564,6 +570,10 @@ impl Lighting {
         self.programs.types.adaptive_screen_probes
     }
 
+    pub const fn nrc_checkerboard(&self) -> bool {
+        self.filters.checkerboard()
+    }
+
     pub fn run(
         &mut self,
         input: &Input<'_>,
@@ -597,6 +607,7 @@ impl Lighting {
         self.programs.types = LightingTypes {
             pixel_gi: settings.pixel_gi(),
             nrc_signal: settings.nrc.is_some(),
+            nrc_checkerboard: false,
             gi_continuation_roulette: settings
                 .restir_gi
                 .is_some_and(|gi| gi.continuation_roulette && gi.bounces > 1),
@@ -709,6 +720,7 @@ impl Lighting {
         self.active =
             self.filters
                 .configure(device, size, input, set.active != 0 && !single_delta)?;
+        self.programs.types.nrc_checkerboard = self.filters.checkerboard();
         let (local_emitters, primary_emitters) = if self.active[1] == Denoiser::Nrd
             && self.active[2] == Denoiser::Nrd
             && settings.view == super::ViewMode::Beauty

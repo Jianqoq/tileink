@@ -40,6 +40,9 @@ struct Context {
         case SignalType::Specular: method = nrd::Denoiser::REBLUR_SPECULAR; break;
         case SignalType::DiffuseRelax: method = nrd::Denoiser::RELAX_DIFFUSE; break;
         case SignalType::DiffuseReblur: method = nrd::Denoiser::REBLUR_DIFFUSE; break;
+#if TILEINK_NRD_CHECKERBOARD
+        case SignalType::DiffuseCheckerboard: method = nrd::Denoiser::REBLUR_DIFFUSE; break;
+#endif
         default: throw std::runtime_error("Unsupported NRD signal");
         }
         nrd::DenoiserDesc denoiser{id, method};
@@ -167,11 +170,17 @@ struct Context {
             settings.roughnessFraction = frame.filters.reblur.roughness_fraction;
             settings.planeDistanceSensitivity = frame.filters.reblur.plane_sensitivity;
             settings.fireflySuppressorMinRelativeScale = frame.filters.reblur.outlier_scale;
-            if (signal == SignalType::DiffuseReblur)
+            if (signal == SignalType::DiffuseReblur || signal == SignalType::DiffuseCheckerboard)
                 settings.minMaterialForDiffuse = static_cast<float>(frame.filters.reblur.material_floor);
             else
                 settings.minMaterialForSpecular = static_cast<float>(frame.filters.reblur.material_floor);
             settings.hitDistanceReconstructionMode = static_cast<nrd::HitDistanceReconstructionMode>(frame.filters.reblur.reconstruction);
+            if (signal == SignalType::DiffuseCheckerboard) {
+                // NRD 4.18 owns its submission counter. Flip its base phase
+                // when the renderer restarts history on an odd submission.
+                settings.checkerboardMode = ((frame.checkerboard_phase ^ config.frameIndex) & 1u)
+                    ? nrd::CheckerboardMode::WHITE : nrd::CheckerboardMode::BLACK;
+            }
             settings.enableAntiFirefly = frame.filters.reblur.anti_firefly != 0;
             settings.usePrepassOnlyForSpecularMotionEstimation = frame.filters.reblur.motion_only != 0;
             if (integration.SetDenoiserSettings(id, &settings) != nrd::Result::SUCCESS)
@@ -179,7 +188,8 @@ struct Context {
         }
         nrd::ResourceSnapshot snap{};
         snap.restoreInitialState = true;
-        const bool diffuse = signal == SignalType::DiffuseRelax || signal == SignalType::DiffuseReblur;
+        const bool diffuse = signal == SignalType::DiffuseRelax || signal == SignalType::DiffuseReblur
+            || signal == SignalType::DiffuseCheckerboard;
         const Type resources[ImageCount] = {
             Type::IN_MV, Type::IN_NORMAL_ROUGHNESS, Type::IN_VIEWZ,
             signal == SignalType::Penumbra ? Type::IN_PENUMBRA :
@@ -211,7 +221,7 @@ struct Context {
 };
 }
 
-TK_API uint32_t tileink_nrd_version() { return 6; }
+TK_API uint32_t tileink_nrd_version() { return TILEINK_NRD_CHECKERBOARD ? 7 : 6; }
 TK_API void* tileink_nrd_create(const Device* device, uint32_t w, uint32_t h, SignalType type) noexcept {
     try {
         if (!w || !h || w > UINT16_MAX || h > UINT16_MAX) return nullptr;

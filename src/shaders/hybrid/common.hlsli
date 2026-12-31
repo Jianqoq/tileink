@@ -2,6 +2,12 @@
 // program ABI, so authored programs see exactly the same data as Path.
 #define HY_SIZE settings.region.xy
 #define HY_FRAME settings.region.w
+#if HY_NRC_CHECKERBOARD
+// NRD 4.18 (D1). Each packed X represents two adjacent receivers.
+uint2 hy_nrc_checker_pixel(uint2 packed) {
+    return uint2(packed.x*2u+((packed.y+HY_FRAME)&1u),packed.y);
+}
+#endif
 #define HY_CAMERA asfloat(TI_RAW(2u)).xyz
 #define HY_HISTORY (TI_RAW(0u).x != 0u)
 #define HY_FILTER_DIFFUSE (TI_RAW(23u).w != 0u)

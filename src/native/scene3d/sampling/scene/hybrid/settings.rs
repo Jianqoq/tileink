@@ -248,6 +248,9 @@ pub struct NrcGi {
     pub bounces: u32,
     /// Trace normally until the network has received this many training frames.
     pub training_frames: u32,
+    /// Trace alternating pixels with checkerboard REBLUR in the Beauty view.
+    /// Falls back to full-rate tracing when the diffuse filter cannot reconstruct it.
+    pub checkerboard: bool,
 }
 
 impl Default for NrcGi {
@@ -255,6 +258,7 @@ impl Default for NrcGi {
         Self {
             bounces: 2,
             training_frames: 16,
+            checkerboard: false,
         }
     }
 }

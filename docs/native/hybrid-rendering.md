@@ -189,6 +189,8 @@ ReSTIR GI 在缺少 RTXDI 头文件或未启用硬件求交时回到 Split RC。
 
 **可选 NRD 4.18.0**　[桥接代码](../../build/nrd/bridge.cpp) 分别创建并运行 SIGMA_SHADOW、REBLUR_DIFFUSE 和 REBLUR_SPECULAR。每个视图的每路历史独立，按顺序消费输出后复用暂存纹理。设置 `Settings.shadows`、`diffuse`、`specular` 分别支持 `Denoiser::Off` 和 `Nrd`（默认）。旧的 `Spatial` 设置按 `Nrd` 解释。主光没有半影时跳过阴影降噪。没有需要采样的直接漫反射时跳过该路。[NRD 信号指南](https://github.com/NVIDIA-RTX/NRD) · [4.18.0 参数定义](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/Include/NRDSettings.h)
 
+**NRC 漫射 GI 采样密度**　默认逐像素追踪。设置 `NrcGi::checkerboard` 后，Beauty 视图在支持棋盘格的 ABI 7 NRD 桥上按行交替发射漫射 GI 射线，保留训练种子及降噪距离外的完整采样。局部直接漫射和间接光一起打包，REBLUR 使用完整分辨率的深度、法线和运动重建；直接光储样、SIGMA、镜面 REBLUR 与 DLAA 的尺寸不变。其他视图、缺少新版桥或漫射 REBLUR 无法启用时沿用全率。用 `Report::nrc_checkerboard` 检查实际档位。已有 CMake 构建缓存如果禁用了 `NRD_SUPPORTS_CHECKERBOARD`，重新配置时设为 `ON`。 [NVIDIA RTX 团队，NRD 4.18.0 棋盘格集成说明](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#iq-vs-performance-tracing-and-denoising-resolution)
+
 | 通道 | 输入契约 | 使用位置 |
 | --- | --- | --- |
 | 共享几何 | `IN_VIEWZ` 线性视深、`IN_NORMAL_ROUGHNESS` 按所选编码打包、`IN_MV` 与约定比例和方向一致。前后帧投影、抖动、帧间隔和重置状态一致 | 默认使用不含宿主 HUD 的首交表面。透明薄片的后方漫射可临时使用接收面的引导，镜面降噪前恢复前表面 |
@@ -226,7 +228,7 @@ TSR 对静止的同一表面比较当前 3×3 邻域和重投影颜色。亮度�
 
 - 由应用显式提供受信任的绝对路径。FSR 可通过 [安装脚本](../../scripts/ps1/install_fsr.ps1) 构建，将 `TILEINK_FSR_DIR` 指向 DLL 所在目录。Windows Vulkan 使用 `tileink_fsr_vk.dll`，DX12 使用 `amd_fidelityfx_dx12.dll`。
 - 用 `TILEINK_DLSS_SR` 指向 [DLSS 桥](../../build/dlss/sr.cpp)。混合管线只请求一次 DLAA 或超分。帧生成不在此设置内。
-- 需要 NRD 时，在本机准备许可允许使用的 v4.18.0 源码及其依赖，按 [CMake 配置](../../build/nrd/CMakeLists.txt) 编译。示例为 `cmake -S build/nrd -B target/nrd-bridge -DNRD_SDK=<本机路径>`，再运行 `cmake --build target/nrd-bridge --config Release --target tileink_nrd`，用 `TILEINK_NRD` 指向 ABI 6 的 `tileink_nrd.dll` 绝对路径。旧版桥接仍可处理受支持的阴影与镜面设置。缺少兼容库时，对应信号直接以当前样本合成。可从 `report()` 核对实际选择。SDK、库和生成的着色器均不随仓库分发。
+- 需要 NRD 时，在本机准备许可允许使用的 v4.18.0 源码及其依赖，按 [CMake 配置](../../build/nrd/CMakeLists.txt) 编译。示例为 `cmake -S build/nrd -B target/nrd-bridge -DNRD_SDK=<本机路径> -DNRD_SUPPORTS_CHECKERBOARD=ON`，再运行 `cmake --build target/nrd-bridge --config Release --target tileink_nrd`，用 `TILEINK_NRD` 指向 ABI 7 的 `tileink_nrd.dll` 绝对路径。ABI 6 桥支持全率漫射 REBLUR，更早版本支持对应的阴影与镜面设置。缺少兼容库时，对应信号直接以当前样本合成。可从 `report()` 核对实际选择。SDK、库和生成的着色器均不随仓库分发。
 - 借用 Vulkan 设备时通过 `NativeContext::from_vulkan_with_rendering` 单独声明实际启用的光追和图形功能。计算设备可在不启用光追扩展时使用软件求交。光栅图元 ID 需要 graphics 队列与 geometryShader。降噪需要扩展格式与相应存储写入，FSR 还需要启用 16 位运算、两项 KHR 内存扩展及其入口。旧导入方式不会自动推断这些能力。
 
 ## 5. 落地顺序和验收

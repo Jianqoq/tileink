@@ -80,8 +80,19 @@ float hy_base_tile(uint2 p,HySurface m,float4 kernel) {
 }
 #if HY_COMBINED
 void hy_diffuse_signal(uint2 p) {
+    uint2 packed=p;
+#if HY_NRC_CHECKERBOARD
+    p=hy_nrc_checker_pixel(packed);
+    if(p.x>=HY_SIZE.x){
+        hy_diff_signal(packed,0,0);
+        return;
+    }
+#endif
     bool gather=hy_combined_light();
     bool tiled=gather && asfloat(TI_RAW(5u).x)>0 && all((p&~7u)+7u<HY_SIZE) && HY_AO_HALF<=2;
+#if HY_NRC_CHECKERBOARD
+    tiled=false;
+#endif
     if(tiled)hy_load_base(p);
     float4 light=TI_LOAD(sunlight,hy_plane(p,2u));
     HySurface m=hy_load(gbuf,p);
@@ -111,7 +122,7 @@ void hy_diffuse_signal(uint2 p) {
         }
         light.xyz+=gi;
     }
-    hy_diff_signal(p,light,TI_LOAD(virtual_depth,p).x);
+    hy_diff_signal(packed,light,TI_LOAD(virtual_depth,p).x);
 }
 #else
 #if HY_LOCAL_SAMPLES

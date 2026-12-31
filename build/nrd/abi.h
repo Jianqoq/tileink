@@ -106,15 +106,19 @@ struct Frame {
     float sun[3];
     uint32_t index;
     FilterOptions filters;
+    uint32_t checkerboard_phase;
 };
 
 static_assert(offsetof(Frame, filters) == 288);
 static_assert(sizeof(FilterOptions) == 240);
+static_assert(offsetof(Frame, checkerboard_phase) == 528);
 static_assert(offsetof(FilterOptions, sigma) == 36);
 static_assert(offsetof(FilterOptions, relax) == 44);
 static_assert(offsetof(FilterOptions, reblur) == 128);
 static_assert(offsetof(ReblurOptions, motion_only) == 109);
 
 enum Image : uint32_t { Motion, Normal, Depth, Signal, Filtered, ImageCount };
-// ABI 6 adds diffuse REBLUR without changing the resource or frame layout.
-enum class SignalType : uint32_t { Penumbra = 1, Specular = 2, DiffuseRelax = 3, DiffuseReblur = 4 };
+// ABI 6 adds diffuse REBLUR. ABI 7 adds the packed checkerboard variant.
+enum class SignalType : uint32_t {
+    Penumbra = 1, Specular = 2, DiffuseRelax = 3, DiffuseReblur = 4, DiffuseCheckerboard = 5
+};

@@ -21,15 +21,17 @@ pub(crate) struct Frame {
     pub sun: [f32; 3],
     pub index: u32,
     pub filters: NrdSettings,
+    pub checkerboard_phase: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub(crate) enum Signal {
     Penumbra = 1,
     Specular = 2,
     // IDs 1–3 are preserved in the bridge for existing clients.
     Diffuse = 4,
+    DiffuseCheckerboard = 5,
 }
 
 pub(super) const FORMATS: [crate::ShaderTextureFormat; 5] = {
@@ -78,7 +80,7 @@ fn library() -> Option<&'static Library> {
                     .get::<unsafe extern "C" fn() -> u32>(b"tileink_nrd_version")
                     .ok()?;
                 let version = version();
-                if !(3..=6).contains(&version) {
+                if !(3..=7).contains(&version) {
                     return None;
                 }
                 Some(Library {
@@ -97,10 +99,13 @@ fn library() -> Option<&'static Library> {
 }
 
 const _: () = assert!(std::mem::offset_of!(Frame, filters) == 288);
+const _: () = assert!(std::mem::offset_of!(Frame, checkerboard_phase) == 528);
 
 fn supported(version: u32, signal: Signal, controls: &NrdSettings) -> bool {
-    if matches!(signal, Signal::Diffuse) {
-        return version >= 6;
+    match signal {
+        Signal::Diffuse => return version >= 6,
+        Signal::DiffuseCheckerboard => return version >= 7,
+        _ => {}
     }
     if version >= 5 {
         return true;
@@ -118,7 +123,7 @@ fn supported(version: u32, signal: Signal, controls: &NrdSettings) -> bool {
                         ..defaults.reblur
                     }
             }
-            Signal::Diffuse => false,
+            Signal::Diffuse | Signal::DiffuseCheckerboard => false,
         }
 }
 
@@ -133,7 +138,9 @@ pub(super) struct Denoiser {
 impl Denoiser {
     pub fn new(device: &Device, [w, h]: [u32; 2], signal: Signal) -> Option<Self> {
         let api = library()?;
-        if api.version < 6 && matches!(signal, Signal::Diffuse) {
+        if api.version < 6 && signal == Signal::Diffuse
+            || api.version < 7 && signal == Signal::DiffuseCheckerboard
+        {
             return None;
         }
         // SAFETY: creation borrows the live logical device. Submission
@@ -184,6 +191,8 @@ mod tests {
         assert!(!supported(4, Signal::Specular, &f));
         assert!(!supported(5, Signal::Diffuse, &f));
         assert!(supported(6, Signal::Diffuse, &f));
+        assert!(!supported(6, Signal::DiffuseCheckerboard, &f));
+        assert!(supported(7, Signal::DiffuseCheckerboard, &f));
         assert!(supported(5, Signal::Specular, &f));
         f.common.range = 10.;
         assert!(!supported(4, Signal::Penumbra, &f));
