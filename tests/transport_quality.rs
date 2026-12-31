@@ -141,6 +141,7 @@ impl Object {
                 mat.specular = 0.;
             }
             Kind::Matte => mat.specular = 0.,
+            Kind::Dielectric => {}
             Kind::Leaf => {
                 mat.specular = 0.;
                 mat.diffuse_transmission = 0.45;
@@ -441,9 +442,12 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
         .iter()
         .map(|level| level.as_ref().map(LodChain::new))
         .collect::<Vec<_>>();
-    let instances = |t: f32, coarse_geometry: bool| {
+    let stream_frame = case.views().count() - 1;
+    let instances = |t: f32, coarse_geometry: bool, frame: usize| {
+        let count = chains.len() - usize::from(case.stream_last && frame < stream_frame);
         chains
             .iter()
+            .take(count)
             .enumerate()
             .map(|(i, levels)| pbr::Instance {
                 geometry: if let (true, Some(coarse)) = (coarse_geometry, &hybrid_coarse[i]) {
@@ -457,7 +461,7 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
             })
             .collect::<Vec<_>>()
     };
-    let items = instances(0., false);
+    let items = instances(0., false, 0);
     let materials = case
         .objects
         .iter()
@@ -576,7 +580,7 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
             cfg.generation = u64::from(cut);
             let frame = pbr::Scene {
                 // The Hybrid API consumes the caller's selected draw list.
-                instances: &instances(t, geometry_error(index) > 0.),
+                instances: &instances(t, geometry_error(index) > 0., index),
                 ..scene
             };
             renderer
@@ -622,9 +626,9 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
                 ..scene
             };
             let mut renderer = hybrid::Renderer::new(ctx);
-            for (_, view, t) in case.views() {
+            for (index, (_, view, t)) in case.views().enumerate() {
                 let frame = pbr::Scene {
-                    instances: &instances(t, false),
+                    instances: &instances(t, false, index),
                     ..scene
                 };
                 renderer
@@ -655,7 +659,7 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
                     renderer.reset_history();
                 }
                 let stats = pbr::Scene {
-                    instances: &instances(t, false),
+                    instances: &instances(t, false, index),
                     max_error_pixels: geometry_error(index),
                     ..scene
                 }

@@ -67,6 +67,10 @@ def material(item, texture):
         links.new(shader("BsdfTransparent", (1, 1, 1)).outputs[0], bsdf.inputs[1])
         links.new(shader("BsdfDiffuse", tuple(c * 254/255 for c in rgb)).outputs[0],
                   bsdf.inputs[2])
+    elif kind == "dielectric":
+        bsdf = make("ShaderNodeBsdfPrincipled")
+        bsdf.inputs["Base Color"].default_value = (*rgb, 1)
+        bsdf.inputs["Roughness"].default_value = rough
     elif item.get("abbe") is not None:
         # D68. The projected caustic uses native spectral transmission.
         bsdf = make("ShaderNodeBsdfPrincipled")

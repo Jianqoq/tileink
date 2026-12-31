@@ -48,24 +48,48 @@ fn domain(scene: &QueryView) -> Option<[Vec3; 2]> {
     }
     Some([low, high])
 }
-fn volume(low: Vec3, high: Vec3) -> Option<[f32; 7]> {
+fn contains(volume: [f32; 7], low: Vec3, high: Vec3) -> bool {
+    (0..3).all(|i| low[i] >= volume[i] && high[i] <= volume[i + 3])
+}
+
+fn volume(low: Vec3, high: Vec3, streaming: bool, prior: Option<[f32; 7]>) -> Option<[f32; 7]> {
     let span = (high - low).max_element();
-    if !span.is_normal() || span <= 0. || !low.cmple(high).all() {
+    if !low.is_finite()
+        || !high.is_finite()
+        || !span.is_normal()
+        || span <= 0.
+        || !low.cmple(high).all()
+    {
         return None;
     }
     // Padding protects flat scenes and leaves room for moving instances.
-    let margin = Vec3::splat(span / 16.);
-    let a = low - margin;
-    let b = high + margin;
-    (a.is_finite() && b.is_finite() && a.cmplt(b).all()).then_some([
-        a.x,
-        a.y,
-        a.z,
-        b.x,
-        b.y,
-        b.z,
-        span / 4096.,
-    ])
+    let margin = Vec3::splat(span / if streaming { 8. } else { 16. });
+    let mut a = low - margin;
+    let mut b = high + margin;
+    let feature = if let Some(prior) = prior {
+        // Streaming moves an active window through one coordinate system.
+        // Expand only escaped axes, keeping the learned domain's detail scale.
+        let old_low = Vec3::from_slice(&prior[..3]);
+        let old_high = Vec3::from_slice(&prior[3..6]);
+        let width = old_high - old_low;
+        for i in 0..3 {
+            a[i] = if low[i] < old_low[i] {
+                a[i].min(old_low[i] - width[i])
+            } else {
+                old_low[i]
+            };
+            b[i] = if high[i] > old_high[i] {
+                b[i].max(old_high[i] + width[i])
+            } else {
+                old_high[i]
+            };
+        }
+        prior[6]
+    } else {
+        span / 4096.
+    };
+    (a.is_finite() && b.is_finite() && a.cmplt(b).all())
+        .then_some([a.x, a.y, a.z, b.x, b.y, b.z, feature])
 }
 impl State {
     pub const fn current(&self) -> Option<&Network> {
@@ -77,7 +101,7 @@ impl State {
         device: &SamplingDevice,
         size: [u32; 2],
         scene: &QueryView,
-        reuse_geometry_parent: bool,
+        streaming: bool,
     ) -> Option<Preparation> {
         if !enabled {
             *self = Self::default();
@@ -87,13 +111,12 @@ impl State {
             return None;
         }
         let identity = Rc::downgrade(&scene.identity);
-        let parent = reuse_geometry_parent
-            .then_some(scene.geometry_parent.as_ref())
-            .flatten();
+        // The hybrid caller resets on a new coordinate generation. RTXGI
+        // continuously retrains through scene edits and needs the scene to fit
+        // its configured bounds, not an uninterrupted acceleration lineage.
+        // See NVIDIA RTXGI NRC Guide, step 3 (see experiment report).
         let existing = self.network.as_mut().filter(|n| {
-            n.output.size() == (size[0], size[1])
-                && (n.scene.ptr_eq(&identity)
-                    || parent.is_some_and(|previous| n.scene.ptr_eq(previous)))
+            n.output.size() == (size[0], size[1]) && (streaming || n.scene.ptr_eq(&identity))
         });
         // A pose revision can move geometry even when affine rows are stable.
         if existing.as_ref().is_some_and(|n| {
@@ -104,9 +127,14 @@ impl State {
             return Some(Preparation::Reused);
         }
         let bounds = domain(scene);
+        let prior = if streaming {
+            existing.as_ref().map(|n| n.volume)
+        } else {
+            None
+        };
         if let Some(n) = existing
             && let Some([low, high]) = bounds
-            && (0..3).all(|i| low[i] >= n.volume[i] && high[i] <= n.volume[i + 3])
+            && contains(n.volume, low, high)
         {
             n.scene = identity;
             n.transform = Weak::clone(&scene.transform_revision);
@@ -115,7 +143,7 @@ impl State {
         self.network = None;
         self.network = (|| {
             let [low, high] = bounds?;
-            let volume = volume(low, high)?;
+            let volume = volume(low, high, streaming, prior)?;
             let session = Session::nrc(&device.context, size, volume)?;
             Some(Network {
                 session,
@@ -130,6 +158,7 @@ impl State {
         self.network.as_ref().map(|_| Preparation::Configured)
     }
 }
+
 impl Network {
     pub fn record(
         &self,
@@ -163,11 +192,30 @@ impl Network {
 fn nrc_bounds_include_flat_and_translated_scenes() {
     let a = Vec3::new(110., -42., 9.);
     let b = a + Vec3::new(5., 1., 0.);
-    let v = volume(a, b).unwrap();
+    let v = volume(a, b, false, None).unwrap();
     assert!((0..3).all(|i| v[i] < a[i] && v[i + 3] > b[i]));
     assert!(v[6] > 0.);
-    assert!(volume(a, a).is_none());
-    assert!(volume(b, a).is_none());
-    assert!(volume(a, Vec3::splat(f32::INFINITY)).is_none());
+    assert!(volume(a, a, false, None).is_none());
+    assert!(volume(b, a, false, None).is_none());
+    assert!(volume(a, Vec3::splat(f32::INFINITY), false, None).is_none());
     assert_eq!(nrc_extent([13, 9]), [13, 29]);
+}
+
+#[cfg(test)]
+#[test]
+fn nrc_streaming_volume_holds_adjacent_windows_and_grows_without_losing_detail() {
+    let low = Vec3::new(-96., -128., -96.);
+    let high = Vec3::new(112., 15., 112.);
+    let initial = volume(low, high, true, None).unwrap();
+    let offset = Vec3::new(0., 0., -16.);
+    assert!(contains(initial, low + offset, high + offset));
+    let offset = 5. * offset;
+    assert!(!contains(initial, low + offset, high + offset));
+    let expanded = volume(low + offset, high + offset, true, Some(initial)).unwrap();
+    assert!(contains(expanded, low, high));
+    assert!(contains(expanded, low + offset, high + offset));
+    for index in [0, 1, 3, 4, 5, 6] {
+        assert_eq!(initial[index], expanded[index]);
+    }
+    assert_eq!(volume(low, high, false, None).unwrap()[6], initial[6]);
 }

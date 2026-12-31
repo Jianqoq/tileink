@@ -1,6 +1,10 @@
 float3 hy_reflection(uint2 p,HySurface m){
 #if HY_FILTERED
-    [branch]if(hy_trace_specular(m) && m.depth<HY_NRD_RANGE) {
+    [branch]if((hy_trace_specular(m)
+#ifdef HY_DIRECT_SPECULAR_PLANE
+                || hy_filter_direct_specular(m)
+#endif
+    ) && m.depth<HY_NRD_RANGE) {
         float3 rgb=hy_unpack_reblur(TI_LOAD(hy_filtered,p).rgb);
         if(all(isfinite(rgb)))
             return max(0,rgb)*max(0.025f,m.f0);

@@ -9,7 +9,8 @@ uint2 hy_nrc_checker_pixel(uint2 packed) {
 }
 #endif
 #define HY_CAMERA asfloat(TI_RAW(2u)).xyz
-#define HY_HISTORY (TI_RAW(0u).x != 0u)
+#define HY_HISTORY ((TI_RAW(0u).x & 1u) != 0u)
+#define HY_RESERVOIR_HISTORY ((TI_RAW(0u).x & 2u) != 0u)
 #define HY_FILTER_DIFFUSE (TI_RAW(23u).w != 0u)
 #define HY_SUN asfloat(TI_RAW(3u))
 #define HY_RADIANCE asfloat(TI_RAW(4u)).xyz
@@ -237,6 +238,11 @@ bool hy_delta(HySurface m) {
 bool hy_trace_specular(HySurface m) {
     return TI_RAW(21u).w!=0u && m.rough<=asfloat(TI_RAW(20u).y) && m.live>0;
 }
+#ifdef HY_DIRECT_SPECULAR_PLANE
+bool hy_filter_direct_specular(HySurface m) {
+    return m.live>0 && m.depth<HY_NRD_RANGE && m.transmit==0 && !hy_trace_specular(m);
+}
+#endif
 // Sharp samples may still reference an irradiance record. Transmitting
 // samples may contain combined reflection and transmission. Only ordinary
 // glossy samples are complete, compatible inputs to the spatial filter.

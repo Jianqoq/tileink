@@ -212,6 +212,12 @@ float hy_slope_delta(uint2 p,HySurface pane,float3 n) {
 #endif
 void hy_resolve(uint2 p) {
     HySurface m=hy_load(gbuf,p);
+#ifdef HY_DIRECT_SPECULAR_PLANE
+    if(hy_filter_direct_specular(m)) {
+        hy_resolved(p,m,TI_LOAD(sunlight,hy_plane(p,HY_DIRECT_SPECULAR_PLANE)));
+        return;
+    }
+#endif
     float4 r=TI_LOAD(optical,p);
 #if HY_PACK_SIGNAL
     // D105. Map a transmitted GGX lobe to the equivalent reflected

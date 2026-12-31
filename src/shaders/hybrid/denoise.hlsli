@@ -5,7 +5,9 @@
 #if HY_NRD_GUIDES
 void hy_write_guides(uint2 p,HySurface m,float2 v) {
     v+=asfloat(TI_RAW(1u).zw)-asfloat(TI_RAW(22u).xy);
-    float2 mv=HY_HISTORY && m.depth>0 && all(abs(v)<1e6f) ? clamp(v/float2(HY_SIZE),-2,2) : 0;
+    float2 mv=0;
+    if(HY_HISTORY && m.depth>0)
+        mv=all(abs(v)<1e6f) ? clamp(v/float2(HY_SIZE),-2,2) : (!HY_RESERVOIR_HISTORY ? 2.f : 0.f);
     float3 n=hy_unit(m.n,float3(0,0,1));
     float rough=max(m.rough,1.5f/512);
     float3 packed=float3(hy_planar(n),0.5f+0.5f*(n.z<0?-rough:rough));

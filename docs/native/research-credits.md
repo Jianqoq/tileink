@@ -12,6 +12,8 @@ NVIDIA GameWorks，[Falcor 9.0 RenderGraphCompiler](https://github.com/NVIDIAGam
 
 [Lumenfold 庭院的颗粒与漫射 REBLUR](experiments/lumenfold-hybrid-noise.md)核对 NVIDIA NRD 4.18.0 的色彩编码、归一化命中距离及后方接收面引导。复用 Tileink 的 REBLUR 信号转换与旧分支桥接方式，接入本机官方 SDK。ReSTIR DI、SVGF 和 Split RC 的作者资料用于对照噪声来源，完整出处见报告。
 
+[庭院区块边界和池沿高光](experiments/lumenfold-hybrid-noise.md#庭院区块边界和池沿高光)结合 Müller 等（2021）、NVIDIA RTXGI 2.9 的 NRC 集成指南、DLSS 集成指南及 NRD 4.18，修正混合管线的缓存生命周期、重投影和粗糙接收面直接镜面信号。报告列出用于排查的 Vulkan、RTXDI 和 NVIDIA 性能资料。
+
 [Minecraft 客户端对照](experiments/hybrid-garden-performance.md#minecraft-客户端复测)查阅 NVIDIA FrameView 1.4 指南与 NVIDIA Streamline 的 DLSS 4 接入说明，核对客户端帧间隔、GPU 提交与重建输入尺寸的报告口径。沿用 Lumenfold 的测试入口和 Tileink 桥接器计时。 [FrameView 1.4 指南](https://images.nvidia.com/content/geforce/technologies/frameview/frameview-1-4-user-guide-web-version.pdf#page=14) · [Streamline 的 DLSS 4 接入说明](https://developer.nvidia.com/blog/how-to-integrate-nvidia-dlss-4-into-your-game-with-nvidia-streamline)
 
 同一报告记录 Microsoft DXR 和 Khronos Vulkan 的最近命中确认约定，以及 Jack Tollenaar 的 Split RC、Majercik 等人的生产版 DDGI、AMD GPUOpen 的 GI-1.0/Brixelizer GI 和两篇相干射线研究。硬件遮挡搜索由 Tileink 独立实现。探针研究用于诊断与原型选型。

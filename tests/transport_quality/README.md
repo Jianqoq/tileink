@@ -93,10 +93,12 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | textured_mesh_light | 同一双色发光贴图在直视、镜面倒影和漫反射墙地中的表现。暗像素用于检查光源采样与实际发光是否一致 |
 | sparse_textured_mesh_light_motion | 发光细条避开三角形功率估计的四个点，检查低概率高能直射样本与相机移动时的残留 |
 | local_light_diffuse_and_glossy_motion | 三个不同尺寸的网格灯照亮并排的漫射和粗糙金属面。观察移动遮挡的半影、漫射色噪和真实高光 |
+| rough_mesh_light_grazing | 三个小面灯照亮低矮的粗糙介电表面，斜视检查超出反射追踪上限后的直接镜面颗粒 |
 | mirrored_uv_normal | 同一张切线空间法线贴图施加给正常 UV 与镜像 UV 面板，检查高光方向和翻转的切线手性 |
 | hdr_spot | 线性 HDR 全景中加入小面积高能量光源。观察镜面亮斑、粗糙表面与遮挡产生的软阴影 |
 | skinned_mirror_shadow | 两关节 GPU 蒙皮逐帧弯曲，检查物体轮廓、投影和镜中形状是否同步 |
 | geometry_lod_switch | 同一视角下从原模切换至低一级网格，记录切换前、当帧和后续一帧 |
+| rigid_streaming_history | 相机横移时在最后一帧加入刚性物体，检查细条纹的历史是否保留以及新物体是否带入旧像素 |
 | omm_leaf_shadow、omm_leaf_reflection | 块压缩裁切叶片的孔隙、遮挡与倒影，与普通 Alpha 裁切对照 |
 | leaf_front_light、leaf_back_light | 同组漫反射叶片对照，分别从正面和背面照亮薄叶 |
 | vitrine_open、vitrine_clear、vitrine_frosted、vitrine_water、vitrine_liquid_glass | 比较裸露物体、清玻璃、毛玻璃、水及弯曲的玻璃表面。观察内部物体、表面倒影和透射形变 |

@@ -299,6 +299,15 @@ enum RearGuides<'a> {
 }
 
 impl Input<'_> {
+    fn reservoir_history(&self) -> bool {
+        self.previous.is_some_and(|previous| {
+            // Rigid streaming remaps surface motion, but proposals can
+            // still refer to emitter rows from the old acceleration table.
+            !matches!(self.world, super::World::Device(scene) if scene.streamed_rows.is_some()
+                && !previous.scene.ptr_eq(&std::rc::Rc::downgrade(&scene.identity)))
+        })
+    }
+
     fn uniforms(
         &self,
         hits: &GpuVisibility,
@@ -325,7 +334,7 @@ impl Input<'_> {
         });
         let packed = key.pack()?;
         raw[0] = [
-            u32::from(self.previous.is_some()),
+            u32::from(self.previous.is_some()) | (u32::from(self.reservoir_history()) << 1),
             d.spatial_radius.to_bits(),
             s.view as u32,
             if s.pixel_gi() { 1 } else { s.indirect.levels },
@@ -637,6 +646,7 @@ impl Lighting {
                 .restir_gi
                 .is_some_and(|gi| gi.continuation_roulette && gi.bounces > 1),
             local_lighting: LocalLighting::Off,
+            direct_specular_plane: 0,
             adaptive_screen_probes: false,
             front_probes: FrontProbes::Ungrouped,
             proposals: if samples {
@@ -765,13 +775,23 @@ impl Lighting {
             LocalLighting::CompactEmitters
         };
         // Without a directional source its plane is free for local lighting.
-        let planes = if !local_emitters.is_empty() && input.key.is_some() {
+        let mut planes = if !local_emitters.is_empty() && input.key.is_some() {
             4
         } else if self.active[2] == Denoiser::Off {
             2
         } else {
             3
         };
+        if self.active[1] == Denoiser::Nrd
+            && settings.view == super::ViewMode::Beauty
+            && settings.reflections.is_some_and(|r| r.max_roughness < 1.)
+            && set.active != 0
+            && !single_delta
+            && size[1] <= device.context.capabilities().max_texture_dimension / (planes + 1)
+        {
+            self.programs.types.direct_specular_plane = planes as u8;
+            planes += 1;
+        }
         let extent = [size[0], size[1] * planes];
         if self.direct.size != extent {
             self.direct = texture(device, extent)?;
@@ -1109,7 +1129,7 @@ impl Lighting {
                         &mut b,
                         settings,
                         input.index,
-                        input.previous.is_some(),
+                        input.reservoir_history(),
                         gi_source
                             .as_ref()
                             .ok_or_else(|| invalid("missing ReSTIR GI source"))?,
@@ -1154,7 +1174,7 @@ impl Lighting {
                             .as_ref()
                             .ok_or_else(|| invalid("missing GI source"))?,
                         cache_eye.ok_or_else(|| invalid("missing ORCA camera position"))?,
-                        input.previous.is_some(),
+                        input.reservoir_history(),
                     )?;
                     let geometry = ready(g)?;
                     b.profile_group("Hybrid indirect / ORCA + SHaRC seeds");
@@ -1320,6 +1340,9 @@ impl Lighting {
                         let mut args = vec![
                             g, reflect, records, queue, target, receivers, motion, normal, depth,
                         ];
+                        if frame.programs.types.direct_specular_plane != 0 {
+                            args.push(ready(direct)?);
+                        }
                         args.extend(transmission);
                         frame.run(&mut b, Pass::Resolve(true), &args, &pair[1])?
                     } else {

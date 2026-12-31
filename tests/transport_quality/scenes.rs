@@ -22,6 +22,7 @@ const BLUE: Color = [0.025, 0.22, 0.84];
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Matte,
+    Dielectric,
     Metal,
     Solid,
     Sheet,
@@ -275,6 +276,9 @@ pub struct Case {
     pub caustics: bool,
     #[serde(skip)]
     pub lod_switch: Option<LodSwitch>,
+    /// The last object enters at the capture frame without a camera cut.
+    #[serde(skip)]
+    pub stream_last: bool,
 }
 impl Case {
     fn new(name: &'static str) -> Self {
@@ -296,6 +300,7 @@ impl Case {
             capture_step: None,
             caustics: false,
             lod_switch: None,
+            stream_last: false,
         }
     }
     fn add(&mut self, geometry: Geometry, rgb: Color, kind: Kind, rough: f32) {
@@ -781,6 +786,28 @@ fn mesh_lights(out: &mut Vec<Case>) {
     s.objects[5].motion = [0.45, 0., 0.];
     s.shift = 0.1;
     out.push(s);
+
+    let mut s = Case::new("rough_mesh_light_grazing");
+    s.eye = [0., 0.48, 4.1];
+    s.pitch = -0.12;
+    s.shift = 0.18;
+    s.travel = -0.24;
+    s.sky = [0.017; 3];
+    s.add(quad(Vec3::ZERO, 6. * X, -7. * Z), [0.08; 3], Matte, 0.91);
+    s.add(
+        block(vec3(0., 0.12, -0.4), vec3(3.8, 0.24, 0.44)),
+        [0.13, 0.15, 0.19],
+        Kind::Dielectric,
+        0.91,
+    );
+    for (center, size, light) in [
+        (vec3(-1.3, 0.42, -0.95), 0.35, [10., 6., 3.]),
+        (vec3(0.75, 0.34, -1.7), 0.25, [3., 7., 12.]),
+        (vec3(1.9, 0.52, -0.36), 0.24, [8., 6., 4.]),
+    ] {
+        s.add(quad(center, size * X, size * Z), light, Emit, 0.);
+    }
+    out.push(s);
 }
 
 fn normal_mapping(out: &mut Vec<Case>) {
@@ -821,6 +848,32 @@ fn normal_mapping(out: &mut Vec<Case>) {
         Emit,
         0.,
     );
+    out.push(s);
+}
+
+fn rigid_streaming(out: &mut Vec<Case>) {
+    let mut s = Case::new("rigid_streaming_history");
+    s.sky = [0.12, 0.16, 0.21];
+    s.shift = 0.6;
+    s.eye = [0., 0.75, 5.];
+    s.panel([0., 0., -0.4], 7., 4.3, [0.23; 3], Matte);
+    for i in -8..=8 {
+        if i % 2 == 0 {
+            s.add(
+                block(vec3(i as f32 * 0.18, 0.55, 0.03), vec3(0.08, 1.35, 0.05)),
+                [0.76; 3],
+                Matte,
+                0.58,
+            );
+        }
+    }
+    s.add(
+        block(vec3(1.1, 0.3, 0.4), vec3(0.5, 0.5, 0.2)),
+        [0.12, 0.29, 0.49],
+        Matte,
+        0.,
+    );
+    s.stream_last = true;
     out.push(s);
 }
 
@@ -1425,7 +1478,10 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
     }),
     ("materials", normal_mapping),
     ("environment", environment_lighting),
-    ("geometry", deformation),
+    ("geometry", |out| {
+        deformation(out);
+        rigid_streaming(out);
+    }),
     ("foliage", foliage),
     ("omm", omm),
     ("atmosphere", atmosphere),

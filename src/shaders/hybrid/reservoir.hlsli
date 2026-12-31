@@ -151,7 +151,7 @@ void hy_init(uint2 p){
             hy_merge(pool,m,pos,eye,draw,1,seed);
         }
         float2 prevPixel=float2(p)+TI_LOAD(receivers,hy_plane(p,2)).xy;
-        if(HY_HISTORY && !relit && settings.features.y>0u && hy_inside(prevPixel)) {
+        if(HY_RESERVOIR_HISTORY && !relit && settings.features.y>0u && hy_inside(prevPixel)) {
             uint2 at=uint2(floor(prevPixel+0.5f));
             HySurface old=hy_load(previous_g,at);
             float expected=hy_project(16u,pos).w;
@@ -268,6 +268,10 @@ void hy_direct(uint2 p) {
 #endif
     HySurface m=hy_load(gbuf,p);
     float3 rgb=0;
+#ifdef HY_DIRECT_SPECULAR_PLANE
+    float4 sampled_specular=float4(0,0,0,HY_INF);
+    bool filter_specular=hy_filter_direct_specular(m);
+#endif
     float3 diffuse=0;
     float distance=HY_INF;
     float3 key=0;
@@ -312,7 +316,11 @@ void hy_direct(uint2 p) {
             if(any(c>0)) {
                 TiEmitterRay segment=hy_moved_segment(r,shift);
                 HyShadow connection;
-                if(HY_FILTER_DIFFUSE && any(albedo>0)) {
+                if((HY_FILTER_DIFFUSE && any(albedo>0))
+#ifdef HY_DIRECT_SPECULAR_PLANE
+                   || filter_specular
+#endif
+                ) {
                     connection=hy_shadow(pos+shift,segment.direction,id,curved.g,
                                          segment.distance_to_light,segment.endpoint);
                 }else{
@@ -329,6 +337,14 @@ void hy_direct(uint2 p) {
                     // (NRD 4.18). An occluded sample ends at the blocker.
                     distance=min(r.distance_to_light,connection.distance);
                 }
+#ifdef HY_DIRECT_SPECULAR_PLANE
+                if(filter_specular) {
+                    // NRD 4.18 requires radiance and a matching visibility
+                    // distance. Exact lights and the sun keep their own route.
+                    sampled_specular=float4(hy_clean(glossy*weight),min(r.distance_to_light,connection.distance));
+                    c-=glossy;
+                }
+#endif
                 rgb=c*weight;
             }
         }
@@ -350,6 +366,9 @@ void hy_direct(uint2 p) {
     else {key=extra.xyz;shadow.distance=extra.w;}
 #endif
     TI_STORE(p,float4(hy_clean(rgb),shadow.visible));
+#ifdef HY_DIRECT_SPECULAR_PLANE
+    TI_STORE(hy_plane(p,HY_DIRECT_SPECULAR_PLANE),sampled_specular);
+#endif
     TI_STORE(hy_plane(p,1),float4(hy_clean(key),shadow.distance));
     if(HY_FILTER_DIFFUSE)TI_STORE(hy_plane(p,2),float4(hy_clean(diffuse),distance));
 }

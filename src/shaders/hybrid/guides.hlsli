@@ -5,7 +5,9 @@ void hy_write_guides(uint2 p,float viewZ,bool mirror,float3 rgb) {
     float2 clips=asfloat(TI_RAW(1u).xy);
     float2 velocity=viewZ>0?TI_LOAD(receivers,hy_plane(p,2)).xy:hy_sky_velocity(p);
     velocity+=asfloat(TI_RAW(1u).zw)-asfloat(TI_RAW(22u).xy);
-    float2 motion=HY_HISTORY && all(abs(velocity)<1e6f) ? clamp(velocity/float2(HY_SIZE),-2,2) : 0;
+    float2 motion=0;
+    if(HY_HISTORY)
+        motion=all(abs(velocity)<1e6f) ? clamp(velocity/float2(HY_SIZE),-2,2) : (!HY_RESERVOIR_HISTORY && viewZ>0 ? 2.f : 0.f);
 #if HY_VIRTUAL_GUIDES
     // External AA must follow the same virtual image as diffuse NRD (M1).
     if(mirror) {

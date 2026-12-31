@@ -277,6 +277,9 @@ impl Renderer {
             World::Compute(software::Scene::prepare(&mut state.software, ctx, scene)?)
         } else {
             state.software = None;
+            // Structural edits can preserve motion for unchanged rigid
+            // instances. QueryCache remaps them by motion ID and mesh.
+            state.queries.stream_rigid = effective.temporal();
             World::Device(scene.transport_queries(&mut state.queries)?)
         };
         let query = world.bound();

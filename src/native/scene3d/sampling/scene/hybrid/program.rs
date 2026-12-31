@@ -119,6 +119,7 @@ pub(super) struct LightingTypes {
     pub ray_generation: bool,
     pub indirect_ray_generation: bool,
     pub local_lighting: LocalLighting,
+    pub direct_specular_plane: u8,
     pub adaptive_screen_probes: bool,
     pub front_probes: FrontProbes,
 }
@@ -165,6 +166,17 @@ impl LightingTypes {
             );
         types.nrc_checkerboard =
             self.nrc_checkerboard && matches!(pass, Pass::NrcTrace | Pass::DiffuseSignal);
+        types.direct_specular_plane = if matches!(
+            pass,
+            Pass::Direct(_)
+                | Pass::Resolve(true)
+                | Pass::Compose(true)
+                | Pass::ComposeGuides(true, _)
+        ) {
+            self.direct_specular_plane
+        } else {
+            0
+        };
         types.separate_transmission = self.separate_transmission
             && matches!(
                 pass,
@@ -412,6 +424,18 @@ impl Pass {
             (true, Self::Base { indirect: true, .. }) => {
                 &["gbuf", "sunlight", "ambient", "receivers", "bounce_ray"]
             }
+            (_, Self::Resolve(true)) if types.direct_specular_plane != 0 => &[
+                "gbuf",
+                "optical",
+                "records",
+                "next_queue",
+                "hy_signal_out",
+                "receivers",
+                "hy_motion_out",
+                "hy_normal_out",
+                "hy_depth_out",
+                "sunlight",
+            ],
             _ => self.inputs(),
         }
     }
@@ -753,6 +777,13 @@ fn build(
         super::filters::TABLE_START
     );
     types.define(&mut header);
+    if types.direct_specular_plane != 0 {
+        let _ = writeln!(
+            header,
+            "#define HY_DIRECT_SPECULAR_PLANE {}u",
+            types.direct_specular_plane
+        );
+    }
     if matches!(pass, Pass::ProbeFirst | Pass::Probe(false))
         && types.front_probes == FrontProbes::SplitFirstHit
     {

@@ -242,6 +242,51 @@ Matt Pharr、Bartlomiej Wronski、Marco Salvi、Marcos Fajardo 的《Filtering A
 
 参考 Juha Sjoholm（NVIDIA，2022）的《Best Practices for Using NVIDIA RTX Ray Tracing》核对不同射线入口与每射线工作量，参考 Khronos Vulkan 规范核对 GPU 端派发参数和 `rayTracingPipelineTraceRaysIndirect` 的独立能力要求。试验中的计算间接派发复用 Tileink 自己的队列计数与运行时，未引入 SDK 或示例代码。 [NVIDIA](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Khronos 计算派发](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDispatchIndirect.html) · [Khronos 射线派发](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdTraceRaysIndirectKHR.html)
 
+### 发光贴图的像素覆盖过滤
+
+从 `5d37ffec0` 开始修复庭院发光块的单纹素闪动。基于上面列出的 Akenine-Möller 等 2021 年光线足迹方法和 Pharr、Jakob、Humphreys《Physically Based Rendering》第四版 §10.4.4，独立实现点纹理的确定性覆盖积分。Wronski、Pharr、Akenine-Möller 2025 年论文用于评估随机纹理过滤，1 SPP 的这里没有采用随机选纹素。NVIDIA 2025 年 DLSS 集成指南用于核对亚像素偏移的符号与坐标。 [光线足迹](https://jcgt.org/published/0010/01/01/) · [PBRT](https://www.pbr-book.org/4ed/Textures_and_Materials/Image_Texture#ImageMapFiltering) · [I3D 2025](https://research.nvidia.com/labs/rtr/publication/wronski2025quadcomm/) · [DLSS 集成指南](https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf)
+
+混合管线主表面 G-buffer 用已有 UV 微分估算一像素的轴对齐覆盖范围，并用已有相机抖动把发光足迹还原到像素中心。足迹全部处于已有纹素时复用其颜色，跨界才按面积混合线性 RGB。远处按足迹选预滤 mip，限制在完整覆盖同一子贴图的级数内。Lumenfold 按 Vulkan 1.3 的图像复制协议复用游戏生成的 mip，在资源重载时复制全页，动画更新时只复制对齐的变化矩形。此实现只过滤可见的贴图自发光颜色，选灯、阴影、发光遮罩回调、反射、全路径和各降噪器沿用原配置。 [Vulkan 图像复制规范](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdCopyImage.html)
+
+最小场景 `point_emission_motion` 暂移相机观察两个单独的子贴图。近处高对比图案仍可辨，远处蓝色图案使用 mip；两个子贴图边界共存。Cycles 5.3.1 的 8192 SPP OIDN 参考图只烘焙一次。Vulkan NRC 快照以及邻近的普通材质用例 `mirrored_uv_normal` 通过。截图对照见 `artifact/lumenfold-three-gi/emission-fixture-preview.png`。
+
+庭院使用原生 1920×1080 DLAA、NRC 漫射 100%、SIGMA 和两路 REBLUR、0.80 反射粗糙度上限，以及同一条 120 帧轨迹。按与灯面相同的世界坐标对齐后，左右灯芯相邻帧显示亮度差 P95 约为 2.02 → 1.72、2.06 → 1.77 个 RGB8 级。灯旁砂岩的同一统计约为 1.25 → 1.25、1.23 → 1.23。逐帧图和统计分别为 `courtyard-emission-motion.webp` 与 `emit-filter-motion-metrics.json`。
+
+使用同一份 ABI 21 试验构建通过启动时控制是否挂载发光图集进行 A/B。Vulkan 使用 RTX 4090（621.47）、239,408 个三角形和 6 区块。关闭读回及阶段计时后采三遍轨迹，357 个有效客户端帧间隔，平均为 6.796 → 6.885 ms，147.15 → 145.24 FPS，P95 为 13.342 → 13.887 ms。原始日志为 `emit-filter-speed-{base,new}-nrc.log`。
+
+同构建将方块的发光映射和能量系数在载入阶段设为零，保留同一几何、相机及重建配置。即使宿主挂载发光图集，材质调色板也专门化为不带覆盖过滤和 mip 页的着色器。带阶段计时的纯非发光对照，几何及储样为 0.526 → 0.514 ms，GPU 平均整帧为 6.309 → 6.285 ms，GPU P95 为 6.566 → 6.580 ms。客户端平均为 6.591 → 6.654 ms，P95 为 12.999 → 13.457 ms。此短测未检测到普通着色的 GPU 增量，客户端帧间隔仍有波动。原始日志为 `emit-ordinary-{base,new}-nrc.log`。
+
+首轮覆盖过滤后，固定机位下灯芯原始自发光的相邻帧差 P99 从 9.529 降为 0.00419（线性 HDR），DLAA 输入仍约 0.381。扣除自发光和原始直接光后，基础合成残差与原单点纹理变化的皮尔逊相关系数为 0.99983。漫射 REBLUR 的该区域输出本身基本稳定，基础合成仍用单纹素底色调制它。进一步试验仅给复用同一张点纹理的不透明非金属、非透射发光面复用已过滤的颜色。此处参考 Pharr、Jakob、Humphreys（2023）PBRT 第四版 §9.2 的漫射反射对反射率的线性依赖，并沿用 Pharr 等（2024）关于过滤与非线性着色顺序的分析。 [PBRT 漫射反射](https://www.pbr-book.org/4ed/Reflection_Models/Diffuse_Reflection) · [I3D 2024](https://research.nvidia.com/labs/rtr/publication/pharr2024stochtex/)
+
+复用覆盖结果后，固定机位的 DLAA 输入相邻帧差 P99 为 0.0965。基础合成扣掉发光后的变化与原始直接光缓冲相关系数达到 0.9994，进一步扣掉直接光后的残差 P99 为 0.00316。移动成片左右灯芯为 2.02 → 1.70 和 2.06 → 1.75 个 RGB8 级，灯旁砂岩基本持平。该版实测 140.63 FPS，平均 7.111 ms，P95 14.631 ms。同一轨迹的相机和画质配置保持一致，首个帧率基线使用禁用新分支的桥接构建，最终版本使用正常发布构建。发光表面的覆盖积分会增加成本；普通着色对照上面的数值独立报告。原始文件为 `emit-filter-shared-layer-nrc.log`、`emit-filter-speed-shared-nrc.log`、`emit-filter-stage-metrics.json` 和 `courtyard-emission-shared-motion.webp`。
+
+最终在 DX12（Agility 620）和 Vulkan 的混合 NRC 模式重跑了 `point_emission_motion` 与 `point_emission_diffuse_motion`，并检查了两端的原生 1080p PNG 和各自一次烘焙的 Cycles 8192 SPP 降噪参考图。常规材质的 Vulkan `mirrored_uv_normal` 同期用于检查相邻行为。双后端拼图为 `artifact/lumenfold-three-gi/emission-fixtures-backends.png`。
+
+决定撤回。庭院交互复查中灯芯仍可见闪动，移动成片的改善不足以抵消额外帧耗时。覆盖积分实现及专用快照撤出工作树，原实现、测试图与补丁归档于本机实验目录。
+
+## 庭院区块边界和池沿高光
+
+基线 Tileink `5d37ffec0`、Lumenfold `7fb3950`。Vulkan RTX 4090（621.47），原生 1080p DLAA、NRC 全率、SIGMA 和两路 REBLUR、反射粗糙度上限 0.80、固定曝光晴天、6 区块。回放从 `(0.5,65,17.5)` 到 `(0.5,65,11.58)`，停留后俯视水池，再往回走，两次通过 Z=16。每个停留窗口取最后 44 个客户端帧间隔，GPU 提交和客户端帧间隔分开记录。
+
+第一轮观察到 23 个慢原生调用，平均 520.02 ms，最长 586.92 ms。关闭 NRC 改用 Split RC 的控制组无相应停顿。带诊断的 NRC 对照记录了 22 次已有网络重建，反复发生在前后区块列逐帧替换时。首个新窗口超出原缓存 13 个单位的边界留量，之后已有缓存已包含场景，但新的加速结构没有沿用原身份，依然触发销毁和创建。重复配置本身仅约 17–19 ms，不能把半秒全部归给 SDK 配置。避免反复更换上下文后，两次跨界无慢调用，稳态池边 7.95 → 7.97 ms，水面俯视 10.64 → 10.60 ms。新世界或坐标代际变化仍重建，越出缓存时扩大实际超出方向的坐标域，保留原特征分辨率。原始日志为本机 `approach-{abi20,trace,fixed}-nrc.log` 与 `approach-control-split-rc.log`。
+
+跨界还影响了图像历史。刚性的旧对象按稳定运动 ID、实际几何、材质和可见性映射前一帧，供 DLAA、NRD 和主表面运动使用。新对象没有旧变换，给重建提供出屏运动。在流送重排帧禁用 DI 和 ReSTIR GI 的旧储样、ORCA 的上一帧关联，避免把旧布局里的光源或接收面编号用在新布局。真实视角切换、换世界及坐标系重置仍会使全屏历史失效。
+
+池沿斜视裁区 10 帧线性信号的逐像素标准差 P95 为直接光基础 0.1693、未滤局部灯漫射 1.6669、漫射 REBLUR 输出 Y 0.0153、光学反射为零、DLAA 前 0.1678、DLAA 后 0.0227。池沿材质粗糙度高于光学反射追踪上限，保有随机选灯产生的直接镜面高光。旧路径将它立即加到基础色，跳过镜面 REBLUR。新的非透射粗糙接收面将这笔辐射及同一可见性查询的距离交给现有镜面 REBLUR，只合成一次。无需混合不同事件的距离，也不增加反射光线或滤波会话。太阳光、解析灯、折射和已有反射路径仍走各自原有的信号。
+
+首个信号路由候选只更新了着色器资源表，未更新阶段的参数计数，导致庭院在解析阶段退回原版。统一资源表后重复出图。在同一池沿裁区，单张成片对五点中值的亮度绝对差 P95 从 11.71 降至 2.07 个 RGB8 亮度级，均值从 118.43 到 122.43。该空间指标包含贴图，和上面的逐帧测量是不同指标。对照为 `courtyard-rim-specular-review.png`。路由启用时，多一个直接光 RGBA32F 平面，1080p 约 31.64 MiB。
+
+联合修复的庭院回放在第 545 至 557 帧报告刚性表面重映射，连续保留可用的重建历史。两个过界段的全帧间隔均值为 8.07、8.21 ms，P95 为 15.80、17.14 ms，峰值为 16.23、20.25 ms。池边稳定取景 7.59 ms（131.75 FPS），俯视水面 10.42 ms（96.00 FPS）。这是带少量异步读回的画质回放，后两项用于描述同一路线。原始日志为 `approach-history-rim-v2-nrc.log`。此前只修缓存的候选日志仍保留用于区分两项问题。
+
+用 DX12（Agility 620）和 Vulkan 单线程重跑 `rough_mesh_light_grazing`、`rigid_streaming_history` 与 `glass_refracted_receiver_motion`。两端均实际启用 NRC、REBLUR 和 DLAA。新增场景各自一次烘焙 Cycles 5.3.1、8192 SPP、OIDN 参考；输出与参考都是原生 1080p。两组新增场景的双后端平均每通道差低于 0.006 个显示级。相邻玻璃场景的 Vulkan 输出与原始快照逐像素一致。本机拼图为 `courtyard-regression-dx12-vulkan-cycles.png`。
+
+对仅修缓存和联合修复分别抓取同一条轨迹跨界前后的第 9、12、22、39 帧。第 12 和 22 帧旧版碎石表面更粗糙，水面和墙缝细节也失稳。联合版在对应帧保留了墙缝与石材纹样。带逐帧截图时，两版前进段 P95 为 15.56、15.97 ms，最高 32.52、24.00 ms。回程段 P95 为 16.61、16.64 ms。对照为 `courtyard-chunk-crossing-review.png`，日志为 `boundary-review-{before,after}-nrc.log`。
+
+- Thomas Müller、Fabrice Rousselle、Jan Novák、Alexander Keller，《Real-Time Neural Radiance Caching for Path Tracing》，2021，以及 NVIDIA RTX 团队 RTXGI 2.9／NRC 0.16 集成指南第 3 步。用于确认动态场景持续学习、坐标边界以及配置只在必要时更新。保留官方 NRC bridge，只修 Tileink 的生命周期。 [原论文](https://research.nvidia.com/labs/rtr/publication/muller2021nrc/) · [RTXGI 指南](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md)
+- NVIDIA RTX 团队，NRD 4.18.0、NRD Sample、`vk_denoise_nrd` 和 DLSS 集成指南。用于核对镜面去材质辐射、对应的命中距离、解遮挡和运动方向。接入沿用已有 NRD 和 DLAA 会话，未移植样例。 [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md) · [NRD Sample](https://github.com/NVIDIA-RTX/NRD-Sample) · [Vulkan 降噪示例](https://github.com/nvpro-samples/vk_denoise_nrd) · [DLSS 集成指南](https://github.com/NVIDIA/DLSS/blob/main/doc/DLSS_Programming_Guide_Release.pdf)
+- NVIDIA RTX Team，《Real-Time Path Tracing in Games》，2026 年 6 月，及 RTXDI 的降噪置信度和 GI 集成指南。用于核对保留背景历史与淘汰失效储样的区别。没有增加置信度纹理或新的跨帧缓存。 [白皮书](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/README.md) · [RTXDI 置信度](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/Confidence.md) · [ReSTIR GI 接入](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md)
+- Evgeny Makarov（NVIDIA，2023）、Juha Sjoholm（NVIDIA，2022）和 Khronos Vulkan 规范用于排查遍历与提交等待。对照复现后将修复定位在宿主 NRC 生命周期，并未改变加速结构的求交算法或 Vulkan 同步。 [Makarov](https://developer.nvidia.com/blog/practical-tips-for-optimizing-ray-tracing/) · [RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Vulkan 同步](https://docs.vulkan.org/spec/latest/chapters/synchronization.html) · [Vulkan WSI](https://docs.vulkan.org/spec/latest/chapters/VK_KHR_surface/wsi.html)
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)
