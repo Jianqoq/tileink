@@ -56,6 +56,13 @@ void hy_compose(uint2 p) {
         color=inscatter+color*beta;
     }
 #endif
+#if HY_COMPOSE_GUIDES
+    bool mirror=false;
+#if HY_VIRTUAL_GUIDES
+    mirror=TI_RAW(40u).w!=0u && hy_mirror_demodulation(m);
+#endif
+    hy_write_guides(p,m.depth,mirror,color);
+#else
     [branch]if(TI_RAW(0u).z==0u){TI_STORE(p,float4(hy_clean(color),1));return;}
     float4 direct=TI_LOAD(sunlight,p);
     float4 key=TI_LOAD(sunlight,hy_plane(p,1));
@@ -81,4 +88,5 @@ void hy_compose(uint2 p) {
         case 17: color=m.depth>0?frac(float3(0.29f,0.47f,0.79f)*(m.row+1)):0;break;
     }
     TI_STORE(p,float4(hy_clean(color),1));
+#endif
 }

@@ -300,38 +300,39 @@ impl Chain {
             .last()
             .map_or_else(|| transport.output(), |a| Some(&a.out))
     }
-    pub(super) fn submit<'a>(
-        &'a mut self,
+    pub(super) fn submit_pass(
+        &mut self,
+        index: usize,
         primary: &GpuVisibility,
-        transport: &'a GpuTransport,
+        transport: &GpuTransport,
         camera: FilterCamera,
         jobs: &mut Vec<NativeSubmission>,
-    ) -> Result<&'a NativeTexture, NativeError> {
-        let mut color = transport
-            .output()
+    ) -> Result<(), NativeError> {
+        let (before, after) = self.0.split_at_mut(index);
+        let active = &mut after[0];
+        let color = before
+            .last()
+            .map_or_else(|| transport.output(), |pass| Some(&pass.out))
             .ok_or_else(|| invalid("missing ray radiance"))?;
-        for active in &mut self.0 {
-            let start = Instant::now();
-            let mut batch = NativeShaderBatch::new(&active.out.context);
-            let output = batch.overwrite_texture(&active.out)?;
-            active.pass.record(
-                &mut batch,
-                RayFrame {
-                    color,
-                    primary,
-                    transport,
-                    camera,
-                    output,
-                },
-            )?;
-            if !batch.batch.has_shader_writer(output.0) {
-                return Err(invalid("ray plugin did not write output"));
-            }
-            jobs.push(batch.submit()?.measured(active.name, start, 0));
-            active.pass.accepted();
-            color = &active.out;
+        let start = Instant::now();
+        let mut batch = NativeShaderBatch::new(&active.out.context);
+        let output = batch.overwrite_texture(&active.out)?;
+        active.pass.record(
+            &mut batch,
+            RayFrame {
+                color,
+                primary,
+                transport,
+                camera,
+                output,
+            },
+        )?;
+        if !batch.batch.has_shader_writer(output.0) {
+            return Err(invalid("ray plugin did not write output"));
         }
-        Ok(color)
+        jobs.push(batch.submit()?.measured(active.name, start, 0));
+        active.pass.accepted();
+        Ok(())
     }
 }
 

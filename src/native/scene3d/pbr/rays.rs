@@ -9,12 +9,14 @@ use super::{Renderer3D, Scene, SceneFrame, SceneStats, View, invalid};
 use crate::{NativeContext, NativeError, NativeSubmission, NativeTexture, ShaderTextureFormat};
 use std::time::Instant;
 
+mod frame_graph;
 mod layers;
 mod meter;
 pub use meter::{EyeAdaptation, RayMetering};
 pub(in crate::native::scene3d) mod output;
 mod progressive;
 use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
+use frame_graph::{Output, PathGraph, Stage};
 pub use layers::RayView;
 pub use output::{RayDisplay, RayToneMap};
 pub use progressive::{
@@ -285,6 +287,7 @@ pub(in crate::native::scene3d) struct Viewport {
     lights: GpuLights,
     transport: GpuTransport,
     plugins: Chain,
+    graph: PathGraph,
     plan: RayPlan,
     screen_materials: bool,
     display: output::Display,
@@ -339,6 +342,7 @@ impl Viewport {
         transport.caustic_splitting = settings.caustics;
         transport.split_signals = plan.split_signals;
         let chain = Chain::new(ctx, film, settings.filter, plugins)?;
+        let graph = PathGraph::new(Output::for_view(view, film.input != size), plan.passes)?;
         transport.rtxpt_guides = plan.motion == RayMotion::Secondary;
         transport.set_cache(plan.cache);
         transport.set_nrc(settings.nrc);
@@ -350,6 +354,7 @@ impl Viewport {
             mesh_lights: Vec::new(),
             lights,
             plugins: chain,
+            graph,
             plan,
             // Only an explicit plugin request needs the full screen atlas.
             screen_materials: plan.motion != RayMotion::None
@@ -476,89 +481,107 @@ impl Viewport {
             generation: self.generation,
         };
         let mut receiver_bytes = 0;
+        let output = Output::for_view(self.view, self.film.input != self.size);
+        let stages = self.graph.stages(output)?;
         let submissions = record_passes(|jobs| {
-            let primary = PrimaryCamera {
-                view_projection: matrix,
-                generation: self.generation,
-                ..Default::default()
-            };
-            let mut source = config.primary_source(self.plan);
-            if source == PrimarySource::InlinePath
-                && !self.hits.inline_lighting_allowed(query, &self.lights)?
-            {
-                source = PrimarySource::Rays;
-            }
-            receiver_bytes = self.hits.submit(query, primary, source, jobs, start)?;
-            let start = Instant::now();
-            self.transport
-                .set_lighting_rate(config.lighting_rate.percent() / 25);
-            self.transport
-                .set_thin_glass_direct_lighting(config.thin_glass_direct_lighting);
-            self.transport.set_roulette(
-                config
-                    .uses_path_roulette()
-                    .then(|| config.roulette_threshold.recip()),
-            );
-            let job = self.transport.render(
-                query,
-                &self.hits,
-                &self.lights,
-                TransportSettings {
-                    mode: config.mode,
-                    frame: self.index,
-                    rays: ReferenceSettings {
-                        samples: config.samples,
-                        max_bounces: config.bounces,
-                        ..Default::default()
-                    },
-                },
-            );
-            let lighting = "Ray transport";
-            for j in self.transport.drain_chunks() {
-                jobs.push(j.measured(lighting, start, 0));
-            }
-            jobs.push(job?.measured(lighting, start, 0));
-            #[cfg(any(feature = "dx12", feature = "vulkan"))]
-            query.probe_poses(&target.context)?;
-            let color = self
-                .plugins
-                .submit(&self.hits, &self.transport, camera, jobs)?;
-            let view = self.view;
-            let color = match view {
-                RayView::Beauty => color,
-                RayView::Raw if self.film.input == self.size => self
-                    .transport
-                    .output()
-                    .ok_or_else(|| invalid("missing path color"))?,
-                _ => {
-                    let raw = self
-                        .transport
-                        .output()
-                        .ok_or_else(|| invalid("missing path color"))?;
-                    let input = layers::source(view, &self.transport, &self.plugins)?;
-                    if self.probe.as_ref().is_none_or(|p| p.view != view) {
-                        self.probe = Some(layers::Probe::new(&target.context, self.size, view)?);
+            for &stage in stages {
+                match stage {
+                    Stage::Visibility => {
+                        let primary = PrimaryCamera {
+                            view_projection: matrix,
+                            generation: self.generation,
+                            ..Default::default()
+                        };
+                        let mut source = config.primary_source(self.plan);
+                        if source == PrimarySource::InlinePath
+                            && !self.hits.inline_lighting_allowed(query, &self.lights)?
+                        {
+                            source = PrimarySource::Rays;
+                        }
+                        receiver_bytes = self.hits.submit(query, primary, source, jobs, start)?;
                     }
-                    let probe = self
-                        .probe
-                        .as_ref()
-                        .ok_or_else(|| invalid("missing diagnostic target"))?;
-                    probe.submit(&target.context, raw, input, target, jobs)?;
-                    if view.data() {
-                        return Ok(());
+                    Stage::Transport => {
+                        let start = Instant::now();
+                        self.transport
+                            .set_lighting_rate(config.lighting_rate.percent() / 25);
+                        self.transport
+                            .set_thin_glass_direct_lighting(config.thin_glass_direct_lighting);
+                        self.transport.set_roulette(
+                            config
+                                .uses_path_roulette()
+                                .then(|| config.roulette_threshold.recip()),
+                        );
+                        let job = self.transport.render(
+                            query,
+                            &self.hits,
+                            &self.lights,
+                            TransportSettings {
+                                mode: config.mode,
+                                frame: self.index,
+                                rays: ReferenceSettings {
+                                    samples: config.samples,
+                                    max_bounces: config.bounces,
+                                    ..Default::default()
+                                },
+                            },
+                        );
+                        let lighting = "Ray transport";
+                        for j in self.transport.drain_chunks() {
+                            jobs.push(j.measured(lighting, start, 0));
+                        }
+                        jobs.push(job?.measured(lighting, start, 0));
+                        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+                        query.probe_poses(&target.context)?;
                     }
-                    &probe.image
+                    Stage::Filter(index) => {
+                        self.plugins.submit_pass(
+                            index,
+                            &self.hits,
+                            &self.transport,
+                            camera,
+                            jobs,
+                        )?;
+                    }
+                    Stage::Inspect => {
+                        let raw = self
+                            .transport
+                            .output()
+                            .ok_or_else(|| invalid("missing path color"))?;
+                        let view = self.view;
+                        let input = layers::source(view, &self.transport, &self.plugins)?;
+                        if self.probe.as_ref().is_none_or(|p| p.view != view) {
+                            self.probe =
+                                Some(layers::Probe::new(&target.context, self.size, view)?);
+                        }
+                        let probe = self
+                            .probe
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing diagnostic target"))?;
+                        probe.submit(&target.context, raw, input, target, jobs)?;
+                    }
+                    Stage::Display => {
+                        let color = match output {
+                            Output::Beauty => self.plugins.output(&self.transport),
+                            Output::Raw => self.transport.output(),
+                            Output::DiagnosticColor => {
+                                self.probe.as_ref().map(|probe| &probe.image)
+                            }
+                            Output::DiagnosticData => None,
+                        }
+                        .ok_or_else(|| invalid("missing path display input"))?;
+                        output::submit(
+                            &self.display,
+                            &target.context,
+                            color,
+                            config.exposure,
+                            target,
+                            jobs,
+                            true,
+                        )?;
+                    }
                 }
-            };
-            output::submit(
-                &self.display,
-                &target.context,
-                color,
-                config.exposure,
-                target,
-                jobs,
-                true,
-            )
+            }
+            Ok(())
         })?;
         self.index = self.index.wrapping_add(1);
         self.ready = true;

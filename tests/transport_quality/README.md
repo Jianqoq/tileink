@@ -43,6 +43,8 @@ cargo test --release --no-default-features --features vulkan,quality-hybrid,qual
 
 用 `TILEINK_QUALITY_GROUP` 选择分类。可选 `lighting`（直接光和阴影）、`glass`（玻璃和水）、`mirrors`（镜面和运动）、`indirect`（间接光和网格灯）、`materials`（材质和贴图）、`foliage`（叶片透光）、`omm`（裁切微图）、`atmosphere`（大气）和 `volume`（体积散射）。`all` 或省略该变量时循环整个列表。还可以用 `TILEINK_QUALITY_CASES` 指定分类里的部分场景，多个名称用逗号分隔。
 
+开启 `quality-hybrid` 时，`TILEINK_QUALITY_GI` 可选 `split-rc`（默认）、`restir-gi`、`orca-sharc` 或 `nrc`。不同方案写出独立 PNG，复用同一 Cycles 参考。ReSTIR GI 需要 `TILEINK_RTXDI_INCLUDE`，NRC 需要 `TILEINK_NRC`。所选方案初始化失败时，测试报告错误。
+
 `environment` 检查 HDRI 环境采样，`geometry` 检查蒙皮与 LOD。LOD 用例在同一机位保存 `before`、`switch`、`after` 三帧，共用一张原模 Cycles 参考。点击任一帧放大后，可以切换滑动对照的左图。全路径改变屏幕误差预算，交给生产选级器。混合光追接收由调用端切换的网格，沿用同一实例 ID。PNG 适合看轮廓和阴影变化，连续闪烁还需要逐帧分析。
 
 ```powershell
@@ -85,8 +87,11 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | shell、mirror_shell、double_shell | 同样三条路径看小网格灯照亮漫反射球体，区分可见发光和接收到的光 |
 | pan、cut | 同一目标机位，比较连续移动和切镜 |
 | room、bounce | 室内反弹、彩色墙和直接光受遮挡时的间接光 |
+| sparse_diffuse_bounce_motion | 相机移动时看灰地面上的红蓝漫反射，开阔半球中的未命中射线也计入采样预算 |
+| large_triangle_gi_reuse | 镜头后大三角形反照可见墙面，同时检查间接连接的终点自交和紧贴反射面的真实遮挡 |
 | separate、merged | 十块发光面分成十个网格与合成一个网格，三角形和功率不变 |
 | textured_mesh_light | 同一双色发光贴图在直视、镜面倒影和漫反射墙地中的表现。暗像素用于检查光源采样与实际发光是否一致 |
+| sparse_textured_mesh_light_motion | 发光细条避开三角形功率估计的四个点，检查低概率高能直射样本与相机移动时的残留 |
 | mirrored_uv_normal | 同一张切线空间法线贴图施加给正常 UV 与镜像 UV 面板，检查高光方向和翻转的切线手性 |
 | hdr_spot | 线性 HDR 全景中加入小面积高能量光源。观察镜面亮斑、粗糙表面与遮挡产生的软阴影 |
 | skinned_mirror_shadow | 两关节 GPU 蒙皮逐帧弯曲，检查物体轮廓、投影和镜中形状是否同步 |
@@ -94,6 +99,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | omm_leaf_shadow、omm_leaf_reflection | 块压缩裁切叶片的孔隙、遮挡与倒影，与普通 Alpha 裁切对照 |
 | leaf_front_light、leaf_back_light | 同组漫反射叶片对照，分别从正面和背面照亮薄叶 |
 | vitrine_open、vitrine_clear、vitrine_frosted、vitrine_water、vitrine_liquid_glass | 比较裸露物体、清玻璃、毛玻璃、水及弯曲的玻璃表面。观察内部物体、表面倒影和透射形变 |
+| glass_replay_hdr | 两层闭合玻璃、HDR 环境和三盏灯，检查多级玻璃分支重放及灯光采样 |
 | atmosphere_day、atmosphere_haze | 日间和低太阳高气溶胶。原始参考的天空沿 Z 轴向上。保留独立的 PBR 天空背景图，仅光追输出包含环境照明 |
 | atmosphere_terminator | 单个低面数平滑哑光球。斜射阳光检查明暗交界是否沿三角面出现台阶 |
 | atmosphere_horizon | Y 轴向上的物理天空，检查地平线、太阳位置、地面阴影和球面倒影 |

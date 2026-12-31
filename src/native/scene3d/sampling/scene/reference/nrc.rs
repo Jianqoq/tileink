@@ -9,12 +9,12 @@ use glam::Vec3;
 use std::rc::{Rc, Weak};
 
 #[derive(Default)]
-pub(super) struct State {
+pub(in crate::native::scene3d::sampling::scene) struct State {
     network: Option<Network>,
     failed: bool,
 }
 
-pub(super) struct Network {
+pub(in crate::native::scene3d::sampling::scene) struct Network {
     session: Rc<Session>,
     scene: Weak<()>,
     transform: Weak<()>,
@@ -123,7 +123,7 @@ impl Network {
         records: NativeShaderResource,
         color: NativeShaderResource,
         frame: u32,
-    ) -> super::Result<()> {
+    ) -> super::Result<NativeShaderResource> {
         let output = b.overwrite_texture(&self.output)?;
         b.batch
             .reconstruct(Pass {
@@ -131,7 +131,8 @@ impl Network {
                 params: Parameters::Nrc(frame),
                 images: Box::new([records.0, color.0, output.0]),
             })
-            .map_err(NativeError::Recording)
+            .map_err(NativeError::Recording)?;
+        Ok(output)
     }
     pub fn end(&self) -> super::Result<()> {
         self.session.end_nrc().map_err(NativeError::Recording)

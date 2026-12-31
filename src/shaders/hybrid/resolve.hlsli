@@ -130,9 +130,12 @@ void hy_diffuse_signal(uint2 p) {
     if(tiled)hy_load_base(p);
     float4 light=TI_LOAD(sunlight,hy_plane(p,2u));
     HySurface m=hy_load(gbuf,p);
+#if !HY_NRC_GATHER
     if(hy_rear_candidate(m) && TI_LOAD(bounce_ray,p).w<0) {
         light=TI_LOAD(optical,p);
-    }else if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
+    }else
+#endif
+    if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
         float4 local=TI_LOAD(ambient,p);
         float ao=1;
         bool blocked=!any(light.xyz>0);
@@ -244,10 +247,12 @@ void hy_base(uint2 p) {
                 float tag=TI_LOAD(bounce_ray,p).w;
                 if(tag<0)weight=hy_unpack_rgb(-tag);
             }
+#if !HY_PIXEL_GI
             if(HY_DIFFUSE_SUPPORT>=0 && TI_RAW(0u).w!=0u && any(weight>0) && !hy_rear_candidate(m)) {
                 lit=hy_diffuse_support(p,lit);
                 lit=hy_joint_support(p,m,max(0,lit),HY_DIFFUSE_SUPPORT);
             }
+#endif
             TI_STORE(p,float4(hy_clean(m.emission+direct+key+weight*max(0,lit)),1));
             return;
         }

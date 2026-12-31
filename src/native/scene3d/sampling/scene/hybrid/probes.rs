@@ -1,6 +1,7 @@
 //! The probe directory and its directional intervals share a single GPU
 //! allocation. This is a per-frame solve, so no camera-relative data can
 //! survive a world change. The buffer is cleared by the device.
+use super::program::FrontProbes;
 use super::{Cascades, Result, SamplingDevice, invalid};
 use crate::{
     NativeError, NativeShaderBatch, NativeShaderResource, NativeTexture, ShaderPipeline,
@@ -72,9 +73,13 @@ impl Probes {
 pub(super) struct Work {
     clear: ShaderPipeline,
     buffer: Buffer,
+    front: Option<Buffer>,
+    front_capacity: [u32; 2],
     bytes: u32,
     pub slots: u32,
 }
+
+pub(super) const FRONT_HIT_BYTES: u32 = 32;
 
 // Keep the camera depth and eight containing object IDs after the
 // irradiance table. The two work lists and counters keep their offsets.
@@ -113,13 +118,43 @@ impl Work {
         device: &SamplingDevice,
         size: [u32; 2],
         reuse: bool,
+        group_front: bool,
     ) -> Result<&'a Self> {
         let adapter = &device.context.adapter;
-        let (bytes, slots) = work_layout(size, reuse, adapter.limits().storage_buffer_bytes)?;
-        if work.as_ref().is_none_or(|w| w.bytes != bytes) {
+        let limit = adapter.limits().storage_buffer_bytes;
+        let (bytes, slots) = work_layout(size, reuse, limit)?;
+        let front_capacity = if group_front {
+            [
+                front_layout(size, 4, limit),
+                front_layout(size, 4 + FRONT_HIT_BYTES, limit),
+            ]
+        } else {
+            [0; 2]
+        };
+        if work.as_ref().is_none_or(|w| {
+            w.bytes != bytes || w.slots != slots || w.front_capacity != front_capacity
+        }) {
+            let [ordinary, split] = front_capacity;
+            let buffer = Buffer::new(adapter, bytes as usize).map_err(NativeError::Recording)?;
+            // An optional queue expansion follows the local path state's headroom policy.
+            // Query once at allocation time. A failed expansion keeps the ordinary queue.
+            let mut front = None;
+            if split > 0
+                && adapter.memory_usage().is_some_and(|memory| {
+                    u64::from(split) <= memory.budget_bytes.saturating_sub(memory.used_bytes) / 8
+                })
+            {
+                front = Buffer::new(adapter, split as usize).ok();
+            }
+            if front.is_none() && ordinary > 0 {
+                front =
+                    Some(Buffer::new(adapter, ordinary as usize).map_err(NativeError::Recording)?);
+            }
             *work = Some(Self {
                 clear: super::super::photons::clear_buckets([1, 1])?,
-                buffer: Buffer::new(adapter, bytes as usize).map_err(NativeError::Recording)?,
+                buffer,
+                front,
+                front_capacity,
                 bytes,
                 slots,
             });
@@ -127,18 +162,42 @@ impl Work {
         work.as_ref()
             .ok_or_else(|| invalid("missing hybrid work list"))
     }
-    pub fn reset(&self, b: &mut NativeShaderBatch) -> Result<NativeShaderResource> {
-        let res = b
-            .batch
-            .overwrite_buffer(&self.buffer)
-            .map(NativeShaderResource)
-            .map_err(NativeError::Recording)?;
-        b.record(&self.clear, &[res])?;
-        Ok(res)
+    pub fn front_probes(&self) -> FrontProbes {
+        match &self.front {
+            Some(front) if front.state.size == self.front_capacity[1] => FrontProbes::SplitFirstHit,
+            Some(_) => FrontProbes::Grouped,
+            None => FrontProbes::Ungrouped,
+        }
+    }
+    pub fn reset(
+        &self,
+        b: &mut NativeShaderBatch,
+    ) -> Result<(NativeShaderResource, Option<NativeShaderResource>)> {
+        let mut clear = |buffer: &Buffer| -> Result<NativeShaderResource> {
+            let res = b
+                .batch
+                .overwrite_buffer(buffer)
+                .map(NativeShaderResource)
+                .map_err(NativeError::Recording)?;
+            b.record(&self.clear, &[res])?;
+            Ok(res)
+        };
+        Ok((
+            clear(&self.buffer)?,
+            self.front.as_ref().map(clear).transpose()?,
+        ))
     }
     pub fn bytes(&self) -> u64 {
-        self.bytes.into()
+        u64::from(self.bytes) + self.front.as_ref().map_or(0, |b| u64::from(b.state.size))
     }
+}
+
+fn front_layout([w, h]: [u32; 2], stride: u32, limit: u32) -> u32 {
+    w.checked_mul(h)
+        .and_then(|pixels| pixels.checked_mul(stride))
+        .and_then(|bytes| bytes.checked_add(16))
+        .filter(|&bytes| bytes <= limit)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -157,6 +216,15 @@ mod tests {
         ] {
             let n = size[0] * size[1];
             let mandatory = 16 + n * 8 + SENSOR_BYTES;
+            let front = 16 + n * 4;
+            assert_eq!(front_layout(size, 4, front), front);
+            assert_eq!(front_layout(size, 4, front - 1), 0);
+            let split_front = front + n * FRONT_HIT_BYTES;
+            assert_eq!(
+                front_layout(size, 4 + FRONT_HIT_BYTES, split_front),
+                split_front
+            );
+            assert_eq!(front_layout(size, 4 + FRONT_HIT_BYTES, split_front - 1), 0);
             assert_eq!(work_layout(size, false, u32::MAX).unwrap(), (mandatory, 0));
             assert!(work_layout(size, true, mandatory - 1).is_err());
             for room in [0, 79, 80, 480, 1 << 27] {
@@ -170,6 +238,8 @@ mod tests {
             }
         }
         assert!(work_layout([u32::MAX, 2], true, u32::MAX).is_err());
+        assert_eq!(front_layout([u32::MAX, 2], 4, u32::MAX), 0);
+        assert_eq!(front_layout([1 << 29, 1], 4 + FRONT_HIT_BYTES, u32::MAX), 0);
     }
 
     #[test]

@@ -32,6 +32,7 @@ enum ClusterSource<'a> {
     Labels(&'a [u32]),
 }
 pub mod curves;
+pub mod render_graph;
 mod resolution;
 pub mod sampling;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]

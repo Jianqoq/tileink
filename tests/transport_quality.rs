@@ -546,6 +546,23 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
             anti_aliasing: hybrid::AntiAliasing::SuperResolution(SuperResolution::Dlaa),
             ..Default::default()
         };
+        let gi = std::env::var("TILEINK_QUALITY_GI").unwrap_or_else(|_| "split-rc".into());
+        let output = match gi.as_str() {
+            "split-rc" => "hybrid",
+            "restir-gi" => {
+                cfg.restir_gi = Some(hybrid::RestirGi::default());
+                "hybrid-restir-gi"
+            }
+            "orca-sharc" => {
+                cfg.orca_sharc = Some(hybrid::OrcaSharc::default());
+                "hybrid-orca-sharc"
+            }
+            "nrc" => {
+                cfg.nrc = Some(hybrid::NrcGi::default());
+                "hybrid-nrc"
+            }
+            _ => return Err(format!("Unknown snapshot GI mode {gi:?}").into()),
+        };
         if let Some(r) = &mut cfg.reflections {
             r.max_optical_bounces = std::num::NonZeroU32::new(BOUNCES);
         }
@@ -562,12 +579,21 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
                 .wait()?;
             if let Some(stage) = lod_label(index) {
                 save(
-                    &format!("hybrid-{stage}"),
+                    &format!("{output}-{stage}"),
                     renderer.linear().ok_or("No hybrid output")?,
                 )?;
             }
         }
         let active = renderer.report().ok_or("No hybrid frame")?;
+        if [active.restir_gi, active.orca_sharc, active.nrc]
+            != [
+                cfg.restir_gi.is_some(),
+                cfg.orca_sharc.is_some(),
+                cfg.nrc.is_some(),
+            ]
+        {
+            return Err(format!("Requested GI did not initialize: {active:?}").into());
+        }
         if masked {
             eprintln!(
                 "{API} {} mapped triangles={} supported={}",
@@ -581,7 +607,7 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
             return Err(format!("Missing NRD or DLAA bridge: {active:?}").into());
         }
         if case.lod_switch.is_none() {
-            save("hybrid", renderer.linear().ok_or("No hybrid output")?)?;
+            save(output, renderer.linear().ok_or("No hybrid output")?)?;
         }
         if masked && bc7 {
             let fallback = case_atlas(ctx, case, true, false)?;
@@ -600,7 +626,7 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
                     .wait()?;
             }
             save(
-                "hybrid-alpha",
+                &format!("{output}-alpha"),
                 renderer.linear().ok_or("No alpha-cutout output")?,
             )?;
         }

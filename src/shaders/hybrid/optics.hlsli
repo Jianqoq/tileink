@@ -466,6 +466,20 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
         traced=traced || (follow && hy_split_glass(m));
 #endif
         float3 direct;
+#if HY_CONTINUE && HY_SAMPLES && HY_SPLIT_GLASS && !TI_POINT_PROGRAM && !HY_DISPERSION
+        bool prefix=follow && split<=route;
+#if HY_VOLUME
+        prefix=prefix && (media.depth==0u || ti_volume(media).rate<=0);
+#endif
+        // A replay will discard the parent lighting at the requested split.
+        // hy_sample_light advances two sun and four pooled-light dimensions.
+        if(prefix){
+            if(any(HY_RADIANCE>0))seed+=2u*0x9e3779b9u;
+            if(settings.region.z>0u)seed+=4u*0x9e3779b9u;
+            irradiance=0;
+            direct=0;
+        }else
+#endif
 #if HY_VOLUME
         if(media.depth>0u && ti_volume(media).rate>0)
             direct=hy_volume_surface(media,h,m,v,seed,traced,irradiance);

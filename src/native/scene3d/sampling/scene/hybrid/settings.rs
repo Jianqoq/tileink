@@ -195,11 +195,84 @@ pub enum Denoiser {
     Nrd,
 }
 
+/// Screen-space reuse of traced diffuse GI candidates with the local RTXDI SDK.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RestirGi {
+    /// Zero uses only the current frame's new candidate.
+    pub history: u32,
+    /// Number of spatial candidates, from zero through eight.
+    pub neighbors: u32,
+    pub spatial_radius: f32,
+    /// Number of diffuse segments, starting at the camera-visible surface.
+    pub bounces: u32,
+    /// Opt in to bounded Russian roulette after the first candidate hit.
+    /// Fewer continuation rays can increase the variance of the suffix.
+    pub continuation_roulette: bool,
+}
+
+impl Default for RestirGi {
+    fn default() -> Self {
+        Self {
+            history: 8,
+            neighbors: 1,
+            spatial_radius: 12.,
+            bounces: 2,
+            continuation_roulette: false,
+        }
+    }
+}
+
+/// Joint same-frame ORCA reconstruction and persistent world-space `SHaRC` updates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrcaSharc {
+    pub seed_percent: f32,
+    pub voxel_size: f32,
+    pub bounces: u32,
+}
+
+impl Default for OrcaSharc {
+    fn default() -> Self {
+        use super::super::RadianceCache;
+        Self {
+            seed_percent: RadianceCache::DEFAULT_ORCA_SEED_PERCENT,
+            voxel_size: RadianceCache::DEFAULT_ORCA_VOXEL_SIZE,
+            bounces: 2,
+        }
+    }
+}
+
+/// Use the optional NVIDIA RTXGI network for diffuse indirect terminal radiance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NrcGi {
+    pub bounces: u32,
+    /// Trace normally until the network has received this many training frames.
+    pub training_frames: u32,
+}
+
+impl Default for NrcGi {
+    fn default() -> Self {
+        Self {
+            bounces: 2,
+            training_frames: 16,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub intersection: Intersection,
     pub direct: Direct,
     pub indirect: Cascades,
+    /// When present, selects RTXDI `ReSTIR` GI in place of the cascade solve.
+    pub restir_gi: Option<RestirGi>,
+    /// When present, selects the joint cache in place of the cascade solve.
+    pub orca_sharc: Option<OrcaSharc>,
+    /// When available, selects the NVIDIA neural cache in place of the cascade solve.
+    pub nrc: Option<NrcGi>,
+    /// Opt in to experimental adaptive screen probes for indirect diffuse
+    /// lighting with diffuse NRD. Skipping compatible receivers can save
+    /// tracing work, but rare bright paths can spread into a visible patch.
+    pub adaptive_screen_probes: bool,
     pub reflections: Option<Reflections>,
     pub occlusion: Occlusion,
     pub shadows: Denoiser,
@@ -229,6 +302,10 @@ impl Default for Settings {
             intersection: Intersection::Auto,
             direct: Direct::default(),
             indirect: Cascades::default(),
+            restir_gi: None,
+            orca_sharc: None,
+            nrc: None,
+            adaptive_screen_probes: false,
             reflections: Some(Reflections::default()),
             occlusion: Occlusion::default(),
             shadows: Denoiser::default(),
@@ -258,6 +335,10 @@ impl Denoiser {
 }
 
 impl Settings {
+    pub(super) const fn pixel_gi(self) -> bool {
+        self.restir_gi.is_some() || self.orca_sharc.is_some() || self.nrc.is_some()
+    }
+
     /// Exposure and metering affect only the final display. Changing a live
     /// constant sky keeps the same canonical sample domain until it is added
     /// or removed. Camera cuts / world swaps still use generation.
@@ -310,6 +391,26 @@ impl Settings {
             || !(-20.0..=20.0).contains(&self.exposure)
             || !self.environment.into_iter().all(nonnegative)
             || g.levels > 6
+            || self.nrc.is_some_and(|gi| {
+                self.restir_gi.is_some()
+                    || self.orca_sharc.is_some()
+                    || !(2..=4).contains(&gi.bounces)
+                    || gi.training_frames > 4096
+            })
+            || self.orca_sharc.is_some_and(|gi| {
+                !(self.restir_gi.is_none()
+                    && gi.seed_percent > 0.
+                    && gi.seed_percent < 100.
+                    && positive(gi.voxel_size)
+                    && gi.voxel_size.recip().is_normal()
+                    && (1..=4).contains(&gi.bounces))
+            })
+            || self.restir_gi.is_some_and(|gi| {
+                gi.history > 64
+                    || gi.neighbors > 8
+                    || !(0.0..=256.).contains(&gi.spatial_radius)
+                    || !(1..=4).contains(&gi.bounces)
+            })
             || (g.levels > 0
                 && (!positive(g.spacing)
                     || !(1..=64).contains(&g.directions)

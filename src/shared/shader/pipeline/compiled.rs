@@ -23,6 +23,7 @@ impl ShaderKernel {
                     B::Uniform => K::Uniform(b.size),
                     B::Read => K::ReadBuffer,
                     B::Acceleration => K::Acceleration,
+                    B::Write if b.size > 4 => K::ReadWriteStructuredBuffer(b.size),
                     B::Write => K::ReadWriteBuffer,
                     B::Texture => K::Texture,
                     B::TextureWrite => K::WriteTexture(texture_format(b.size)),

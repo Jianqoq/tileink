@@ -333,6 +333,11 @@ void hy_rear_probe(uint2 p,HySurface pane) {
 void hy_probe(uint2 launch) {
     uint index=hy_task_index(launch);
     uint2 counts=next_queue.Load2(0u);
+#if HY_GROUPED_FRONT
+    uint item;
+    bool joint;
+    if(!hy_front_task(index,item,joint))return;
+#else
     // Separate the two disjoint lists for high-complexity traversal.
     // D94. No copy, reclassification, or additional queue is needed.
 #if HY_REAR_ONLY
@@ -345,6 +350,7 @@ void hy_probe(uint2 launch) {
     if(index>=counts.x)return;
 #endif
     uint item=next_queue.Load(16u+index*4u);
+#endif
     uint2 p=hy_coord(item&HY_PIXEL_MASK);
     HySurface m=hy_load(gbuf,p);
 #if HY_REAR_ONLY
@@ -358,7 +364,9 @@ void hy_probe(uint2 launch) {
 #endif
     float3 value=0;
     float t=HY_INF;
+#if !HY_GROUPED_FRONT
     bool joint=(item&HY_JOINT)!=0;
+#endif
     float3 emitted=0;
     bool resume=false,sampledSheet=false;
     float3 firstLight=0;
@@ -383,10 +391,24 @@ void hy_probe(uint2 launch) {
             if(hy_mirror_demodulation(face))candidate=float4(face.g,dot(face.g,TI_LOAD(receivers,hy_plane(q,3u)).xyz));
         }
 #endif
-        float3 d=joint?normalize(hy_joint_direction(p,m,eye,u)):hy_cone(m.n,sqrt(1-u.y),u.x);
+#if HY_PROBE_FIRST_REPLAY
+        uint address=hy_front_hit_address(index);
+        float4 ray=asfloat(hy_front_queue.Load4(address));
+        float3 d=ray.xyz;
+        if(ray.w<0)t=0;
+        else if(ray.w<HY_INF){
+            uint4 record=hy_front_queue.Load4(address+16u);
+            TiHit hit=(TiHit)0;
+            hit.t=ray.w;
+            hit.obj=record.x;
+            hit.prim=record.y;
+            hit.uv=asfloat(record.zw);
+#else
+        float3 d=hy_probe_direction(p,m,eye,u,joint);
         TiHit hit;
-        if(dot(d,m.g)<=0 || (joint && dot(m.n,d)<=0))t=0;
+        if(hy_probe_below_surface(m,d,joint))t=0;
         else if(hy_closest(pos,d,id,m.g,hit)){
+#endif
             t=hit.t;
             // A replayed optical hit must see the same direction and mip
             // footprint as the probe which classified its interface.
@@ -453,9 +475,12 @@ void hy_probe(uint2 launch) {
 #endif
         uint direction=min(uint(u.x*HY_DIRS),HY_DIRS-1u);
         u.x=frac(u.x*HY_DIRS);
+        // The receiver stays fixed across intervals. Advance the directory
+        // offsets alongside the interval instead of summing earlier levels.
+        int3 cellNormal=int3(round(m.n*8));
+        HyCascade c=hy_cascade(0u);
         [loop]for(uint level=0;level<HY_LEVELS;level++) {
-            HyCascade c=hy_cascade(level);
-            uint slot=hy_slot(c,hy_cell(p,c),p);
+            uint slot=hy_slot(c,hy_home(pos,cellNormal,c.pitch),p);
             bool last=level+1u==HY_LEVELS || t<=HY_PITCH*4*float(1u<<(2u*level));
             if(slot!=~0u){
                 uint addr=hy_bin(c,slot,direction);
@@ -469,6 +494,10 @@ void hy_probe(uint2 launch) {
                 }
             }
             if(last)break;
+            c.base+=c.slots*(16u+32u*c.bins);
+            c.slots=max(1u,c.slots>>2u);
+            c.bins*=4u;
+            c.pitch*=2;
             u*=2;
             direction=direction*4u+uint(u.x)+2u*uint(u.y);
             u=frac(u);
@@ -648,6 +677,9 @@ float3 hy_gather(uint2 p, HySurface m, float ao, out float firstHit) {
     float4 total=0;
     float support=0;
     float3 pos=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
+#if HY_SCREEN_PROBES
+    bool intervalOnly=TI_LOAD(ambient,p).w==float(HY_INTERVAL_ONLY_TAG);
+#endif
     if(any(hy_diffuse(m)>0)){
         HyCascade c=hy_cascade(0);
         HyStencil stencil=hy_stencil(hy_lattice(pos,c.pitch),int3(round(m.n*8)));
@@ -660,6 +692,15 @@ float3 hy_gather(uint2 p, HySurface m, float ao, out float firstHit) {
             total+=asfloat(frame_grid.Load4(hy_bin(c,slot,0u)))*w;
             support+=w;
         }
+#if HY_SCREEN_PROBES
+        if(intervalOnly && total.w<=0){
+            uint slot=hy_slot(c,hy_home(p,c.pitch),p);
+            if(slot!=~0u){
+                total=asfloat(frame_grid.Load4(hy_bin(c,slot,0u)));
+                support=1;
+            }
+        }
+#endif
     }
     float confidence=saturate(total.w/max(support*float(HY_DIRS),1e-8f));
     float3 light=total.w>0?total.xyz/total.w:0;
@@ -670,6 +711,19 @@ float3 hy_gather(uint2 p, HySurface m, float ao, out float firstHit) {
     // also need absolute spatial support. A lone trilinear corner can
     // cover every direction but contribute almost no weight here.
     bool filtered=TI_RAW(23u).w==2u && m.depth<HY_NRD_RANGE;
+#if HY_SCREEN_PROBES
+    // A shared estimate has no local hit distance. If the intervals
+    // are empty, the two actual observations preserve indirect energy.
+    // Rare bright paths can spread here. See the Bistro experiment
+    // in docs/native/experiments/bistro-render-graph-timing.md.
+    if(intervalOnly){
+        if(total.w<=0){
+            float3 a=TI_LOAD(bounce_ray,hy_screen_probe_origin(p,0u)).rgb;
+            float3 b=TI_LOAD(bounce_ray,hy_screen_probe_origin(p,1u)).rgb;
+            light=0.5f*(a+b);
+        }
+    }else
+#endif
     if(any(hy_diffuse(m)>0) && (total.w<=0 || filtered)){
         float tag=TI_LOAD(ambient,p).w;
         uint2 at=tag>1.5f?(hy_probe_anchor(p)^(tag>2.5f?1u.xx:0u.xx)):p;
@@ -677,8 +731,11 @@ float3 hy_gather(uint2 p, HySurface m, float ao, out float firstHit) {
         // A skipped lane in a shared quad has no distance of its own.
         float4 probe=TI_LOAD(bounce_ray,at);
         firstHit=probe.w;
-        // Weight local estimates more when a world cell covers many pixels.
+        // The RELAX input can use one traced sample at the receiver. Its
+        // optional local prefilter leaves the uncombined gather unchanged.
+#if !HY_COMBINED || HY_LOCAL_PROBE_MIX
         if(filtered)probe.rgb=hy_local_probes(p,m,pos,probe.rgb);
+#endif
         float diameter=(2*HY_DIRECT_KERNEL.x+1)*hy_pixel_width(m.depth);
         float covered=total.w*min(1,diameter/HY_PITCH);
         light=lerp(probe.rgb,light,covered/(covered+float(HY_DIRS)));

@@ -627,6 +627,46 @@ fn indirect(out: &mut Vec<Case>) {
         }
         out.push(s);
     }
+
+    // A narrow, strongly lit diffuse receiver covers only a small part
+    // of the ground's sampling hemisphere. The rest opens to black sky.
+    let mut s = Case::new("sparse_diffuse_bounce_motion");
+    s.eye = [0.0, 0.75, 4.8];
+    s.pitch = -0.27;
+    s.shift = 0.42;
+    s.travel = -0.25;
+    s.add(quad(-0.82 * Y, 9. * X, -10. * Z), [0.46; 3], Matte, 0.);
+    s.panel(
+        [-0.32, -0.06, -0.8],
+        0.33,
+        1.28,
+        [0.85, 0.055, 0.024],
+        Matte,
+    );
+    s.panel([0.64, -0.01, -0.86], 0.27, 1.1, [0.028, 0.16, 0.85], Matte);
+    s.spot([-0.34, 0.17, -0.20], [0.02, 0.01, -1.], [9.; 3]);
+    s.spot([0.64, 0.14, -0.26], [0., 0.03, -1.], [8.; 3]);
+    out.push(s);
+
+    // A wide triangle behind the camera is the first diffuse bounce.
+    // Its geometry spans a much larger range than the visible receiver.
+    let mut s = Case::new("large_triangle_gi_reuse");
+    s.panel([0., 0., 0.], 7., 4.4, [0.64; 3], Matte);
+    s.add(
+        quad(vec3(0., 0., 6.25), 800. * X, -800. * Y),
+        [0.53, 0.65, 0.86],
+        Matte,
+        0.,
+    );
+    s.add(
+        quad(vec3(0.47, -0.24, 6.24995), 0.54 * X, -0.71 * Y),
+        [0.08; 3],
+        Matte,
+        0.,
+    );
+    s.spot([-0.7, 0.55, 4.9], [0., 0., 1.], [29., 20., 13.]);
+    s.spot([0.84, 0.16, 4.6], [0., 0., 1.], [12., 19., 29.]);
+    out.push(s);
 }
 
 fn mesh_lights(out: &mut Vec<Case>) {
@@ -689,6 +729,36 @@ fn mesh_lights(out: &mut Vec<Case>) {
         Matte,
         0.,
     );
+    out.push(s);
+
+    let mut s = Case::new("sparse_textured_mesh_light_motion");
+    s.shift = 0.33;
+    s.travel = -0.18;
+    s.panel([0., 0., -0.12], 7., 4.4, [0.62; 3], Matte);
+    s.add(
+        quad(vec3(0.85, 0.84, 1.6), 1.24 * X, -0.78 * Y),
+        [18.; 3],
+        Emit,
+        0.,
+    );
+    // The luminous strip lies between the four mesh-power taps on both
+    // triangles. It still contributes to the diffuse receiver.
+    s.textures.push(FixtureTexture {
+        size: [64, 64],
+        rgba: (0..4096)
+            .map(|i| match (i % 64, i / 64) {
+                (49..=50, 5..=58) => [255, 8, 232, 255],
+                _ => [0, 0, 0, 255],
+            })
+            .collect(),
+    });
+    s.objects[1].map = Some(FixtureMap {
+        image: 0,
+        kind: TextureKind::Emissive,
+    });
+    s.point([-1.55, 0.4, 1.8], [2.1; 3]);
+    s.point([1.8, -0.72, 1.5], [1.9; 3]);
+    s.point([0.15, 1.37, 2.2], [2.3; 3]);
     out.push(s);
 }
 
@@ -937,6 +1007,39 @@ fn vitrines(out: &mut Vec<Case>) {
         s.panel([1.05, height, 5.5], 2.5, 0.12, [3., 2., 0.8], Emit);
         out.push(s);
     }
+}
+
+// The nonuniform environment and three explicit lights exercise pooled
+// next-event estimation before a closed dielectric splits a second time.
+fn glass_replay_hdr(out: &mut Vec<Case>) {
+    let mut s = Case::new("glass_replay_hdr");
+    s.sky = [0.035, 0.046, 0.07];
+    s.hdr = Some(HdrSpot {
+        size: [256, 128],
+        origin: [195, 47],
+        extent: [12, 8],
+        radiance: [17., 12., 8.],
+    });
+    s.panel([0., 0., -0.75], 4.5, 2.9, [0.09, 0.18, 0.22], Matte);
+    s.add(quad(-0.94 * Y, 9. * X, -7. * Z), [0.42; 3], Matte, 0.);
+    s.add(
+        ball(vec3(0.2, -0.32, -0.11), 0.47),
+        [0.58, 0.19, 0.09],
+        Matte,
+        0.,
+    );
+    for (x, z, thickness) in [(-0.24, 1.36, 0.32), (0.22, 0.76, 0.24)] {
+        s.add(
+            block(vec3(x, 0.05, z), vec3(2.9, 1.9, thickness)),
+            [1.; 3],
+            Solid,
+            0.015,
+        );
+    }
+    s.point([-1.9, 1.25, 1.85], [12., 8., 6.]);
+    s.point([1.65, 1.03, -0.25], [5., 11., 17.]);
+    s.point([0.38, 1.45, 0.98], [9., 8., 6.]);
+    out.push(s);
 }
 
 fn nested_water(out: &mut Vec<Case>) {
@@ -1266,6 +1369,7 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
     ("glass", |out| {
         windows(out);
         vitrines(out);
+        glass_replay_hdr(out);
         nested_water(out);
         glass_optics(out);
     }),

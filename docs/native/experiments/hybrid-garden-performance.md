@@ -455,3 +455,29 @@ gardenf 使用本页同一庭院 417 帧机位与 4096 SPP 参考，预热 30 �
 | Vulkan | 路径 | 5.463 | 183.04 | 5.483 | 5.502 | 1415 | 0.005518 |
 
 保留。混合模式在这个机位更快，绝对误差仍大于路径追踪。水面与池沿交界处的局部帧差约由 0.0104 降至 0.0050，局部 MAE 约由 0.0526 降至 0.0228。两端离屏测试覆盖共享射线、发光归属和不透明遮挡。
+
+## Minecraft 客户端复测
+
+2026-12-31，RTX 4090／621.47，Minecraft Java 26.3 与 Vulkan。隔离客户端采用 Lumenfold `5136460` 的工作区快照。原生 1920 × 1080，庭院固定机位 `(0.5, 65, 17.5)`，偏航 180°，俯仰 4°，FOV 70°，晴天 3600。视距、模拟距离和光追半径均为 6 区块，关闭垂直同步和帧生成。两种模式都上传 185 个驻留区段并报告 239,408 个三角形。启用后等约 18 秒，再取两组各 120 个连续客户端帧间隔。显存为退出前桥接器报告的单次设备用量，GPU 时间为桥接器最后 120 帧的提交计时。
+
+| 游戏内模式 | 客户端 FPS，两组 | 客户端 P95，两组 ms | Tileink GPU 平均 ms | GPU P95 ms | 设备用量 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 路径 `8e6548c0d`，RayGen，1 SPP，6 次反弹，RR F，原生 | 146.99 / 145.78 | 7.51 / 7.54 | 6.546 | 6.794 | 1989 |
+| 混合 `26a57b667`，硬件求交，Split RC，空间滤波，原生 TSR | 183.71 / 183.65 | 6.16 / 6.07 | 5.169 | 5.510 | 2219 |
+
+隔离桥接器为混合构建接收并校验新版 Lumenfold 的薄玻璃开关字段，混合渲染使用自身的光学设置。混合档实际附着了 39,448 个 OMM 三角形，三路实际使用内置空间滤波。两图同机位，混合档在地面和暗面保留了更多细颗粒。结果覆盖静止庭院与上述显示配置。原始日志和图在本机 `artifact/minecraft-current/current-{path,hybrid}.{log,png}`。
+
+NVIDIA FrameView 团队《FrameView 1.4 User Guide》用于核对应用帧时间与硬件和显示计数的区别。实际间隔由 Lumenfold 测试入口记录。NVIDIA Streamline 团队《How to Integrate NVIDIA DLSS 4 into Your Game with NVIDIA Streamline》用于核对 Ray Reconstruction 的集成角色与输入尺寸口径。两种模式保留各自原有的重建设置。 [NVIDIA FrameView 1.4](https://images.nvidia.com/content/geforce/technologies/frameview/frameview-1-4-user-guide-web-version.pdf#page=14) · [NVIDIA Streamline](https://developer.nvidia.com/blog/how-to-integrate-nvidia-dlss-4-into-your-game-with-nvidia-streamline)
+
+### 路径追踪接入帧图前后
+
+沿用上面的 Minecraft 庭院配置，以 `26a57b667` 的路径入口为基线。对照版只接入共享帧图。二进制用同一份兼容桥、编译配置与本机 RR 库，均输出原生 1080p，RayGen、RR F、1 SPP 与六次反弹。两组各取 120 帧，已排除首次启动后的预热。
+
+| 路径模式 | 客户端 FPS，两组 | 客户端 P95，两组 ms | GPU 平均 / P95 ms | 设备用量 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| 接入前 | 146.21 / 146.18 | 7.45 / 7.58 | 6.566 / 6.841 | 1993 |
+| 接入后 | 146.17 / 147.36 | 7.49 / 7.31 | 6.503 / 6.786 | 1992 |
+
+截图核对庭院结构、池边和灯下投影。两个开发客户端进程的玩家皮肤不同，第一人称手部有明显颜色差异。固定区域 `(260, 200)` 至 `(1660, 785)` 的 RGB8 平均绝对通道差为 0.58，P99 为 5。截图在各次预热后按客户端帧数触发，动画相位可以不同。单次 A/B 未观察到性能回退，结果不当作提速认证。日志 `artifact/minecraft-current/graph-{before,after}-path.log`，截图 `artifact/minecraft-current/courtyard-path-graph-comparison.png`。帧图的机制与来源见[通用 3D RenderGraph](../hybrid-rendering.md#通用-3d-rendergraph)。
+
+帧图调度与裁切材质重建引导的 Release 检查在 DX12、Vulkan 通过。`textured_mesh_light` 和 `vitrine_liquid_glass` 各两个采样档的八张 1080p 图均与原快照逐像素一致。DX12 快照为正确性检查，实际加载系统 SDK 616。旧独立测试 `ordered_hdr_plugins_and_disabled_path_have_distinct_gpu_work` 在接入前后的二进制均读到 1×1 的命中占位图，该项原有断言失败。

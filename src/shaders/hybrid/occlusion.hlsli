@@ -129,6 +129,7 @@ float hy_key_filter(uint2 p,HySurface m,float3 origin,float vis){
 // A pair of rays on a sloping plane can be far apart in depth. Find
 // their support in world space, capped by both the local cascade spacing
 // and the foreshortened pixel footprint. Reject separate parallel sheets.
+#ifndef HY_NO_SECONDARY
 bool hy_coplanar(uint2 p,HySurface m,uint2 q,HySurface other) {
     float3 pos=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
     float3 delta=pos-TI_LOAD(receivers,hy_plane(q,3u)).xyz;
@@ -161,11 +162,35 @@ bool2 hy_support(uint2 p,HySurface m,uint2 q,HySurface other) {
          (TI_RAW(23u).y==2u && m.depth<HY_NRD_RANGE && coplanar));
     return bool2(diffuse,covered);
 }
+#if HY_SCREEN_PROBES
+// Follow the same-plane placement principle from Wright et al., Lumen
+// (2022), p. 146. Both retained pixels also need this receiver's RC key.
+bool hy_screen_probe_donor(uint2 p,HySurface m,uint2 q,uint4 key,float pitch) {
+    HySurface other=hy_load(gbuf,q);
+    return other.depth>0 && other.depth<HY_NRD_RANGE && other.live>0 && other.back==0
+        && m.slot==other.slot && m.row==other.row && other.transmit==0
+        && any(hy_diffuse(other)>0) && dot(m.n,other.n)>=HY_DIRECT_KERNEL.y
+        && hy_coplanar(p,m,q,other) && all(hy_home(q,pitch)==key);
+}
+bool hy_can_reconstruct_intervals(uint2 p,HySurface m) {
+    if(m.transmit!=0 || m.back!=0 || m.live<=0 || m.depth<=0 || m.depth>=HY_NRD_RANGE
+        || TI_RAW(23u).w!=2u || any((p&~3u)+3u>=HY_SIZE))return false;
+    uint2 a=hy_screen_probe_origin(p,0u),b=hy_screen_probe_origin(p,1u);
+    if(all(p==a)||all(p==b))return false;
+    float pitch=asfloat(TI_RAW(21u).x);
+    uint4 key=hy_home(p,pitch);
+    return hy_screen_probe_donor(p,m,a,key,pitch) && hy_screen_probe_donor(p,m,b,key,pitch);
+}
+#endif
 uint hy_prepare(uint2 p,HySurface m) {
     uint id=p.x+p.y*HY_SIZE.x;
     bool glass=m.live>0 && m.transmit>0 && TI_RAW(20u).w>0;
     bool present=hy_trace_specular(m);
+#if HY_PIXEL_GI
+    bool diffuse=false;
+#else
     bool diffuse=TI_RAW(0u).w!=0u && any(hy_diffuse(m)>0);
+#endif
     uint2 anchor=hy_probe_anchor(p);
     uint share=0;
     bool covered=false;
@@ -198,7 +223,15 @@ uint hy_prepare(uint2 p,HySurface m) {
         float rate=lerp(1,asfloat(TI_RAW(20u).z),smoothstep(0.08f,end,m.rough));
         spec=!covered || glass || TI_RAW(23u).y==0u || hy_next(seed)<saturate((rate*4-1)/3);
     }
+#if HY_PIXEL_GI
+    bool joint=false;
+#else
     bool joint=spec && hy_joint(m);
+#endif
+#if HY_SCREEN_PROBES
+    if(diffuse && share==0u && !joint && hy_can_reconstruct_intervals(p,m))
+        share=HY_INTERVAL_ONLY_TAG-1u;
+#endif
     if(hy_rear_candidate(m))hy_enqueue_probe(id,false);
     else if(diffuse && (share==0 || joint))
         hy_enqueue_probe(joint?id|HY_JOINT:id,true);
@@ -208,10 +241,15 @@ uint hy_prepare(uint2 p,HySurface m) {
     }
     return share;
 }
+#endif
 void hy_ambient(uint2 p){
-    hy_clear_irradiance(p);
     HySurface m=hy_load(gbuf,p);
+#ifdef HY_NO_SECONDARY
+    uint share=0;
+#else
+    hy_clear_irradiance(p);
     uint share=hy_prepare(p,m);
+#endif
 #if HY_PACK_SIGNAL
     hy_diff_signal(p);
 #endif

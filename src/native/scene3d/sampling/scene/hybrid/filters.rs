@@ -12,6 +12,10 @@ pub struct FilterSettings {
     pub direct: DiffuseFilter,
     pub ao: AoFilter,
     pub reflection: ReflectionFilter,
+    /// Mix nearby traced probes into the indirect diffuse sample before RELAX.
+    /// Defaults to off. Enable it for the original geometry-aware spatial
+    /// prefilter. Larger `direct` radii increase the number of taps.
+    pub local_probe_mix: bool,
 }
 
 // Rows 25..=33 are point-program parameters and count. Store the filter

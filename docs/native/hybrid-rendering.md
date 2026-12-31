@@ -1,5 +1,7 @@
 # Tileink 混合光追架构与实施计划
 
+这份文件记录 Restart 目前的实现。[混合光追重建计划](hybrid-restart-plan.md)另列新设计、性能预算、用户设置和 Falcor 验证基线。
+
 [研究来源与致谢](research-credits.md)按作者标出镜面、分层、降噪和采样依据。编号 M、D、S、L 和 H 分别指向这些资料和既有混合管线，具体采用范围见各条说明。
 
 **状态**　DX12 和 Vulkan 已有独立的 [混合渲染入口](../../src/native/scene3d/sampling/scene/hybrid/mod.rs)。全路径追踪与离线参考保留。此页先说明现有实现，末尾保留后续验收目标。小尺寸像素检查不能代替整场游戏验收。
@@ -8,7 +10,33 @@
 
 **确认实际路径**　`report()` 给出首交方式、硬件或软件求交、OMM 可用性和附着的三角形数量、内部尺寸、显示尺寸、三路实际降噪器、最终 AA、FSR 运行时返回的版本及历史有效性。版本查询失败时返回 `None`。用 [独立视图](../../src/native/scene3d/sampling/scene/hybrid/settings.rs) 分开看法线、运动、直接光、复用、间接光、接触阴影、反射、反射来源和透射。反射来源用绿、红、蓝标记屏幕命中、场景命中和天空。
 
+## 通用 3D RenderGraph
+
+[通用编译器](../../src/native/scene3d/render_graph.rs)接收任意可识别的资源和 pass。调用方声明导入、读取、写入、显式执行依赖和导出。从导出反向确定参与阶段，再生成拓扑顺序，记录每个逻辑资源的首用与末用。该设计参考 NVIDIA GameWorks 的 Falcor 9.0，Tileink 独立实现 Rust 编译器。 [Falcor 9.0 RenderGraphCompiler](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/RenderGraph/RenderGraphCompiler.cpp)
+
+[混合光追接线](../../src/native/scene3d/sampling/scene/hybrid/graph.rs)按实际可用的效果组合缓存执行计划。保留单批 GPU 提交，由原生录制器维护资源转换和同步。阴影、漫射和镜面降噪继续按依赖消费共享暂存。禁用间接光和光学时，次级工作队列、反馈纹理和队列清零派发从帧中移除。不参与的最终重建释放其历史。图记录的是逻辑生存期，跨帧历史与物理资源仍由渲染器拥有。
+
+[路径追踪接线](../../src/native/scene3d/pbr/rays/frame_graph.rs)使用同一个编译器。可见性和路径积分生成 HDR 与引导，启用的重建与每个 HDR 插件按注册顺序消费这些资源。最后根据视图生成成片、原始光照预览或诊断图。深度和运动等数据视图由诊断阶段直接写目标。检查原始光照时，启用的时域插件仍接受当前帧，并为 `ray_output()` 保留过滤结果。视口缓存计划，光路内派发、历史和物理资源由原模块维护。 [Falcor 9.0 路径追踪](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/docs/usage/path-tracer.md)
+
+```mermaid
+flowchart LR
+    S[场景与相机历史] --> V[可见性]
+    V --> P[路径积分与重建引导]
+    P --> F[可选 RR 或 HDR 插件]
+    P --> D[显示变换]
+    F --> D
+    P --> I[可选诊断]
+    F --> I
+    I -->|光照视图| D
+    I -->|深度或运动| O[输出]
+    D --> O
+```
+
+启用 `NativeContext::set_pass_profiling(true)` 后，通过 `NativeSubmission::wait_with_gpu_profile()` 读取各命令的 GPU 时间戳。混合光追命令的 `group` 字段标记 RenderGraph 阶段。级联探针、间隔合并、漫射降噪信号打包和光学续追各有独立标签。汇总时按组加总 `elapsed` 与 `synchronization`，整次提交仍可以单独计时。关闭详细采集时，帧图跳过标签记录。 [双后端阶段实测](experiments/bistro-render-graph-timing.md)
+
 ## 一帧怎样走
+
+硬件求交支持所需的派发尺寸时，探针和光学阶段使用 RayGen。已有独立前侧派发时，接收面分类把普通漫反射和联合反射任务放在同一队列的两端。创建队列时显存预算充足且扩展队列分配成功，先独立查询首次命中，再由后续 RayGen 读全精度交点和射线方向，继续原有着色和光路。否则由一个 RayGen 完成前侧探针。软件求交或设备不支持 RayGen 时使用 Compute。关闭间接光会省掉首交派发和对应队列容量。参见[双端测量](experiments/bistro-render-graph-timing.md#前侧探针首交拆为独立-raygen)。
 
 ```mermaid
 flowchart TD
@@ -146,6 +174,18 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 启用漫反射 NRD 时，间接光用三线性插值后实际覆盖的方向数和滤波核在接收面上的宽度计算共享权重。只有一个边角提供少量样本，或一个探针投影到很大的区域时，更多地采用本地已有的射线样本。这样能限制局部亮点在整个探针范围一起闪动。用有效方向比例估计遮蔽对插值光照的影响，再和已经追踪过遮挡的本地样本合成。[遮蔽对照和资料 D88](snapshot-review.md#occlusion-of-local-diffuse-paths)说明了这样做的原因。
 
 带 NRD 漫射和镜面联合过滤的 Beauty 在满足条件时，会为近处高亮小型网格光源保留一项独立的直接光估计。每组至多八条额外阴影查询，限制接收点同时处理的光源组数。由接收点到光源的实际遮挡决定可见性。局部项在同一表面内合并分层点，细遮挡仍能形成连续半影。无方向光时复用其存储平面。GPU 驱动的实例变换和自定义点着色场景使用常规采样。[实验记录和测量](experiments/bistro-hybrid-shadows.md)。
+
+**自适应屏幕探针**　`hybrid::Settings::adaptive_screen_probes` 是默认关闭的实验开关。Beauty 同时启用 Split RC 和漫射 NRD 时才编译和启用稀疏变体，使用 `Report::adaptive_screen_probes` 检查实际状态。关闭时沿用原派发与资源。切换时重置现有时域历史。开关开启会降低可重建区域的漫射探针数量，缺样时由两个真实探针兜底，可能产生局部亮斑。 [Bistro 帧时和缺样诊断](experiments/bistro-render-graph-timing.md#自适应屏幕采样与级联区间重建)
+
+**NRD 前的局部探针混合**　`settings.filters.local_probe_mix` 默认关闭。漫射信号准备使用接收面自己的探针样本与级联插值，再交给 RELAX。设为 `true` 可恢复 RELAX 前的接收面引导圆盘混合，半径由现有 RELAX 预滤范围和投影级联间距约束。启用会增加邻域读取，默认直接光滤波半径为 2 时最多使用 24 个局部采样点。此选项只影响合成漫射信号的预滤，切换时重置时域历史。 [Bistro 测量](experiments/bistro-render-graph-timing.md#nrd-前的局部探针混合开关)
+
+**间接光方案**　所有可选缓存关闭时使用 Split RC。`restir_gi`、`orca_sharc` 和 `nrc` 同一时间只可选一个。切换方案会重新累积历史。镜面和玻璃仍由独立光学通道处理，Split RC 另外提供镜后和玻璃后接收面重建。
+
+- **ReSTIR GI 预览**使用 `settings.restir_gi = Some(hybrid::RestirGi::default())`。将 `TILEINK_RTXDI_INCLUDE` 指向本机官方 RTXDI 3.2.0 的 `Libraries/Rtxdi/Include` 绝对路径，由 DXC 读取。每像素追踪新候选，调用 NVIDIA 的时空重采样并验证选中的连线。可以设置 `bounces`、`history`、`neighbors` 和 `spatial_radius`，默认两段漫反射、八帧历史、一个邻域候选、半径 12 像素。`history = 0` 只用新候选。`continuation_roulette` 默认关闭。开启后从第一段接收面按当前吞吐量概率续追，保留的后缀按概率补偿。此选项仅在多段候选生效，会改变间接光的采样方差。 [NVIDIA RTXDI 接口](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [Bistro 实测](experiments/bistro-render-graph-timing.md#restir-gi-按吞吐量概率续追第二段)
+- **ORCA + SHaRC 预览**使用 `settings.orca_sharc = Some(hybrid::OrcaSharc::default())`。Tileink 的两种缓存共用一次种子追踪，ORCA 重建当帧漫反射后缀，SHaRC 保存世界空间的漫反射估计。种子像素直接复用自己的追踪结果。缓存查不到时继续追踪。默认种子比例 6.25%，最细 ORCA 单元边长 0.0625 个场景单位，漫反射深度为两段。 [Jon Greenberg，ORCA](https://advances.realtimerendering.com/s2026/index.html) · [NVIDIA SHaRC 集成指南](https://github.com/NVIDIA-RTX/SHARC/blob/main/docs/Integration.md)
+- **NVIDIA NRC 预览**使用 `settings.nrc = Some(hybrid::NrcGi::default())`。复用可选的 RTXGI NRC 桥，优先用完整光路填充训练数据，默认累积 16 帧后才缩短查询路径。网络训练和预测由 NVIDIA SDK 执行。无法建立 SDK 会话时使用 Split RC，`Report::nrc` 显示实际使用状态。 [本机安装与 SDK 版本](nrc.md)
+
+支持对应 RayGen 派发的 Vulkan 硬件路径会用 RayGen 生成 ReSTIR GI 候选、重建 ORCA、追踪 NRC。其他后端和不具备该能力的设备用 Compute 处理这些阶段。SHaRC 种子、NRC 训练与预测及各模式的解析仍使用各自的阶段。 [Bistro 实测](experiments/bistro-render-graph-timing.md#orca-重建和-nrc-追踪的-raygen-派发)
 
 ## 4. 分离降噪与最终重建
 

@@ -41,6 +41,8 @@ pub(super) enum Launch<'a> {
     Compute(&'a str),
     /// The update is complete in its storage buffers and needs no image slot.
     BufferUpdate,
+    /// A ray-generation entry which only updates its explicit buffers.
+    RayBufferUpdate,
     RayGeneration,
     HitGeneration,
 }
@@ -117,7 +119,10 @@ pub(super) fn configured_kernel<'a>(
     let launch = launch.into();
     let groups = match launch {
         Launch::Compute(g) => g,
-        Launch::BufferUpdate | Launch::RayGeneration | Launch::HitGeneration => "",
+        Launch::BufferUpdate
+        | Launch::RayBufferUpdate
+        | Launch::RayGeneration
+        | Launch::HitGeneration => "",
     };
     if descriptors.masks + descriptors.pages > 14 {
         return Err(invalid(
@@ -158,12 +163,15 @@ pub(super) fn configured_kernel<'a>(
                 R::TextureTable(descriptors.pages),
                 B::TextureTable(descriptors.pages),
             ),
-            "next_queue" | "local_counts" | "path_state" | "frame_grid" | "nee_output"
-            | "launch" | "photon_grid" | "guide_slots" => (R::Buffer, B::ReadWriteBuffer),
+            "next_queue" | "hy_front_queue" | "local_counts" | "path_state" | "frame_grid"
+            | "nee_output" | "launch" | "photon_grid" | "guide_slots" => {
+                (R::Buffer, B::ReadWriteBuffer)
+            }
             "scene_as" => (R::Acceleration, B::Acceleration),
+            "gi_records" => (R::Buffer, B::ReadWriteStructuredBuffer(32)),
             "path_table" | "raw_data" | "objects" | "worklist" | "nee_prior" | "cache_read"
-            | "soft_data" | "soft_top" => (R::Buffer, B::ReadBuffer),
-            "film_signals" | "nrc_records" | "path_layers" | "hy_direct_rw" => {
+            | "soft_data" | "soft_top" | "gi_options" => (R::Buffer, B::ReadBuffer),
+            "film_signals" | "nrc_records" | "path_layers" | "hy_direct_rw" | "gi_positions" => {
                 (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT))
             }
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
@@ -197,7 +205,10 @@ pub(super) fn configured_kernel<'a>(
                 _ if crowded
                     && matches!(
                         binding,
-                        B::ReadWriteBuffer | B::WriteTexture(_) | B::ReadWriteTexture(_)
+                        B::ReadWriteBuffer
+                            | B::ReadWriteStructuredBuffer(_)
+                            | B::WriteTexture(_)
+                            | B::ReadWriteTexture(_)
                     ) =>
                 {
                     array_uavs
@@ -214,7 +225,7 @@ pub(super) fn configured_kernel<'a>(
     }
     // A full table plus blue noise can consume the last scalar slot.
     // The output is also a UAV, so it may use an array interior.
-    if !matches!(launch, Launch::BufferUpdate) {
+    if !matches!(launch, Launch::BufferUpdate | Launch::RayBufferUpdate) {
         let dst = free
             .next()
             .or_else(|| array_uavs.next())
@@ -264,6 +275,12 @@ pub(super) fn configured_kernel<'a>(
             ),
             B::Acceleration => ("RaytracingAccelerationStructure", "t", "", ""),
             B::ReadWriteBuffer => ("RWByteAddressBuffer", "u", "", ""),
+            B::ReadWriteStructuredBuffer(_) if *name == "gi_records" => {
+                ("RWStructuredBuffer<RTXDI_PackedGIReservoir>", "u", "", "")
+            }
+            B::ReadWriteStructuredBuffer(_) => {
+                return Err(invalid("unexpected structured sampling resource"));
+            }
             B::ReadBuffer => ("ByteAddressBuffer", "t", "device const uint4*", "buffer"),
             B::Texture => (
                 "Texture2D<float4>",
@@ -348,7 +365,7 @@ pub(super) fn configured_kernel<'a>(
             "uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex){\n",
         ),
         // One invocation owns a full pixel path, independent of wave order.
-        Launch::RayGeneration | Launch::HitGeneration => {
+        Launch::RayBufferUpdate | Launch::RayGeneration | Launch::HitGeneration => {
             // SV_GroupIndex for the logical 8x8 block, independent of wave order.
             writeln!(dx, "[shader(\"raygeneration\")] void {entry}(){{")
                 .map_err(|_| invalid("ray generation entry"))?;

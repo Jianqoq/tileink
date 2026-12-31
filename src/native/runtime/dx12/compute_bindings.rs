@@ -2,7 +2,10 @@
 #[cfg(test)]
 use super::super::compute::ComputeBatch;
 use crate::native::shaders::{Binding, BindingKind};
-use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::DXGI_FORMAT_R32_TYPELESS};
+use windows::Win32::Graphics::{
+    Direct3D12::*,
+    Dxgi::Common::{DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_UNKNOWN},
+};
 
 pub(super) unsafe fn write(
     device: &ID3D12Device,
@@ -97,6 +100,23 @@ pub(super) unsafe fn write(
                             NumElements: word_count,
                             StructureByteStride: 0,
                             Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+                        },
+                    },
+                }),
+                handle,
+            ),
+            BindingKind::Write if binding.size > 4 => device.CreateUnorderedAccessView(
+                resource,
+                None,
+                Some(&D3D12_UNORDERED_ACCESS_VIEW_DESC {
+                    Format: DXGI_FORMAT_UNKNOWN,
+                    ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
+                    Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                        Buffer: D3D12_BUFFER_UAV {
+                            FirstElement: byte_offset / u64::from(binding.size),
+                            NumElements: word_count / (binding.size / 4),
+                            StructureByteStride: binding.size,
+                            ..Default::default()
                         },
                     },
                 }),

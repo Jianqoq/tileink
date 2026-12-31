@@ -44,6 +44,10 @@ HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom,
         if(ti_self(id,uv,from,direction*t,position,emitter,(extent-t)*direction,position+extent*direction,geom))continue;
         float alpha=saturate(ti_coverage(id.x,id.y,uv,false));
         if(alpha>0) {
+            // Confirm an opaque blocker so hardware can prune farther hits.
+            // Keep searching for a nearer blocker for the penumbra (DXR
+            // CommitNonOpaqueTriangleHit / Vulkan closest-hit determination).
+            if(alpha==1)q.CommitNonOpaqueTriangleHit();
             // Once a solid blocker exists, only a nearer solid hit can
             // change its penumbra. Transparent-only rays keep their first hit.
             if(alpha==1 && h.visible>0) h.distance=t;
@@ -472,12 +476,3 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
     }
     return hy_clean(c);
 }
-#if HY_PROBE || HY_OPTICS
-bool hy_closest(float3 pos,float3 d,uint2 id,float3 geom,out TiHit h) {
-    if(!ti_trace_from(pos,d,0,HY_INF,8u,id,~0u,h,geom))return false;
-#if !TI_RESOLVE_AT_MATERIAL
-    ti_resolve_geometry(h,d,true);
-#endif
-    return true;
-}
-#endif

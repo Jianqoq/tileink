@@ -77,7 +77,7 @@ pub struct NativeContext {
     #[cfg(tileink_native_runtime)]
     timing: Option<NativeGpuTiming>,
     #[cfg(all(tileink_native_runtime, any(feature = "dx12", feature = "vulkan")))]
-    profile: bool,
+    pub(super) profile: bool,
     #[cfg(tileink_native_runtime)]
     // Cached Vulkan handles must release before the device. Queue receipts
     // retain any in-flight pipeline independently through their pass leases.

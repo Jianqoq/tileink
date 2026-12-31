@@ -3,6 +3,100 @@ use crate::{ShaderInput, ShaderProgram, ShaderSources};
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 #[test]
+fn native_structured_uav_validates_the_record_stride() {
+    use crate::{ShaderBinding, ShaderBindingKind, ShaderKernel};
+    let hlsl = "
+        struct Record { float3 position; uint normal; uint data; float weight; uint radiance; uint unused; };
+        RWStructuredBuffer<Record> records : register(u4);
+        [numthreads(1,1,1)] void edit(uint3 id : SV_DispatchThreadID) {
+            Record value = records[id.x];
+            value.weight += value.position.x;
+            records[id.x] = value;
+        }
+    ";
+    let make = |stride| {
+        let kernel = ShaderKernel::new(
+            ShaderSources {
+                hlsl: Some(hlsl.into()),
+                metal: None,
+            },
+            "edit",
+            [1; 3],
+            vec![ShaderBinding {
+                name: "records".into(),
+                slot: 4,
+                kind: ShaderBindingKind::ReadWriteStructuredBuffer(stride),
+            }],
+        )
+        .unwrap();
+        pipeline::source(&kernel)
+    };
+    let correct = make(32);
+    let wrong = make(28);
+    for target in ["dxil", "spirv"] {
+        dxc::compile_batch(&[&correct], target).unwrap();
+        assert!(dxc::compile_batch(&[&wrong], target).is_err());
+    }
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
+#[ignore = "requires TILEINK_NATIVE_GPU and a local RTXDI SDK"]
+fn official_restir_gi_resamples_structured_history() -> Result<()> {
+    use crate::{
+        ShaderBinding, ShaderBindingKind, ShaderDispatch, ShaderKernel, ShaderPass, ShaderPipeline,
+        ShaderResource, ShaderResourceKind, native::runtime::compute::ComputeBatch,
+    };
+    let context = crate::native::runtime::gpu_support::context()?;
+    let sources = ShaderSources {
+        hlsl: Some(include_str!("../tests/shaders/restir_gi_interop.hlsl").into()),
+        metal: None,
+    };
+    let pass = |entry| -> Result<ShaderPass> {
+        let kernel = ShaderKernel::new(
+            sources.clone(),
+            entry,
+            [1; 3],
+            vec![ShaderBinding {
+                name: "gi_records".into(),
+                slot: 4,
+                kind: ShaderBindingKind::ReadWriteStructuredBuffer(32),
+            }],
+        )?;
+        Ok(ShaderPass {
+            kernel,
+            bindings: vec![(4, 0)],
+            dispatch: ShaderDispatch::Groups([1; 3]),
+        })
+    };
+    let pipeline = ShaderPipeline::new(
+        vec![ShaderResource::External {
+            index: 0,
+            kind: ShaderResourceKind::Buffer,
+        }],
+        vec![pass("write_candidate")?, pass("reuse_candidate")?],
+    )?;
+    let mut batch = ComputeBatch::new();
+    let history = batch.buffer(vec![0; 2 * 256 * 32])?;
+    pipeline::record_bindings(&mut batch, &pipeline, &[history])?;
+    batch.readback(history)?;
+    let receipt = context
+        .adapter
+        .submit_compute(&batch)
+        .map_err(|err| format!("{err:?}"))?;
+    let data = receipt.readback()?;
+    let word = |i: usize| u32::from_le_bytes(data[0][i..i + 4].try_into().unwrap());
+    let curr = 256 * 32;
+    assert_eq!(word(12) & 255, 1);
+    assert_eq!(word(curr + 12) & 255, 2);
+    assert_eq!(word(curr + 8), 2.0_f32.to_bits());
+    assert!((f32::from_bits(word(curr + 20)) - 4.).abs() < 0.01);
+    context.check_validation()?;
+    Ok(())
+}
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+#[test]
 fn shader_objects_and_pipelines_have_distinct_native_cache_entries() {
     use crate::shared::shader::ShaderKernelCode;
     let make = || {

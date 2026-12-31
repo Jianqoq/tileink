@@ -61,6 +61,21 @@ if(row<TI_ROWS(0).y && read_image(0,int2(32,row)).z>0){
         +ti_emissive_map(row,range.z,prim,float2(4,1)/6)
         +ti_emissive_map(row,range.z,prim,float2(1,4)/6)
         +ti_emissive_map(row,range.z,prim,float2(1,1)/3));
+#if TI_REFINE_MESH_POWER
+    if(!any(mean>0)){
+        // A sparse emission map can miss all four power taps. Use a
+        // fixed Hammersley net over the triangle (D39) before assigning
+        // it the minimum light-table mass. This only changes selection
+        // probabilities; the chosen point still uses actual emission.
+        [loop]for(uint draw=0u;draw<64u;++draw){
+            float u=(float(draw)+0.5f)/64.0f;
+            float v=(float(reversebits(draw)>>26u)+0.5f)/64.0f;
+            float r=sqrt(u);
+            mean+=ti_emissive_map(row,range.z,prim,r*float2(1-v,v));
+        }
+        mean/=64.0f;
+    }
+#endif
     float3 emission=asfloat(rgb.xyz);
     scale=ti_luma(emission*mean)/max(1e-20f,ti_luma(emission));
 }

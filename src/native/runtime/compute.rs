@@ -122,6 +122,8 @@ pub struct ComputeBatch {
     pub(crate) timer: std::cell::OnceCell<std::rc::Rc<super::Timer>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(crate) profile: std::cell::OnceCell<std::rc::Rc<super::profile::Capture>>,
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) profile_groups: Vec<(usize, &'static str)>,
     pub(crate) graphics: Option<std::rc::Rc<super::graphics::Pass>>,
     pub(crate) synchronization: Option<(ResourceId, crate::native::interop::Synchronization)>,
     accepted: std::rc::Rc<std::cell::Cell<bool>>,
@@ -164,6 +166,8 @@ impl ComputeBatch {
             timer: std::cell::OnceCell::new(),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             profile: std::cell::OnceCell::new(),
+            #[cfg(any(feature = "dx12", feature = "vulkan"))]
+            profile_groups: Vec::new(),
             graphics: None,
             overlap: Overlap::default(),
             accepted: std::rc::Rc::new(std::cell::Cell::new(false)),
@@ -177,6 +181,10 @@ impl ComputeBatch {
             outputs: Vec::new(),
             filter_tile_cache: HashMap::default(),
         }
+    }
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(crate) fn begin_profile_group(&mut self, name: &'static str) {
+        self.profile_groups.push((self.commands.len(), name));
     }
     pub(in crate::native) fn acceleration(&mut self, map: &super::ray::Acceleration) -> ResourceId {
         let id = ResourceId {
@@ -349,6 +357,12 @@ impl ComputeBatch {
                 || (binding.kind != BindingKind::TextureTable && size < binding.size as usize)
             {
                 return Err("duplicate or undersized native compute binding".into());
+            }
+            if binding.kind == BindingKind::Write
+                && binding.size > 4
+                && !size.is_multiple_of(binding.size as usize)
+            {
+                return Err("structured buffer is not a whole number of records".into());
             }
             if binding.kind == BindingKind::TextureTable {
                 if !matches!(&self.resources[id.index], Resource::TextureTable(images) if images.len() == binding.count as usize)
