@@ -1866,6 +1866,70 @@ DX12 的两项目标阶段落在基线实测波动内，整帧 P95 本轮变高�
 
 保画质的后续方向是检查信号生产与读取之间的派发、资源转换及可并行区间。NVIDIA NRD 4.18.0 明确把低分辨率降噪和 `REBLUR_PERFORMANCE_MODE` 列为画质取舍，本轮保留原参数。Jiho Choi（NVIDIA，2021）关于避免冗余屏障的指南、Vladimir Bondarev 和 Sriharsha Niverty（NVIDIA，2021）关于并行派发的指南用于检查另一条路径。旧的单队列提前派发已经试过，同帧独立队列重叠仍需验证资源寿命并通过首帧和删除后的光能测试。该方向的潜在重叠时间需要用整帧时间验证。 [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#performance-optimization) · [Choi](https://developer.nvidia.com/blog/advanced-api-performance-barriers/) · [Bondarev、Niverty](https://developer.nvidia.com/blog/advanced-api-performance-async-compute-and-overlap)
 
+### 向全路径帧时靠拢的组合诊断
+
+以重建分支 `2bef4a712` 的已采纳实现为基线，使用同一隔离回放构建。RTX 4090、驱动 621.47、DX12 Agility 620、自动选择 DXC 1.8.2502.8。Bistro Outside 原生 1920 × 1080，固定曝光和移动起点 179。每档预热 60 帧、测量 84 帧、窗口呈现 144 帧，另读回八个同姿态画面。混合档使用 ReSTIR GI、两路 NRD、DLAA。全路径使用 RayGen、1 SPP、六次总反弹、路径轮盘和 RR F。两种反弹计数覆盖不同光路。首轮脚本错误地用日志查找 RR 阶段名。应用已完成整帧和 PNG 读回，后验核对实际 GPU `reconstruct` 派发以及 `Rtxpt(F)` 配置。修正脚本后保留真实原始数据。
+
+组合档同时把光学事件上限 6 调为 4，独立反射粗糙度上限 0.85 调为 0.4，直接光空间邻居 4 调为 2，同时打开有补偿的 ReSTIR GI 第二段轮盘和玻璃后漫射扩展轮盘。保留硬件求交、透射层设置、分辨率与重建器。没有增加历史。这个候选改变实际覆盖范围及部分样本数，属于成本对照。Epic Games《Lumen Performance Guide》中的 0.4 是独立射线阈值，其产品对较粗糙反射还有近似回退。Tileink 实验只使用现有阈值。Pharr、Jakob、Humphreys（2023）用于核对轮盘补偿和路径上限，NVIDIA RTXPT README 用于确认统一路径追踪也可组合使用轮盘和缓存。Tileink 使用自身的实现和设置。 [Epic Lumen 性能指南](https://dev.epicgames.com/documentation/unreal-engine/lumen-performance-guide-for-unreal-engine?lang=en-US) · [PBRT 概率补偿](https://pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency) · [PBRT 路径追踪](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [NVIDIA RTXPT](https://github.com/NVIDIA-RTX/RTXPT)
+
+| DX12 | 整帧 GPU ms | GPU FPS | P95 ms | 峰值 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| 混合基线 | 16.403 | 60.96 | 17.246 | 5673.9 |
+| 混合组合候选 | 14.270 | 70.08 | 15.231 | 5689.5 |
+| 全路径 | 12.177 | 82.12 | 12.918 | 5206.5 |
+
+组合平均省 2.134 ms，仍比路线相同的全路径多 2.092 ms，P95 多 2.313 ms。光学首段、续追、解析合计 6.138 → 4.655 ms，GI 4.033 → 3.615 ms，直接光 1.757 → 1.701 ms，合成引导 0.516 → 0.334 ms。这些差值反映整组工作量，不能归因给某一个设置。八帧整图 RGB8 平均绝对差为 7.93，路缘裁区为 16.60。检查整图发现地面和车身反光明显变化，玻璃的局部响应也不同。淘汰该组合，不扩到 Vulkan。对照 `artifact/render-graph/dx12-parity-bundle-motion-overview.png`，从左至右为混合基线、组合、全路径和放大五倍的绝对差。
+
+第二个候选在隔离副本恢复 0.85 的反射覆盖，按相同三角形、位置及法线复用当前帧漫射照度，沿用既有路径着色作为失配回退。Evgeny Makarov（NVIDIA，2023）关于屏幕命中后复用漫射数据的讨论用于检查出射方向无关的部分。用户改为逐项测试时主动终止进程，候选未产生画面或帧时，不用于归因或合并。 [NVIDIA Makarov](https://developer.nvidia.com/blog/practical-tips-for-optimizing-ray-tracing/#screen-space-data-sampling)
+
+### 单项对照，光学事件上限六次与四次
+
+只修改已有的 `Reflections::max_optical_bounces`，从六次到四次。反射粗糙度、透射层数、直接光邻居、轮盘、间接方案、分辨率和重建保持。沿用本节 RTX 4090 与 Bistro Outside 固定移动轨迹。各档预热 60 帧、测量 84 帧、呈现 144 帧并单独取八个同姿态。报告记录实际生效的光学事件上限。DX12 使用 Agility 620 和自动选择的普通 DXC 1.8.2502.8。Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的 PBRT 路径追踪章节区分固定反弹上限与轮盘。Epic Games 的 Unreal Engine 5.9 Lumen 文档指出省略递归反射可能导致镜面区域变黑。这里只改变 Tileink 既有设置。 [PBRT 路径追踪](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [Epic Lumen 反弹设置](https://dev.epicgames.com/documentation/unreal-engine/lumen-global-illumination-and-reflections-in-unreal-engine)
+
+| 后端 | 光学续追 ms | 整帧 GPU ms | GPU FPS | P95 ms | 峰值 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DX12 | 4.166 → 3.498 | 16.321 → 15.599 | 61.27 → 64.11 | 17.271 → 16.670 | 5680.2 → 5696.0 |
+| Vulkan | 3.915 → 3.164 | 16.089 → 14.888 | 62.15 → 67.17 | 16.739 → 15.550 | 6192.2 → 6192.3 |
+
+光学续追分别省 0.668 和 0.750 ms。Vulkan 其他阶段也有波动，整帧的 1.201 ms 不能全部归给续追。整图 RGB8 平均绝对通道差都约 0.05、P99 均为 1。放大看两个后端都丢了柱顶玻璃件内原有的绿色反光。DX12 变化最大的 24 × 24 区域平均差为 7.17 个色阶。所以不采用四次作为默认优化，也不将这项收益计入等画质目标。具体被截断的第五或第六事件尚未独立隔离。已有小场景未重跑，因为该档已在 Bistro 出现可见回退。原始记录与逐帧对比 `artifact/render-graph/{dx12,vulkan}-parity-bundle-optical-events-only-*`。
+
+### 单变量自动跑批
+
+同一个 Release 窗口回放构建一次，然后在同一 GPU 上串行跑各档。每档包含固定 60 帧预热、84 帧计时、144 帧呈现和独立的八个对位截图。Bistro Outside 原生 1920 × 1080，移动原点 179，固定曝光、六个光学事件的 ReSTIR GI 混合对照，两路 NRD、DLAA 和硬件 OMM。首尾各跑混合基线，通过其差异观察随运行顺序的波动。另外使用原生 1 SPP、六个总反弹、RR F 的全路径档比较目标帧时。各实验从同一原始基线出发。此前四次光学上限的结果纳入同批作为可重现的画质退步对照。
+
+- 直接光空间邻居 4 → 2，初始候选和所有阴影查询逻辑维持。
+- RELAX A-Trous 5 → 4，输入和其他 NRD 参数维持。
+- 独立反射粗糙度上限 0.85 → 0.4，定位此前组合的路面反光变化。
+- 光学事件 6 → 4，保持其他预算。
+- ReSTIR GI 第二段采用既有有补偿的轮盘。
+- 玻璃后完整漫射后缀采用既有有补偿的轮盘。
+- 光学命中面与当帧接收面匹配时复用漫射照度，要求同三角形及既有位置、深度、法线和材质检查，未通过则沿原光路着色。
+- 最终合成中同像素多种光学用途读取同一份记录，保留原精度、分支与合成运算。
+
+光源邻域预算参考 Benedikt Bitterli 等（2020）的 ReSTIR 论文。NRD 4.18.0 将 A-Trous 迭代默认值设为五次。Epic 的反射阈值用于选择成本对照，Tileink 实验沿用自己的阈值语义。Pharr、Jakob、Humphreys（2023）给出轮盘概率补偿。Evgeny Makarov（NVIDIA，2023）用于核对漫射屏幕样本的复用条件，CUDA C++ Best Practices Guide 13.5 的减少重复访存原则用于审查同地址读取。Tileink 独立实现数据复用，保留外部 RTXDI 和 NRD SDK 的接口。 [ReSTIR](https://research.nvidia.com/publication/2020-07_spatiotemporal-reservoir-resampling-real-time-ray-tracing-dynamic-direct) · [NVIDIA NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/Include/NRDSettings.h) · [Epic Lumen](https://dev.epicgames.com/documentation/unreal-engine/lumen-performance-guide-for-unreal-engine?lang=en-US) · [PBRT 概率补偿](https://pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency) · [Makarov](https://developer.nvidia.com/blog/practical-tips-for-optimizing-ray-tracing/#screen-space-data-sampling) · [CUDA Best Practices](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/#using-shared-memory-to-avoid-redundant-transfers)
+
+DX12 两个混合基线的均值为 16.377／16.211 ms，P95 为 17.394／17.059 ms；Vulkan 为 15.747／15.538 ms，P95 为 16.970／16.167 ms。表内节省时间以同后端两个基线均值的平均为参照。DX12 确认加载 Agility 620，两项着色器候选从实际缓存核对 DXC 1.8.2502.8。八项全部通过 DX12 的回放和配置检查。删除可见反光的两项和 P95 回退的玻璃后轮盘留在 DX12 初筛，另五项进入 Vulkan。
+
+| 候选 | DX12 整帧 ms / P95 / 峰值 MiB | DX12 节省 ms | Vulkan 整帧 ms / P95 / 峰值 MiB | Vulkan 节省 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 全路径 RR F 对照 | 12.147 / 12.909 / 5212.6 | — | 11.673 / 12.597 / 5553.4 | — |
+| 直接光空间邻居 4 → 2 | 16.186 / 17.113 / 5676.0 | 0.107 | 15.506 / 16.092 / 6192.5 | 0.137 |
+| RELAX A-Trous 5 → 4 | 16.278 / 17.097 / 5685.3 | 0.015 | 15.567 / 16.211 / 6195.7 | 0.076 |
+| 独立反射粗糙度上限 0.85 → 0.4 | 15.414 / 16.231 / 5684.0 | 0.880 | — | — |
+| 光学事件 6 → 4 | 15.609 / 16.478 / 5684.0 | 0.685 | — | — |
+| ReSTIR GI 第二段轮盘 | 16.002 / 17.083 / 5684.1 | 0.292 | 15.223 / 16.078 / 6184.2 | 0.419 |
+| 玻璃后漫射扩展轮盘 | 16.276 / 17.972 / 5684.3 | 0.018 | — | — |
+| 光学同接收面复用 | 16.225 / 16.927 / 5684.0 | 0.068 | 15.863 / 16.884 / 6191.6 | −0.221 |
+| 合成复用同像素光学记录 | 16.288 / 17.021 / 5676.0 | 0.006 | 15.606 / 16.134 / 6192.2 | 0.036 |
+
+ReSTIR GI 轮盘两端均快于各自较快的混合基线，候选生成约省 0.37／0.42 ms。DX12 整帧 P95 落在两次基线之间，Vulkan 的 P95 低于两个基线。八张对应图的 RGB8 平均绝对通道差 DX12 0.441、Vulkan 0.439，P99 均为 3。检查车身和拱门保留原有轮廓和高光。DX12 路缘原始显示序列相邻帧差从 7.0711 变为 7.0953，包含相机运动。这只覆盖短轨迹，因此仍按已有默认关闭的预览参数处理。开启后距离全路径均值仍差 3.855／3.551 ms。
+
+两个减光学预算的档分别去掉了路面宽反光和柱顶玻璃件绿色反光。直接光少两个邻居使目标阶段两端约省 0.05／0.07 ms，但整帧只领先较快基线约 0.025／0.032 ms，且局部照明样本变化大于基线波动。RELAX 阶段两端约省 0.08／0.09 ms，整帧均慢于各自较快一次基线，菜单灯周边的滤波也有变化。光学复用在 Vulkan 整帧退步。合成复用着色器的 DXIL 静态纹理读取从 46 降到 43，DX12 合成时间增约 0.005 ms，Vulkan 基本持平。除已有轮盘参数外，没有第二项同时显示两端明确整帧收益和通过此次画面复核，因此不再组合这些候选。此次没有修改生产代码、默认设置或用户面板。
+
+批次脚本及数据在本机 `artifact/render-graph/{run-bistro-matrix.py,analyze-bistro-matrix.py,dx12-matrix-individual-*,vulkan-matrix-shortlist-*}`。每项裁图前两列为同姿态基线与候选，第三列为放大五倍的差分。仅覆盖 Bistro Outside 的一条移动轨迹，没有重复测试静止、其他 GI、Cycles 和游戏场景。
+
+单变量对照之后曾准备独立验证总反弹上限。参考 PBRT 的散射顶点计数和 RTXDI 的 GI 储层布局。隔离回放构建缺少示例的测试支持文件，未进入 GPU 测量。用户随后取消，试验代码已撤回。上述单变量实测继续有效。 [PBRT 路径追踪](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [NVIDIA RTXDI ReSTIR GI](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md)
+
 ## 依据与署名
 
 - Microsoft，[Timing (Direct3D 12 Graphics)](https://learn.microsoft.com/en-us/windows/win32/direct3d12/timing) 与 [Queries (Direct3D 12)](https://learn.microsoft.com/en-us/windows/win32/direct3d12/queries)。用各队列频率转换 GPU 时间戳，并保留现有查询寿命。
