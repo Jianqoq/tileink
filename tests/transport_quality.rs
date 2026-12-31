@@ -381,7 +381,13 @@ fn case_atlas(
     Ok(atlas)
 }
 
-fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path) -> Result<()> {
+fn capture(
+    ctx: &NativeContext,
+    dev: &SamplingDevice,
+    case: &Case,
+    folder: &Path,
+    still: Option<(&Path, std::num::NonZeroU16)>,
+) -> Result<()> {
     let dir = folder.join(case.name);
     fs::create_dir_all(&dir)?;
     let masked = case.objects.iter().any(|o| matches!(o.kind, Kind::Mask));
@@ -536,12 +542,12 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
             .as_ref()
             .and_then(|change| change.label(frame))
     };
-    let save = |name: &str, texture: &NativeTexture| -> Result<()> {
+    let save_image = |path: &Path, texture: &NativeTexture| -> Result<()> {
         let pixels = dev.read_f32(texture)?;
-        write_png(
-            &dir.join(format!("{API}.{name}.png")),
-            pixels.iter().flat_map(|p| p[..3].iter().copied()),
-        )
+        write_png(path, pixels.iter().flat_map(|p| p[..3].iter().copied()))
+    };
+    let save = |name: &str, texture: &NativeTexture| {
+        save_image(&dir.join(format!("{API}.{name}.png")), texture)
     };
     if cfg!(feature = "quality-hybrid") {
         let mut renderer = hybrid::Renderer::new(ctx);
@@ -618,6 +624,33 @@ fn capture(ctx: &NativeContext, dev: &SamplingDevice, case: &Case, folder: &Path
         }
         if case.lod_switch.is_none() {
             save(output, renderer.linear().ok_or("No hybrid output")?)?;
+        }
+        if let Some((root, count)) = still {
+            let dir = root.join(case.name).join(format!("{API}.{output}"));
+            fs::create_dir_all(&dir)?;
+            let (index, (_, view, t)) = case
+                .views()
+                .enumerate()
+                .last()
+                .ok_or("No still capture view")?;
+            let frame = pbr::Scene {
+                instances: &instances(t, geometry_error(index) > 0., index),
+                ..scene
+            };
+            for image in 0..count.get() {
+                renderer
+                    .render(&frame, &target, view, cfg, &lights)?
+                    .wait()?;
+                save_image(
+                    &dir.join(format!("{image:04}.png")),
+                    renderer.linear().ok_or("No hybrid output")?,
+                )?;
+            }
+            eprintln!(
+                "Captured {} fixed-camera frames at {}",
+                count,
+                dir.display()
+            );
         }
         if masked && bc7 {
             let fallback = case_atlas(ctx, case, true, false)?;
@@ -726,12 +759,29 @@ fn render_snapshots() -> Result<()> {
     }
     let scratch = repo.join("artifact");
     fs::create_dir_all(&scratch)?;
-    let temp = tempfile::tempdir_in(scratch)?;
+    let temp = tempfile::tempdir_in(&scratch)?;
+    let still = std::env::var("TILEINK_QUALITY_STILL_FRAMES")
+        .ok()
+        .map(|count| count.parse::<std::num::NonZeroU16>())
+        .transpose()?
+        .map(|count| {
+            tempfile::Builder::new()
+                .prefix("transport-still-")
+                .tempdir_in(&scratch)
+                .map(|dir| (dir.keep(), count))
+        })
+        .transpose()?;
     let ctx = graphics::context()?;
     let device = SamplingDevice::new(&ctx);
     for scene in &cases {
         eprintln!("{API} {}", scene.name);
-        capture(&ctx, &device, scene, temp.path())?;
+        capture(
+            &ctx,
+            &device,
+            scene,
+            temp.path(),
+            still.as_ref().map(|(dir, count)| (dir.as_path(), *count)),
+        )?;
     }
     // Replace complete PNGs after every selected scene has rendered successfully (D64).
     for scene in &cases {

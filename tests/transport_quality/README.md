@@ -45,6 +45,8 @@ cargo test --release --no-default-features --features vulkan,quality-hybrid,qual
 
 开启 `quality-hybrid` 时，`TILEINK_QUALITY_GI` 可选 `split-rc`（默认）、`restir-gi`、`orca-sharc` 或 `nrc`。不同方案写出独立 PNG，复用同一 Cycles 参考。ReSTIR GI 需要 `TILEINK_RTXDI_INCLUDE`，NRC 需要 `TILEINK_NRC`。所选方案初始化失败时，测试报告错误。
 
+混合模式设置 `TILEINK_QUALITY_STILL_FRAMES` 可在常规快照后保持最后一个机位、场景姿态和时域历史，额外保存指定数量的连续 PNG。路径由测试输出，位于 `artifact/transport-still-*`。例如选择 `TILEINK_QUALITY_CASES=near_mesh_light_occlusion`、`TILEINK_QUALITY_GI=restir-gi`、`TILEINK_QUALITY_STILL_FRAMES=48`，即可离屏检查固定机位的灯旁闪斑。
+
 `environment` 检查 HDRI 环境采样，`geometry` 检查蒙皮与 LOD。LOD 用例在同一机位保存 `before`、`switch`、`after` 三帧，共用一张原模 Cycles 参考。点击任一帧放大后，可以切换滑动对照的左图。全路径改变屏幕误差预算，交给生产选级器。混合光追接收由调用端切换的网格，沿用同一实例 ID。PNG 适合看轮廓和阴影变化，连续闪烁还需要逐帧分析。
 
 ```powershell
@@ -91,6 +93,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | large_triangle_gi_reuse | 镜头后大三角形反照可见墙面，同时检查间接连接的终点自交和紧贴反射面的真实遮挡 |
 | separate、merged | 十块发光面分成十个网格与合成一个网格，三角形和功率不变 |
 | textured_mesh_light | 同一双色发光贴图在直视、镜面倒影和漫反射墙地中的表现。暗像素用于检查光源采样与实际发光是否一致 |
+| near_mesh_light_occlusion | 小网格灯同时照射红墙和木台，灯面部分被遮挡。连续帧用于检查固定机位下半影的亮度波动 |
 | sparse_textured_mesh_light_motion | 发光细条避开三角形功率估计的四个点，检查低概率高能直射样本与相机移动时的残留 |
 | local_light_diffuse_and_glossy_motion | 三个不同尺寸的网格灯照亮并排的漫射和粗糙金属面。观察移动遮挡的半影、漫射色噪和真实高光 |
 | rough_mesh_light_grazing | 三个小面灯照亮低矮的粗糙介电表面，斜视检查超出反射追踪上限后的直接镜面颗粒 |

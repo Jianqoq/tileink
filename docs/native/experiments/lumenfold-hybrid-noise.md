@@ -347,6 +347,208 @@ Matt Pharr、Bartlomiej Wronski、Marco Salvi、Marcos Fajardo 的《Filtering A
 
 接入参考 Alexey Panteleev（NVIDIA，2020）的主表面替换和单一 AA 运动的限制，NVIDIA RTX 团队的 NRD 4.18.0 引导协议，以及 RTXDI ReSTIR GI 指南的应用自有表面与 SDK 重采样边界。NVIDIA Streamline 团队的《DLSS Programming Guide》用于核对被弃用的最终 AA 深度和运动引导试验。Tileink 扩展已有透射接入和引导路径。Cycles 使用 Blender Authors 的 5.3.1 官方构建 `6dba84d904e6`。 [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#interaction-with-primary-surface-replacements-psrs) · [RTXDI ReSTIR GI](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [Streamline DLSS](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS.md) · [Blender 构建](https://cdn.builder.blender.org/download/daily/)
 
+## 灯桥镇红墙灯笼的斑块诊断
+
+Tileink `78343a40e`、Lumenfold `7b987b0`，Vulkan RTX 4090，1080p DLAA、ReSTIR DI + ReSTIR GI、SIGMA 与两路 REBLUR。复制试玩存档，用玩家退出时保存的坐标 `(33.137204, -35.923456, 33.926677)`、偏航 `130.850082°` 和俯仰 `22.349936°` 找到截图里的灯。在同一机位、固定天气和游戏时间下预热后连续读回 48 帧。画面裁区为 `x=760,y=545,w=370,h=285`。在漫射打包前读回局部直射、ReSTIR GI 和两路 REBLUR，检查合成底图和 DLAA 后的线性 HDR。仅隔离诊断构建写回读，首次录制的提交票据在同步读取后不能再次等待，修正后重跑。
+
+下表按灯左上红墙 `(874,599,51,73)` 与灯前木台 `(952,747,46,22)` 的画面坐标计算。先从每像素去掉 48 帧均值，对 8×8 像素块取均值，再计算其帧间偏差 RMS。亮度使用 REBLUR 打包的线性 `Y`。这些数字衡量斑块幅度，不能和显示 RGB8 直接相减。
+
+| 取样区域 | 原始直射 | 原始间接 | 漫射 REBLUR 输入 | 漫射 REBLUR 输出 |
+| --- | ---: | ---: | ---: | ---: |
+| 红墙 | 0.8893 | 0.3252 | 0.9614 | 0.1800 |
+| 木台 | 0.7315 | 0.0953 | 0.7361 | 0.0975 |
+
+两区约四分之三的直射像素帧低于 0.01 线性亮度。最高 1% 样本承担红墙约 41% 和木台约 36% 的直射能量。GI 仅占打包前平均漫射能量约 2.5% 和 1.7%。数值上，原始直射与 REBLUR 输入的 8×8 时序残差相关系数为 0.941 和 0.992。降噪降低了绝对波动，但去掉更多细粒，留下大尺度波动。红墙和木台的 8×8 波动占像素波动的比例分别从 0.219 到 0.889、从 0.238 到 0.912。漫射 REBLUR 输出与 DLAA 后图像的残差相关系数为 0.981 和 0.957。分层图各列独立设定显示增益，同一列两帧保持相同设置。
+
+同机位追加 48 帧，记录最终 DI 样本落点、储样权重、可见性及未加权亮度。逐像素核对后三者的乘积与直射读回一致。存档区块确认世界坐标 `(30,-37,31)` 为 `minecraft:lantern`。它在红墙与木台各占约 46% 的像素帧，却提供约 92% 和 89% 的直射能量。两区各自最亮 1% 的样本约 98% 来自该灯。选到它的样本中，实际可见的比例只有 43% 和 39%。当前 DI 在选中储样后才追踪最终遮挡，附近光源便形成大量零值和少数高权重直射值。追加采集里，斑块在 DLAA 输入已存在，DLAA 后的块级 RMS 从 0.0260 到 0.0251、从 0.00850 到 0.00716。这个证据定位了光源和信号，并未单独验证候选 PDF 的正确性。
+
+因果对照只将 DI 的时间历史和空间邻居同时设为零，保留新候选预算、ReSTIR GI 模式与降噪配置。同样读回 48 帧。REBLUR 输出的斑块幅度相对其平均亮度，红墙从 27.0% 降到 12.0%，木台从 14.9% 降到 5.8%。然而 REBLUR 输出均值分别从 0.668 降到 0.231、从 0.653 降到 0.187，最终画面明显偏暗。这组诊断说明当前直射复用与成片波动有关，也改变了传入的亮样本分布。对照同时关两种复用，尚未分别量出时间和空间复用的贡献，不能用它替代当前渲染设置。
+
+参考 Benedikt Bitterli、Chris Wyman、Matt Pharr、Peter Shirley、Aaron Lefohn、Wojciech Jarosz 2020 年的 ReSTIR DI 论文，以及 Yaobin Ouyang、Shiqiu Liu、Markus Kettunen、Matt Pharr、Jacopo Pantaleoni 2021 年的 ReSTIR GI 论文和 NVIDIA RTXDI 3.2《ReSTIR GI》指南，用于区分直接选灯和间接表面选样。NVIDIA RTX 团队 NRD 4.18.0 的《Recommendations and Best Practices》用于解释输入方差和命中距离。Orion Junkins、Markus Kettunen、Daqi Lin、Ravi Ramamoorthi、Chris Wyman 2026 年《Compatibility-Guided Neighbor Selection for ReSTIR》及 Daqi Lin、Markus Kettunen、Chris Wyman 2026 年《ReSTIR PT Enhanced》用于对照空间复用与误差相关性。这次使用 Tileink 的现有估计器，诊断在可丢弃的临时构建内独立实现，没有采用这两项重采样算法。 [ReSTIR DI](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/) · [ReSTIR GI](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing) · [RTXDI 指南](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#recommendations-and-best-practices) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) · [Lin 等](https://research.nvidia.com/labs/rtr/publication/lin2026restirptenhanced/)
+
+本机诊断目录为 `artifact/lumenfold-three-gi/lantern-restir-diagnostic`。基线与对照的逐层指标分别在 `frames-repeat-analysis/metrics.json` 和 `frames-fresh-di-analysis/metrics.json`，所选灯具统计在 `origin-metrics.json`，分层图为 `lantern-lighting-layers.png`。
+
+### 灯笼直射均值验证
+
+复用同一灯位与 Vulkan 设置，在漫射降噪前只比较世界坐标 `(30,-37,31)` 这盏灯的贡献。从红墙和木台裁区每隔四个像素选一个接收点。每个配置预热后读回 768 帧，分别保留和关闭直接光储样的时间及空间复用。两组继续使用原 ReSTIR GI 和后三路降噪设置。验证量为这盏灯的原始漫射直射，不含其他灯、环境光或高光反射。
+
+独立参考枚举这盏灯的发光三角形。每帧在每个三角形上按面积取八个分层样本，用投影面积和距离平方直接积分，独立于选灯分布、储样权重和生产采样的立体角 PDF。比较在同一帧使用相同接收面、材质、自发光读取和遮挡求交。这能验证 DI 采样估计器在该灯位的平均能量，共用的求交和材质逻辑另需独立验证。对同帧差值将连续 128 帧作为一块，用块均值估计 95% 区间，保留 32、64 和 128 帧三种区间以检查时间相关性。临时诊断版第一次因参数名与 HLSL 保留字冲突而未出图，修正后重新采集。
+
+两处分别有 234 和 72 个接收点。每点面积参考覆盖 28 个发光三角形，每个三角形累计 6144 个样本。768 帧的原版红墙相对参考为 +2.46%，95% 区间约 −4.79% 至 +9.70%，木台为 −4.13%，区间约 −18.57% 至 +10.31%。关闭时间与空间复用的对照得到 −10.92% 和 −11.69% 的点估计，两个区间分别为 −28.80% 至 +6.97%、−35.67% 至 +12.29%。这组对照的参考均值与原版各相差不到 0.05%，关闭复用的估计区间更宽。原版延长采集用于分辨木台的宽区间。
+
+原版延长到 4096 帧，前 768 帧独立重复面积参考。相对首轮，两处参考均值分别只差 0.0084% 和 0.0106%。用 256 帧为一块估计原版波动，叠加参考的区间半宽，得到如下约 95% 的区间。128 与 512 帧分块也得到包含零的区间。
+
+| 区域 | 面积参考 Y | 原版 ReSTIR DI Y | 相对差值 | 约 95% 区间 |
+| --- | ---: | ---: | ---: | ---: |
+| 红墙 | 0.54975 | 0.55505 | +0.96% | −2.87% 至 +4.80% |
+| 木台 | 0.48911 | 0.47279 | −3.34% | −10.49% 至 +3.82% |
+
+木台按 1024 帧分成四段时，原版均值为 0.4650、0.4613、0.4668、0.4980。幅度与原先查到的直射长尾方差相符。在这次测量精度内，未检出两个裁区的直射估计器有系统性均值偏差。木台较宽的区间仍允许一定程度的低估。结果位于本机诊断目录 `lantern-mean-verification.json` 和 `lantern-mean-long-verification.json`。
+
+分层面积积分参考 Matt Pharr、Wenzel Jakob、Greg Humphreys 的《Physically Based Rendering》第四版（2023）§2.2，与 Benedikt Bitterli 等 2020 年 ReSTIR 论文中有偏、无偏估计器的区分。采集是 Tileink 内独立实现的诊断。 [PBRT §2.2](https://pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency) · [Bitterli 等](https://www.benedikt-bitterli.me/restir/)
+
+### 红墙灯笼的近场选样试验
+
+在 `78343a40e` 的独立 Vulkan 诊断构建中复用灯笼验证机位，原生 1080p DLAA、ReSTIR DI + ReSTIR GI、SIGMA 与两路 REBLUR。先记录 120 帧无同步读回的热态客户端帧间隔。随后抓 48 帧固定机位，再抓 48 帧同样沿 Z 移动 0.20 个方块的回放。下列斑块数值是在静止段去掉每像素时间均值后，对 8×8 块统计的显示亮度 RMS。
+
+第一轮从每个接收点原有的候选预算中替换一份提议。复用同线程组已生成的八个灯面面积样本，其槽与该接收点的原候选槽错开。用接收点上的投影立体角、入射余弦和光源能量打分，通过 RIS 权重把子储样作为一个完整提议送入原储样。保持一条实际遮挡射线，保留全局分布的支持。此版使用投影代理选择已有面积样本。解析球面三角形采样是独立候选。
+
+红墙块状波动从 5.44 到 7.26，木台正面从 11.09 到 7.56，木台右侧从 2.96 到 0.68。相对区域均值归一后方向相同。移动段仍可见红墙亮斑。短测为 133.86 → 131.99 FPS，P95 14.690 → 14.825 ms。这组估计不能区分实际 GPU 损耗与一次短测的系统波动。第一版因红墙回退留在诊断目录。
+
+第二轮沿用原 ReSTIR DI 候选，在已选三角形面对接收点的投影固角代理达到 0.025 sr 时，将灯面正则坐标按半周期平移再取一个点。门槛只依赖三角形和接收点，坐标平移保留采样积分，两个直射漫射估计共用储样权重后取平均。两条连接各自验证遮挡，从有效路径取较短的命中距离继续送入同一路 REBLUR。保留原镜面信号。固定段裁区平均多 13,405 条遮挡查询每帧，占裁区像素约 12.7%，红墙和木台正面的触发率均约 42%。新增为能见性查询，无额外完整光路。双样本的像素帧中，两次亮度贡献均小于线性 `Y=0.0001` 的比例为红墙 55.4% 与木台正面 60.3%。两个灯面点仍常落在同一片遮挡内。
+
+第二轮原始直射的红墙块状波动 RMS 从 0.838 到 0.697，最终显示的红墙从 5.44 到 5.58，木台正面从 11.09 到 5.91，木台右侧从 2.96 到 3.26。红墙显示均值从 79.89 到 79.24，木台正面从 81.47 到 89.84。48 帧的均值用于观测光晕，系统偏差需要独立长测。移动对照红墙和右侧木台仍看得见亮斑。短测为 129.12 FPS，P95 14.979 ms。两候选均保留为诊断，生产选择沿用原版。原始帧、分层和性能日志位于本机 `lantern-restir-diagnostic`，两个可视对照的目录分别为 `near-trial-candidate-compare` 和 `near-trial-pair-compare`。
+
+参考 Benedikt Bitterli 等（2020）《Spatiotemporal Reservoir Resampling for Real-time Ray Tracing with Dynamic Direct Lighting》区分候选重采样与最终可见性，Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）《Physically Based Rendering》第四版核对三角形立体角与候选权重。Christoph Peters（2021）《BRDF Importance Sampling for Polygonal Lights》用于考虑解析采样，David Cline、Parris K. Egbert、Justin F. Talbot、David L. Cardon（2006）《Two Stage Importance Sampling for Direct Lighting》用于评估只对高方差区域分配更多遮挡查询。Junkins 等（2026）的复用误差相关性用于解释观察，未进入原型。原型独立复用 Tileink 储样，保持独立贡献归一化。 [Bitterli 等](https://research.nvidia.com/publication/2020-07_spatiotemporal-reservoir-resampling-real-time-ray-tracing-dynamic-direct) · [PBRT 三角形](https://pbr-book.org/4ed/Shapes/Triangle_Meshes) · [PBRT 采样效率](https://pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency) · [Peters](https://momentsingraphics.de/Siggraph2021.html) · [Cline 等](https://diglib.eg.org/server/api/core/bitstreams/f78901ea-cf0d-420d-a6ab-2c1298380307/content) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/)
+
+### 灯笼的跨灯面分层试验
+
+基于 `78343a40e`，在隔离的 Tileink 和 Lumenfold 构建中沿用原生 1080p DLAA、RTX 4090 Vulkan、ReSTIR DI + ReSTIR GI、SIGMA 和两路 REBLUR。世界时钟固定在 9100。使用相同机位录 48 帧静止画面，再沿 Z 移动 0.20 格录 48 帧。直接光均值另以固定机位的长采集和覆盖该灯全部 28 个三角形的面积积分核对。
+
+原型按同一实例内共享顶点的发光几何划分灯具。只考虑灯具包围球的半径与接收点距离之比至少为 1/4，且灯具的几何与辐亮度贡献代理高于其他光源之和的情况。这里的门槛是取额外遮挡样本的几何估计，不是实际可见性的测量结果。依据接收点所处八分区优先配对朝向该区的不同灯面。每一对灯面的键互换，另将面积样本的两个坐标各平移半周期。固定接收点处，两个样本的交换保留规范采样域和门控的对称性，因此给两项同样的权重仍积分同一目标。两条有效连接分别执行现有遮挡与材质求值。原型沿用原储样目标与时空复用，降噪、镜面和 GI 路径沿用现有实现。
+
+首次运行发现在原型里依赖灯表对象地址会因场景更新反复做同步 GPU 读回。短测从 128.82 降到 80.07 FPS。这次结果含重复建表的成本，保留作诊断。复测缓存依据发光实例姿态、几何标识、光源表和天空亮度代理。原型仍需要在发光几何或光源变化时重建，未作生产集成。
+
+
+缓存版在 96 帧对照中，新增遮挡查询在 370×285 裁区内平均为 5,248 条每帧，占每帧裁区像素的 4.98%。红墙、木台正面和木台右侧各有 29.5%、32.0% 和 22.6% 的像素帧实际发出第二条遮挡射线。已发出第二条射线的像素帧里，两项贡献皆低于线性 `Y=0.0001` 的比例分别为 29.6%、60.8% 和 21.6%。木台正面仍常受到两条射线都进暗区的影响。
+
+| 画面区域 | 静止段 8×8 块亮度波动 RMS | 移动段块亮度逐帧差 P95 | 静止段显示亮度均值 |
+| --- | ---: | ---: | ---: |
+| 红墙 | 4.38 → 4.27 | 1.80 → 1.45 | 77.12 → 77.14 |
+| 木台正面 | 12.50 → 8.48 | 3.61 → 3.72 | 79.77 → 80.09 |
+| 木台右侧 | 2.94 → 3.40 | 3.66 → 2.89 | 67.14 → 66.02 |
+
+静止段 RMS 去掉各块时间均值，移动段取同一屏幕位置的相邻帧绝对差，包含画面正常位移。两组运动完全相同。短采中的全灯线性直射均值为红墙 0.6973 → 0.7081，木台正面 0.3958 → 0.5388，木台右侧 0.4022 → 0.3311。48 帧被少量高能样本显著影响，长采量化主灯均值并核对其分层面积参考。
+
+无截图同步读回的固定机位 120 帧短测为 128.82 → 128.79 FPS，P95 15.22 → 15.28 ms。画面对照为 `artifact/lumenfold-three-gi/lantern-restir-diagnostic/cross-face-compare/lantern-cross-face-motion.webp`，左为原版，右为缓存后的候选。
+
+
+4096 帧固定机位的主灯漫射直射如下。每个版本另读回前 768 帧的分层面积参考，均覆盖原来的 28 个三角形。区间用每 256 帧分块估计，比较参考时另外计入参考的分块误差。
+
+| 区域 | 原版均值 | 候选均值 | 候选的面积参考均值 | 候选相对原版 | 候选相对参考及约 95% 区间 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 红墙 | 0.55505 | 0.56823 | 0.55010 | +2.38% | +3.30%（−0.93% 至 +7.52%） |
+| 木台 | 0.47279 | 0.46902 | 0.48944 | −0.80% | −4.17%（−10.65% 至 +2.30%） |
+
+两处候选相对原版的估计区间分别为 −4.92% 至 +9.67% 和 −13.97% 至 +12.38%。本次均值测量未发现显著的稳定偏移，但木台区间仍较宽。画面两项改善没有覆盖移动中的木台正面，原版和候选中均能目视看到红墙与木台亮斑逐帧变化。
+
+灯桥镇现有光照在空间复用前按深度、法线和材质筛选邻居，在最终像素上重新求真实可见性。已测的复用消融同时关掉时间与空间两项。当前灯位没有单独缩小空间半径、给复用候选预查可见性、在最终着色钳距离的结果。点灯与球面灯的对照见下节。旧 Bistro 的局部灯试验采用其他场景与光源，只作技术背景。
+
+
+固定机位相邻帧的 8×8 块亮度差 P95，红墙 1.19 → 1.20，木台正面 3.50 → 2.80，右侧 0.77 → 1.23。红墙整段最大单块跳变由 4.32 到 16.26 个显示亮度级。候选的最大跳变在第 13 → 14 帧，屏幕坐标 (906,655) 的 8×8 小块。该块候选原始直射均值为 15.63 → 20.78，间接仅 0.0056 → 0.0030。两帧内最亮的直射像素均是第一条线被遮挡、第二条线命中可见灯面。两帧对应首样本储样逆权重为约 472.5 和 421.3。原型用这一权重同时计算第二条线，能把首样本低目标取得的高权重放大到另一灯面的高贡献上。第 14 帧该块的最大原始直射为 394.76，原版为 46.67。这解释了候选新增的静止闪斑，长期守恒并不限制单帧长尾。相邻帧图为 `cross-face-compare/fixed-frame-strongest-change.png`，静止 48 帧动图为 `cross-face-compare/lantern-cross-face-still.webp`。
+
+同轨迹移动性能另跑五次，每次计入相同步进的 47 个移动帧，共 235 帧，期间关闭图像读回，跳过面积参考计算。原版 128.44 FPS、P95 15.14 ms，缓存候选 126.47 FPS、P95 15.31 ms。两组各为一次客户端启动。静止极值回退，且多出的查询没有稳定木台的移动亮度。保留这一版为实验，正式管线沿用原版。
+
+Matt Pharr、Wenzel Jakob、Greg Humphreys 的《Physically Based Rendering》第四版（2023）§2.2 用于核对分层权重和采样域。Christoph Peters（2021）《BRDF Importance Sampling for Polygonal Lights》用于理解投影固角及与真实可见性的分离。Kinjal Basu、Art B. Owen（2015）《Low Discrepancy Constructions in the Triangle》讨论单个三角形内部的采样，作为跨面前一轮的背景，没有采用其构造。Benedikt Bitterli 等（2020）的 ReSTIR DI 用于区分候选采样、目标分布与最终可见性。双向跨面配对由 Tileink 独立实现。 [PBRT §2.2](https://pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency) · [Peters](https://momentsingraphics.de/Siggraph2021.html) · [Basu 和 Owen](https://doi.org/10.1137/140960463) · [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/)
+
+### 灯笼的同功率解析光源对照
+
+同一灯位与机位，RTX 4090 Vulkan、原生 1080p DLAA、ReSTIR DI + ReSTIR GI、SIGMA 和两路 REBLUR。基于 Tileink `78343a40e` 和 Lumenfold `7b987b0` 的隔离构建。先采 48 帧静止和 48 帧原移动轨迹，再关闭图像读回，五次重复每段 47 个移动帧计帧。点灯和球面灯两组仅替换 ReSTIR DI 的灯笼直射项。相机所见灯笼、反射光路与 ReSTIR GI 的光源输入沿用原网格。
+
+代理中心为原灯笼发光三角形的面积加权质心。点灯强度按名义辐射功率除以 `4π`，分别考虑单面和双面发光。球面以相同强度、等发光面积换算半径，沿用 Tileink 已有的球冠固角采样。用实际灯表的辐亮度、发光贴图平均和面积计算，两组的空间分布和近场遮挡可以不同。候选选择保留原灯表的键和概率，每个原灯面键分担同一代理的对应功率份额。每个最终像素仍追实际遮挡。代理的阴影查询仅忽略被代理替换的 28 个发光面，灯壳、壁面和其他场景几何仍参与遮挡。这是隔离的光源模型对照。
+
+读回确认点灯落点与质心的最大误差为 0.0000018 格，球面灯落点到半径的最大误差为 0.0000029 格。原灯 28 个发光面的面积为 1.078124 平方格。代理半径为 0.292907 格，点灯和球面灯的名义 RGB 强度均为 1.511681。固定裁区和曝光，统计如下。
+
+| 指标 | 原网格灯 | 点灯 | 球面灯 |
+| --- | ---: | ---: | ---: |
+| 红墙显示亮度均值 | 80.25 | 112.02 | 114.36 |
+| 木台正面显示亮度均值 | 89.26 | 123.15 | 122.25 |
+| 红墙线性直射均值 | 0.770 | 1.185 | 1.277 |
+| 木台正面线性直射均值 | 0.603 | 1.411 | 1.546 |
+| 红墙静止相邻帧块亮度差 P95 | 1.99 | 0.51 | 0.52 |
+| 木台正面静止相邻帧块亮度差 P95 | 2.15 | 0.39 | 0.42 |
+| 红墙移动相邻帧块亮度差 P95 | 2.04 | 1.03 | 1.15 |
+| 木台正面移动相邻帧块亮度差 P95 | 3.18 | 5.06 | 5.31 |
+| 固定机位 FPS / P95 毫秒 | 130.62 / 15.21 | 129.85 / 15.10 | 131.21 / 15.03 |
+| 同轨迹 FPS / P95 毫秒 | 131.73 / 14.79 | 128.95 / 15.15 | 133.40 / 14.98 |
+
+显示亮度使用 RGB8 的亮度权重，直射均值使用 48 帧 REBLUR 前、包含其他灯的去材质线性信号。静止和移动的块指标采用 8×8 屏幕块，移动阶段包含自然的画面位移。帧率是每组一次启动的短测。选中原灯时，红墙与木台正面有 44.3% 和 36.3% 的连接完全可见。两种代理在采样窗内的这两块接收面上都为 100% 可见。代理抹平了灯面朝向与原网格互遮挡条件下的亮暗分布，静止闪斑减少的同时，整体墙面和木台明显变亮，暖色局部光晕也变宽。两组保留为实验。对照图位于 `artifact/lumenfold-three-gi/lantern-restir-diagnostic/analytic-lantern-compare`，画面从左至右为原网格灯、点灯、球面灯。
+
+参考 Matt Pharr、Wenzel Jakob、Greg Humphreys 的《Physically Based Rendering》第四版（2023）对点光源的强度、有限面积发光与球体固角的定义。Christoph Peters（2021）《BRDF Importance Sampling for Polygonal Lights》用于区分保留真实灯面几何的投影固角采样和替代模型。Benedikt Bitterli 等（2020）的 ReSTIR DI 用于确定候选采样与最终连接的位置。三者均为原理参考。试验复用 Tileink 的球面采样和阴影查询并独立加入光源代理。 [PBRT 点光源](https://pbr-book.org/4ed/Light_Sources/Point_Lights) · [PBRT 面光源](https://pbr-book.org/4ed/Light_Sources/Area_Lights) · [PBRT 球体](https://pbr-book.org/4ed/Shapes/Spheres) · [Peters](https://momentsingraphics.de/Siggraph2021.html) · [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/)
+
+
+### Radiance 的同灯位静止对照
+
+使用同一 RTX 4090 上的 Radiance 0.1.6-alpha Windows Fabric 1.21.1 和随包 Advanced 着色器。原测试世界为 Java 26.3。在隔离的 1.21.1 平坦世界重建存档中 `x=8…55, y=−62…0, z=8…55` 的 24,660 个非空气方块状态，按旧版映射铁链。沿用玩家位置和方向，视距 6，晴天 9100，原生 1920×1080。做 48 帧静止对照，与前次 Lumenfold 原网格灯的 48 帧比较。两款产品的游戏版本、重建、天空、色调映射以及裁区外地形有差异，这里只用于观察局部光晕是否在静止时浮动。
+
+检查发布包 `advanced.zip`（SHA-256 `6e35b3c7b5e69adc0114855e3cf1f1ded0238351b89b7a1bfa42e54bb34db256`）。Radiance 按真实网格灯面生成面积样本。空间和时间复用会通过灯面几何项检查，过滤接收点的发光面投影项相对供样点骤增的样本。最终连接前，兼容邻居提供去材料照度参考，压制异常亮的储样权重，并同步降低受抑制样本写回时的历史置信度。两项都在 NRD 或 RR 之前，最终连接继续追踪遮挡。几何门控和异常削峰是这份发布包的做法，单次成片对照并不能分开衡量各项的贡献，削峰会改变估计。
+
+1.21.1 重建成功导入 24,660 个状态，缺失方块及属性均为空。第一次离线启动在 Loom 的资源下载任务退出。沿用本机缓存并跳过该任务后启动成功，仍有旧版启动资源警告。日志确认实际运行 Advanced、原生 DLAA、DLSS Ray Reconstruction、3 次反弹，SHaRC 和插帧关闭。色调映射采用固定手动曝光。读取前预热 360 个客户端 tick。单次预热后的 120 帧客户端计时为 98.39 FPS、P95 11.15 ms，仅记录运行条件。
+
+| 同一画面裁区 | Lumenfold 48 帧亮度均值 | Radiance 48 帧亮度均值 | Lumenfold 相邻帧块亮度差 P95 | Radiance 相邻帧块亮度差 P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 红墙 | 80.25 | 136.69 | 1.99 | 0.068 |
+| 木台正面 | 89.26 | 153.54 | 2.15 | 0.092 |
+
+P95 测量每个 8×8 像素块的相邻帧显示亮度绝对差。按各区域平均显示亮度归一后，红墙为 2.48% 对 0.050%，木台为 2.41% 对 0.060%。Lumenfold 可见块状照明沿红墙和台面变化。Radiance 的同一区域在 48 帧里未观察到同等级的闪斑，同时显示更亮、更偏橙，灯具明暗分布也有差异。该对照证明可以用网格灯得到更稳定的成片，尚未隔离复用判定、估计器权重、重建与照明材质模型的贡献。产物位于 `artifact/lumenfold-three-gi/radiance-lantern/comparison`，左为 Lumenfold，右为 Radiance。
+
+参考 Minecraft-Radiance 团队的 Radiance 0.1.6-alpha（2026）及 Advanced shaderpack 的 `lighting/restir/target.glsl`、`stability.glsl`、`spatial.comp`、`temporal.comp`、`visibility.rgen`，用来核对几何转移、异常值和最终连接。Benedikt Bitterli 等（2020）和 Orion Junkins 等（2026）分别用于核对复用估计和路径兼容性与相关误差。对照直接运行发布版，Tileink 只加入本地测试脚本与数据分析。 [Radiance 发布包](https://github.com/Minecraft-Radiance/Radiance/releases/tag/v0.1.6-alpha) · [Advanced 着色器](https://github.com/Minecraft-Radiance/Shaderpack-Advanced/tree/main/lighting/restir) · [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/)
+
+
+### ReSTIR DI 网格灯面几何复用检查
+
+在发布版 Radiance 的几何复用判定基础上独立实现，只比较原选中网格灯面点到供样、接收两端的面积测度几何项。候选照明项在接收端超过供样端八倍时舍弃这次复用，保留新候选及其他合格候选。单面和双面按照原网格灯的朝向语义处理。环境和解析灯沿用原复用。将供样处选中灯面的几何项写入现有储样元数据，两项原有计数在同一精确浮点整数中保存。空间端和时域端在通过原有深度、法线和材质检查后检查几何项。没有新增缓冲、完整路径、可见性探针或阴影查询，最终连接仍追踪真实遮挡。试验保持原权重，没有异常亮点压制或灯光替换。门控依赖选中样本，均值单独用面积参考核对。
+
+隔离构建基于 Tileink `78343a40e` 和 Lumenfold `7b987b0`。Vulkan、RTX 4090、原生 1080p DLAA、ReSTIR DI + ReSTIR GI，SIGMA 和两路 REBLUR。在原灯位固定相机、时钟 9100 与天气，录制连续 48 帧静止和 48 帧原 Z 向 0.20 格移动，再关闭截图读回，统计五次同轨迹共 235 个移动帧。使用同一 DLL 中分别编译的两个着色器版本。灯笼的主灯直射另用 4096 帧及原 28 个发光三角形的参考面积积分验证。GPU 阶段诊断另启动进程采 Vulkan 时间戳，按几何与初始储样、直接光两组统计。
+
+| 画面区域 | 静止相邻帧块亮度差 P95 | 静止最大单块跳变 | 静止显示亮度均值 | 移动相邻帧块亮度差 P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 红墙 | 2.072 → 1.226 | 6.994 → 4.169 | 80.59 → 76.66 | 2.017 → 2.001 |
+| 木台正面 | 1.910 → 3.777 | 5.872 → 12.059 | 91.14 → 81.18 | 3.336 → 3.838 |
+| 木台右侧 | 0.942 → 0.676 | 2.602 → 3.140 | 66.70 → 67.02 | 5.039 → 4.481 |
+
+在同一屏幕坐标上比较 8×8 块亮度，移动段包含正常画面位移。红墙静止波动减少，但木台正面更暗且块状波动接近原版两倍，两个区域仍有可见闪斑。短测客户端固定机位 130.57 → 129.79 FPS，P95 15.11 → 15.10 ms。同轨迹重复五次的客户端短测为 130.36 → 130.67 FPS，P95 15.11 → 15.16 ms。该窗口关闭逐帧读回和 GPU 时间戳。对照产物为 `artifact/lumenfold-three-gi/lantern-restir-diagnostic/di-geometry-compare`，画面左为原版、右为检查版。
+
+主灯直射按固定机位的 4096 帧平均，原版复用此前同配置的均值采集。每版的前 768 帧分别以原来的 28 个三角形分层面积积分作参考。以下区间采用 256 帧的分块误差，并包含参考均值的误差。
+
+| 区域 | 原版主灯均值 | 检查版主灯均值 | 检查版面积参考 | 检查版相对面积参考 | 检查版相对原版 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 红墙 | 0.55505 | 0.56726 | 0.54943 | +3.25%（−1.01% 至 +7.50%） | +2.20%（−4.85% 至 +9.25%） |
+| 木台 | 0.47279 | 0.47098 | 0.48883 | −3.65%（−10.81% 至 +3.51%） | −0.38%（−14.05% 至 +13.28%） |
+
+两处未测出明确的主灯直射均值漂移。木台短时成片的亮度回落和闪斑增加依然成立，长测的输入均值不能代替对短时画面稳定性的判断。
+
+Vulkan 独立 GPU 时间戳对照，每版一个启动、五段轨迹。两组分别读取 240 个静止帧与 235 个移动帧。下表为分组 dispatch 时间的均值，变化包含检查调用和候选通过率改变后对原有工作的影响。
+
+| GPU 组 | 静止原版 → 检查版 ms | 移动原版 → 检查版 ms |
+| --- | ---: | ---: |
+| 几何与初始储样 | 0.534 → 0.588 | 0.555 → 0.550 |
+| 直接光，包括空间复用与真实遮挡 | 0.932 → 0.974 | 0.920 → 0.959 |
+| 两组合计 | 1.466 → 1.562（+0.096） | 1.475 → 1.509（+0.034） |
+
+直接光组中位数静止和移动均约增加 0.029 ms。几何检查内联在现有两段，时间戳无法只测那几条指令。此试验的主要回退在木台的静止画质。保留隔离实现和数据，正式管线沿用原版。独立代码差分为 `di-geometry-compare/di-geometry-reuse.patch`，已对基线通过 `git apply --check`。
+
+Minecraft-Radiance 团队的 Radiance 0.1.6-alpha Advanced shaderpack（2026）用于核对投影几何项与复用的适用位置。Benedikt Bitterli 等（2020）用于核对储样权重与最终真实遮挡。Orion Junkins 等（2026）的研究用于评估路径兼容性与相关误差。Tileink 实现使用现有规范灯面样本、储样元数据与遮挡路径，独立实现几何检查。 [Radiance Advanced](https://github.com/Minecraft-Radiance/Shaderpack-Advanced/tree/main/lighting/restir) · [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/)
+
+用户检查后要求撤回。已从隔离构建移除灯面检查、着色器开关和新增计时，重新编译 DLL。生产 `reservoir.hlsli` 和 `78343a40e` 一致。失败候选的补丁、图像和测量保留在 `di-geometry-compare`。
+
+### 网格灯固定机位离屏复现
+
+新增 `near_mesh_light_occlusion`。用程序化红墙、哑光木台和近场发光网格构造同类条件。两块挡片分别截断墙面和台面到灯不同面的可见性。一个封闭的顶灯为静态选灯分布提供额外候选，真实连接被外壳遮挡。常量环境亮度为 0.12，近灯最亮通道为 7.2，低于本地网格灯专用积分的 64 倍对比门槛，沿用常规 ReSTIR DI。
+
+独立运行 Tileink 的 `render_snapshots`，Vulkan RTX 4090，1920×1080，ReSTIR DI + ReSTIR GI、NRD 和 DLAA。相机、几何、曝光都固定，正常预热后额外保存连续 64 张 PNG。记录 `78343a40e` 上的工作树，包含其他未提交的渲染工作。首次仅放近灯，三处照亮区域的相邻帧 P95 为 0.034、0.047、0.112。窄缝和同功率封闭灯使台面更加昏暗，相邻帧仍很稳定。最后采用普通挡片和封闭的大面灯。改用游戏的常量天空选灯分支，木台相邻帧 P95 从同亮度的全景采样池版本的 0.184 增至 0.251，右墙从 0.077 增至 0.084，左墙从 0.080 降至 0.074。Cycles 5.3.1（`6dba84d904e6`）的一次 8192 SPP OIDN 参考同时适用于两种环境常数的表示，物理场景相同。
+
+| 区域 | 相邻帧块亮度差 P95 | 相隔 16 帧块亮度差 P95 | 相隔 16 帧最大单块变化 |
+| --- | ---: | ---: | ---: |
+| 灯左红墙 | 0.074 | 0.94 | 2.25 |
+| 灯右红墙 | 0.084 | 1.01 | 3.26 |
+| 木台 | 0.251 | 3.28 | 9.35 |
+| 远处红墙对照 | 0.087 | 1.03 | 2.19 |
+
+使用显示 PNG 的加权 RGB8 亮度取 8×8 块均值。木台的局部明暗会随静止帧变化，红墙的整体 P95 与远处对照接近。这是弱复现，适合筛查对半影时序的影响。原镇静止相邻帧 P95 约为红墙 2.07、木台正面 1.91，当前小场景尚未重现其强度。两处的材质和接收方向不同，显示亮度数字用于衡量可见波动，单凭数值无法定位输入方差。序列和裁区统计本机存于 `artifact/transport-still-aWyIu1` 与 `artifact/near-mesh-light-stats-constant.json`，逐帧演示为 `artifact/near-mesh-light.html`。
+
+另用已撤回几何检查的隔离构建，沿用灯桥镇的读回代码，在两种天空表示下各预热到第 223 帧并采 48 帧。原始直射读数与储样权重、真实可见性、未加权亮度的乘积逐像素吻合。使用与灯桥镇记录相同的线性亮度定义和 8×8 块时域 RMS。
+
+| 固定机位 | 原始直射块 RMS（墙 / 台） | 原始 GI 块 RMS（墙 / 台） | 漫射 REBLUR 输出块 RMS（墙 / 台） |
+| --- | --- | --- | --- |
+| 灯桥镇 | 0.889 / 0.732 | 0.325 / 0.095 | 0.180 / 0.098 |
+| 小场景，常量天空 | 0.182 / 0.359 | 0.025 / 0.018 | 0.0086 / 0.0150 |
+| 小场景，同亮度全景采样池 | 0.182 / 0.409 | 0.033 / 0.031 | 0.0089 / 0.0170 |
+
+小场景近灯贡献红墙和木台约 90% 和 99% 的直射能量，选中后真正可见的连接仅占约 34% 和 23%。因此它重现了 ReSTIR DI 中大量零值和少量亮样本的路径。最亮 1% 的样本在两区贡献 17% 和 32% 的直射能量，原镇为约 41% 和 36%。小场景的原始直射 8×8 块波动约为逐像素波动的 13%，原镇约为 25%。小场景的直射斑块更弱、更不连片，REBLUR 后残留更少。两种天空表示的主要差异不足以解释与原镇的差距。采集验证了直射的来源和空间相关性差异，未隔离原镇的哪个单独场景条件放大了相关性。两组 48 帧分项结果在 `lantern-restir-diagnostic/offscreen-sky-constant-metrics.json` 和 `offscreen-sky-pool-metrics.json`。
+
+Benedikt Bitterli、Chris Wyman、Matt Pharr、Peter Shirley、Aaron Lefohn、Wojciech Jarosz 的《Spatiotemporal Reservoir Resampling for Real-time Ray Tracing with Dynamic Direct Lighting》（2020）用于区分候选复用和最终可见性。Orion Junkins、Markus Kettunen、Daqi Lin、Ravi Ramamoorthi、Chris Wyman 的《Compatibility-Guided Neighbor Selection for ReSTIR》（2026）用于考虑复用造成的空间与时间相关性。Christoph Peters 的《BRDF Importance Sampling for Polygonal Lights》（2021）用于构造有限灯面与部分可见性的条件。小场景独立编写，调用 Tileink 现有算法。 [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) · [Peters](https://momentsingraphics.de/Siggraph2021.html)
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)

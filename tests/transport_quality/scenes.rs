@@ -810,6 +810,52 @@ fn mesh_lights(out: &mut Vec<Case>) {
     out.push(s);
 }
 
+fn near_mesh_light_occlusion(out: &mut Vec<Case>) {
+    let mut s = Case::new("near_mesh_light_occlusion");
+    s.eye = [1.05, 0.86, 3.34];
+    s.yaw = 0.31;
+    s.pitch = -0.27;
+    // Use the same constant-sky proposal as Lumenfold.
+    s.sky = [0.12; 3];
+    s.panel([0., 0.24, 0.], 4.6, 3.1, [0.52, 0.055, 0.027], Matte);
+    s.add(
+        block(vec3(0., -0.65, 0.54), vec3(1.05, 0.62, 0.98)),
+        [0.30, 0.14, 0.064],
+        Matte,
+        0.83,
+    );
+    s.add(
+        block(vec3(0., 0.01, 0.46), vec3(0.31, 0.36, 0.23)),
+        [7.2, 4.65, 2.65],
+        Emit,
+        0.,
+    );
+    // Partially screen the rear and bottom emitting faces. The candidate
+    // sampler sees the whole light; the final connection tests the slats.
+    for (center, size) in [
+        (vec3(-0.02, 0.01, 0.326), vec3(0.13, 0.38, 0.025)),
+        (vec3(0.025, -0.216, 0.44), vec3(0.16, 0.034, 0.29)),
+        (vec3(0., 0.218, 0.46), vec3(0.36, 0.045, 0.28)),
+    ] {
+        s.add(block(center, size), [0.032, 0.023, 0.018], Matte, 0.9);
+    }
+    // An enclosed ceiling light gives the static power proposal substantial
+    // mass for lights screened from the receivers, as in an adjacent room.
+    s.add(
+        block(vec3(0., 2.1, 1.86), vec3(16.1, 0.16, 16.1)),
+        [0.032, 0.023, 0.018],
+        Matte,
+        0.9,
+    );
+    s.add(
+        block(vec3(0., 2.1, 1.86), vec3(16., 0.08, 16.)),
+        [7.2, 4.65, 2.65],
+        Emit,
+        0.,
+    );
+    out.push(s);
+}
+
 fn normal_mapping(out: &mut Vec<Case>) {
     let mut s = Case::new("mirrored_uv_normal");
     s.sky = [0.04; 3];
@@ -1537,6 +1583,7 @@ pub const GROUPS: [(&str, BuildCases); 11] = [
     ("indirect", |out| {
         indirect(out);
         mesh_lights(out);
+        near_mesh_light_occlusion(out);
         indirect_leak(out);
     }),
     ("materials", normal_mapping),

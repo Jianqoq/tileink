@@ -1,0 +1,776 @@
+diff --git a/build/rr/rr.cpp b/build/rr/rr.cpp
+--- a/build/rr/rr.cpp
++++ b/build/rr/rr.cpp
+@@ -89,6 +89,8 @@
+ 
+ // The runtime is held by the native adapter, and outlives all of its views.
+ struct Context {
++    // The input at slot 6 can carry either reflected motion or world-space hit distance.
++    static constexpr uint32_t hit_distance_mask = 9;
+     Runtime& device;
+     NVSDK_NGX_Parameter* params{};
+     NVSDK_NGX_Handle* feature{};
+@@ -127,7 +129,8 @@
+             p.pInDiffuseAlbedo = img[3];
+             p.pInSpecularAlbedo = img[4];
+             p.pInColor = img[5];
+-            p.pInMotionVectorsReflections = img[6];
++            if (mask == hit_distance_mask) p.pInSpecularHitDistance = img[6];
++            else p.pInMotionVectorsReflections = img[6];
+             p.pInOutput = img[7];
+             p.pInWorldToViewMatrix = const_cast<float*>(frame.current.view);
+             p.pInViewToClipMatrix = const_cast<float*>(frame.current.projection);
+@@ -173,7 +176,8 @@
+             NVSDK_NGX_Resource_VK refs[9], *textures[9];
+             for (unsigned i=0;i<count;++i) {
+                 const bool output = i + 1 == count;
+-                const auto format = mask && (i == 0 || i == 6) ? VK_FORMAT_R16G16_SFLOAT :
++                const auto format = mask == hit_distance_mask && i == 6 ? VK_FORMAT_R32_SFLOAT :
++                    mask && (i == 0 || i == 6) ? VK_FORMAT_R16G16_SFLOAT :
+                     mask && i == 2 ? VK_FORMAT_R32_SFLOAT :
+                     VK_FORMAT_R16G16B16A16_SFLOAT;
+                 refs[i] = NVSDK_NGX_Create_ImageView_Resource_VK(
+@@ -240,7 +244,8 @@
+     uint32_t mode, uint32_t w, uint32_t h) noexcept {
+     try {
+         std::lock_guard guard(lock);
+-        if ((mask && mask != 8) || mode > 3 || !(device->features & (mask ? 1 : 2))) return nullptr;
++        if ((mask && mask != 8 && mask != Context::hit_distance_mask) ||
++            mode > 3 || !(device->features & (mask ? 1 : 2))) return nullptr;
+         return new Context(*device, mask, preset, mode, w, h);
+     } catch (...) {return nullptr;}
+ }
+diff --git a/src/native/runtime/ray_sdk.rs b/src/native/runtime/ray_sdk.rs
+--- a/src/native/runtime/ray_sdk.rs
++++ b/src/native/runtime/ray_sdk.rs
+@@ -186,6 +186,7 @@
+ pub(super) struct Filter {
+     handle: NonNull<c_void>,
+     runtime: Rc<Runtime>,
++    pub(super) hit_distance: bool,
+ }
+ impl Filter {
+     pub(super) fn new(
+@@ -193,6 +194,7 @@
+         output: [u32; 2],
+         mode: u32,
+         model: u32,
++        hit_distance: bool,
+     ) -> Option<Self> {
+         if mode > 3 || output.iter().any(|&x| x == 0 || x > 65535) {
+             return None;
+@@ -203,11 +205,20 @@
+         }
+         // SAFETY: this mask selects the same image layout used for batch validation.
+         let handle = NonNull::new(unsafe {
+-            (n.api.feature)(n.handle.as_ptr(), 8, model, mode, output[0], output[1])
++            let guide_layout = if hit_distance { 9 } else { 8 };
++            (n.api.feature)(
++                n.handle.as_ptr(),
++                guide_layout,
++                model,
++                mode,
++                output[0],
++                output[1],
++            )
+         })?;
+         Some(Self {
+             handle,
+             runtime: Rc::clone(n),
++            hit_distance,
+         })
+     }
+     pub(super) fn record(
+diff --git a/src/native/runtime/reconstruction.rs b/src/native/runtime/reconstruction.rs
+--- a/src/native/runtime/reconstruction.rs
++++ b/src/native/runtime/reconstruction.rs
+@@ -247,8 +247,24 @@
+         mode: u32,
+         preset: u32,
+     ) -> Option<Rc<Self>> {
++        Self::filter_with_geometry(ctx, size, output, mode, preset, false)
++    }
++    pub(crate) fn filter_with_geometry(
++        ctx: &crate::NativeContext,
++        size: [u32; 2],
++        output: [u32; 2],
++        mode: u32,
++        preset: u32,
++        hit_distance: bool,
++    ) -> Option<Rc<Self>> {
+         Some(Rc::new(Self {
+-            engine: Engine::Filter(ray_sdk::Filter::new(ctx, output, mode, preset)?),
++            engine: Engine::Filter(ray_sdk::Filter::new(
++                ctx,
++                output,
++                mode,
++                preset,
++                hit_distance,
++            )?),
+             size,
+             output,
+         }))
+@@ -256,6 +272,7 @@
+     pub(crate) const fn rr_formats(&self) -> Option<&'static [crate::ShaderTextureFormat]> {
+         match &self.engine {
+             Engine::Nrd(_) => Some(&nrd_sdk::FORMATS),
++            Engine::Filter(filter) if filter.hit_distance => Some(&RR_HIT_DISTANCE_FORMATS),
+             Engine::Filter(_) => Some(&RTXPT_FORMATS),
+             Engine::Nrc(_) => Some(&[crate::ShaderTextureFormat::Rgba32Float; 3]),
+             _ => None,
+@@ -325,6 +342,11 @@
+         Rg16Float,
+         Rgba16Float,
+     ]
++};
++const RR_HIT_DISTANCE_FORMATS: [crate::ShaderTextureFormat; 8] = {
++    let mut formats = RTXPT_FORMATS;
++    formats[6] = crate::ShaderTextureFormat::R32Float;
++    formats
+ };
+ 
+ /// Only carry the camera state consumed by this particular SDK.
+diff --git a/src/native/scene3d/sampling/program.rs b/src/native/scene3d/sampling/program.rs
+--- a/src/native/scene3d/sampling/program.rs
++++ b/src/native/scene3d/sampling/program.rs
+@@ -185,6 +185,15 @@
+                 B::WriteTexture(F::Rgb10a2Unorm),
+             ),
+             "hy_motion_out" | "hy_depth_out" | "hy_hdr_out" | "hy_signal_out" => {
++                (R::Texture(F::Rgba16Float), B::WriteTexture(F::Rgba16Float))
++            }
++            "hy_rr_motion" | "hy_rr_reflection_motion" => {
++                (R::Texture(F::Rg16Float), B::WriteTexture(F::Rg16Float))
++            }
++            "hy_rr_depth" | "hy_rr_hit_distance" => {
++                (R::Texture(F::R32Float), B::WriteTexture(F::R32Float))
++            }
++            "hy_rr_normal" | "hy_rr_diffuse" | "hy_rr_specular" | "hy_rr_color" => {
+                 (R::Texture(F::Rgba16Float), B::WriteTexture(F::Rgba16Float))
+             }
+             "hy_upscaled" | "hy_filtered" | "virtual_motion" | "virtual_depth" => {
+diff --git a/src/native/scene3d/sampling/scene/transport_kernel.rs b/src/native/scene3d/sampling/scene/transport_kernel.rs
+--- a/src/native/scene3d/sampling/scene/transport_kernel.rs
++++ b/src/native/scene3d/sampling/scene/transport_kernel.rs
+@@ -1114,6 +1114,7 @@
+                 include_str!("../../../../shaders/sampling/scene/world_key.hlsli"),
+                 include_str!("../../../../shaders/sampling/scene/guiding.hlsli"),
+                 include_str!("../../../../shaders/sampling/scene/motion.hlsli"),
++                include_str!("../../../../shaders/sampling/scene/rr_albedo.hlsli"),
+                 include_str!("../../../../shaders/sampling/scene/rtxpt_guides.hlsli"),
+                 include_str!("../../../../shaders/sampling/scene/continuation.hlsli"),
+                 include_str!("../../../../shaders/sampling/scene/local_continuation.hlsli"),
+diff --git a/src/native/scene3d/sampling/scene/hybrid/frame.rs b/src/native/scene3d/sampling/scene/hybrid/frame.rs
+--- a/src/native/scene3d/sampling/scene/hybrid/frame.rs
++++ b/src/native/scene3d/sampling/scene/hybrid/frame.rs
+@@ -1445,6 +1445,7 @@
+                     } else {
+                         ReconstructionSource::Color {
+                             images: [receivers, ready(g)?, ready(hdr)?, old_g],
++                            reflection: resolved.and(reflect),
+                             virtual_guides: guides
+                                 .as_ref()
+                                 .filter(|_| sheet_guides)
+diff --git a/src/native/scene3d/sampling/scene/hybrid/mod.rs b/src/native/scene3d/sampling/scene/hybrid/mod.rs
+--- a/src/native/scene3d/sampling/scene/hybrid/mod.rs
++++ b/src/native/scene3d/sampling/scene/hybrid/mod.rs
+@@ -236,6 +236,7 @@
+             effective.restir_gi = None;
+         }
+         let shading_size = match settings.anti_aliasing {
++            mode if settings.temporal() && reconstruction::requests_native_rr(mode) => size,
+             AntiAliasing::SuperResolution(request) if settings.temporal() => {
+                 self.resolution.select(request);
+                 let plan = self.resolution.plan(&self.device.context, size, true);
+diff --git a/src/native/scene3d/sampling/scene/hybrid/program.rs b/src/native/scene3d/sampling/scene/hybrid/program.rs
+--- a/src/native/scene3d/sampling/scene/hybrid/program.rs
++++ b/src/native/scene3d/sampling/scene/hybrid/program.rs
+@@ -33,13 +33,20 @@
+     OrcaSharc(bool),
+     NrcTrace,
+     DiffuseSignal,
+-    Base { diffuse: bool, indirect: bool },
++    Base {
++        diffuse: bool,
++        indirect: bool,
++    },
+     Optics(bool, OpticalPass),
+     Resolve(bool),
+     Compose(bool),
+     ComposeGuides(bool, bool),
+     Temporal,
+     Guides(bool),
++    RayGuides {
++        hit_distance: bool,
++        has_reflection: bool,
++    },
+     Reconstructed,
+ }
+ 
+@@ -349,6 +356,25 @@
+     pipeline: ShaderPipeline,
+ }
+ 
++const RR_MOTION_GUIDES: [&str; 11] = [
++    "receivers",
++    "gbuf",
++    "linear_now",
++    "hy_rr_raw_reflection",
++    "hy_rr_motion",
++    "hy_rr_normal",
++    "hy_rr_depth",
++    "hy_rr_diffuse",
++    "hy_rr_specular",
++    "hy_rr_color",
++    "hy_rr_reflection_motion",
++];
++const RR_HIT_GUIDES: [&str; 11] = {
++    let mut guides = RR_MOTION_GUIDES;
++    guides[10] = "hy_rr_hit_distance";
++    guides
++};
++
+ macro_rules! shader {
+     ($name:literal) => {
+         include_str!(concat!("../../../../../shaders/hybrid/", $name, ".hlsli"))
+@@ -658,6 +684,10 @@
+                 "hy_depth_out",
+                 "hy_hdr_out",
+             ],
++            Self::RayGuides {
++                hit_distance: true, ..
++            } => &RR_HIT_GUIDES,
++            Self::RayGuides { .. } => &RR_MOTION_GUIDES,
+             Self::Reconstructed => &["hy_upscaled"],
+         }
+     }
+@@ -689,6 +719,7 @@
+             Self::Samples
+                 | Self::Temporal
+                 | Self::Guides(_)
++                | Self::RayGuides { .. }
+                 | Self::ComposeGuides(..)
+                 | Self::Reconstructed
+                 | Self::Ambient(..)
+@@ -720,6 +751,7 @@
+             Self::Compose(_) | Self::ComposeGuides(..) => ("HY_COMPOSE", "hy_compose"),
+             Self::Temporal => ("HY_TEMPORAL", "hy_temporal"),
+             Self::Guides(_) => ("HY_GUIDES", "hy_guides"),
++            Self::RayGuides { .. } => ("HY_RAY_GUIDES", "hy_ray_guides"),
+             Self::Reconstructed => ("HY_RECONSTRUCTED", "hy_reconstructed"),
+         }
+     }
+@@ -816,6 +848,15 @@
+     if matches!(pass, Pass::GBuffer(_)) {
+         header.push_str("#define HY_INIT 1\n");
+     }
++    if matches!(pass, Pass::GBuffer(_) | Pass::Direct(_)) {
++        match std::env::var("TILEINK_DI_REUSE_TRIAL").as_deref() {
++            Ok("both") => header
++                .push_str("#define HY_PERMUTE_DI_HISTORY 1\n#define HY_PER_PIXEL_DI_NEIGHBORS 1\n"),
++            Ok("history") => header.push_str("#define HY_PERMUTE_DI_HISTORY 1\n"),
++            Ok("spatial") => header.push_str("#define HY_PER_PIXEL_DI_NEIGHBORS 1\n"),
++            _ => {}
++        }
++    }
+     if filtered {
+         header.push_str("#define HY_FILTERED 1\n");
+     }
+@@ -1075,7 +1116,23 @@
+     if pass == Pass::Temporal {
+         header.push_str(shader!("temporal"));
+     }
+-    if matches!(pass, Pass::Guides(_) | Pass::Reconstructed) {
++    if matches!(
++        pass,
++        Pass::Guides(_) | Pass::RayGuides { .. } | Pass::Reconstructed
++    ) {
++        if let Pass::RayGuides {
++            hit_distance: true,
++            has_reflection,
++        } = pass
++        {
++            header.push_str("#define HY_RR_HIT_DISTANCE 1\n");
++            if has_reflection {
++                header.push_str("#define HY_RR_HAS_REFLECTION 1\n");
++            }
++            header.push_str(include_str!(
++                "../../../../../shaders/sampling/scene/rr_albedo.hlsli"
++            ));
++        }
+         header.push_str(shader!("guides"));
+     }
+     let bounds = if types.nrc_checkerboard {
+@@ -1102,6 +1159,7 @@
+             Pass::Merge
+                 | Pass::DiffuseSignal
+                 | Pass::Guides(_)
++                | Pass::RayGuides { .. }
+                 | Pass::ComposeGuides(..)
+                 | Pass::RestirGiCandidate
+         ) {
+diff --git a/src/native/scene3d/sampling/scene/hybrid/reconstruction.rs b/src/native/scene3d/sampling/scene/hybrid/reconstruction.rs
+--- a/src/native/scene3d/sampling/scene/hybrid/reconstruction.rs
++++ b/src/native/scene3d/sampling/scene/hybrid/reconstruction.rs
+@@ -6,13 +6,18 @@
+     program::Pass,
+ };
+ use crate::native::runtime::reconstruction::{
+-    Camera, Frame as Sample, Parameters, Pass as Upscale, Session,
++    Camera, Frame as Sample, Parameters, Pass as Upscale, Session, ray_sdk,
+ };
+ use crate::scene3d::sampling::resident::texture;
+ use crate::{
+     NativeError, NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderTextureFormat,
+ };
+ use std::{rc::Rc, time::Instant};
++
++pub(super) fn requests_native_rr(mode: Aa) -> bool {
++    std::env::var_os("TILEINK_HYBRID_RR").is_some()
++        && mode == Aa::SuperResolution(crate::scene3d::SuperResolution::Dlaa)
++}
+ 
+ #[derive(Default)]
+ pub(super) enum Reconstruction {
+@@ -23,6 +28,16 @@
+         pair: [NativeTexture; 2],
+     },
+     External(Box<External>),
++    RayReconstruction(Box<RayReconstruction>),
++}
++
++pub(super) struct RayReconstruction {
++    mode: Aa,
++    session: Rc<Session>,
++    planes: Vec<NativeTexture>,
++    linear: NativeTexture,
++    previous: Option<ray_sdk::Camera>,
++    hit_distance: bool,
+ }
+ 
+ pub(super) struct External {
+@@ -41,6 +56,7 @@
+     Color {
+         images: [Res; 4],
+         virtual_guides: Option<[Res; 2]>,
++        reflection: Option<Res>,
+     },
+     Prepared([Res; 3]),
+ }
+@@ -58,6 +74,38 @@
+ impl Reconstruction {
+     fn new(device: &SamplingDevice, mode: Aa, input: [u32; 2], size: [u32; 2]) -> Result<Self> {
+         let ctx = &device.context;
++        if requests_native_rr(mode) {
++            if input != size {
++                return Err(super::invalid(
++                    "hybrid native RR experiment requires native resolution",
++                ));
++            }
++            let model = crate::scene3d::sampling::scene::RayModel::F as u32;
++            let hit_distance = std::env::var_os("TILEINK_RR_LEGACY_GUIDES").is_none();
++            let session = Session::filter_with_geometry(ctx, input, size, 0, model, hit_distance)
++                .ok_or_else(|| super::invalid("NGX Ray Reconstruction unavailable"))?;
++            let planes = session
++                .rr_formats()
++                .ok_or_else(|| super::invalid("NGX Ray Reconstruction image layout unavailable"))?
++                .iter()
++                .map(|&format| ctx.create_texture_format(input, 1, false, format))
++                .collect::<std::result::Result<Vec<_>, _>>()?;
++            eprintln!(
++                "Hybrid DLSS Ray Reconstruction session, preset F requested, native {}x{}",
++                input[0], input[1]
++            );
++            if hit_distance {
++                eprintln!("Hybrid RR guides: directional specular albedo and world hit distance");
++            }
++            return Ok(Self::RayReconstruction(Box::new(RayReconstruction {
++                mode,
++                session,
++                planes,
++                linear: texture(device, size)?,
++                previous: None,
++                hit_distance,
++            })));
++        }
+         let engine = match mode {
+             Aa::Off => return Ok(Self::Off),
+             Aa::SuperResolution(sr) if sr.fsr() => Session::fsr(ctx, input, size),
+@@ -97,6 +145,7 @@
+             Self::Off => Aa::Off,
+             Self::Tsr { .. } => Aa::Tsr,
+             Self::External(ext) => ext.mode,
++            Self::RayReconstruction(rr) => rr.mode,
+         }
+     }
+     pub fn output(&self) -> Option<&NativeTexture> {
+@@ -104,6 +153,7 @@
+             Self::Off => None,
+             Self::Tsr { pair, .. } => Some(&pair[0]),
+             Self::External(ext) => Some(&ext.linear),
++            Self::RayReconstruction(rr) => Some(&rr.linear),
+         }
+     }
+     pub fn bytes(&self) -> u64 {
+@@ -112,6 +162,7 @@
+             Self::Off => 0,
+             Self::Tsr { pair, .. } => pixels(&pair[0]) * 32,
+             Self::External(ext) => pixels(&ext.color) * 24 + pixels(&ext.result) * 24,
++            Self::RayReconstruction(rr) => pixels(&rr.linear) * 68,
+         }
+     }
+     pub fn prepare(
+@@ -172,11 +223,61 @@
+                 )?;
+                 pair.swap(0, 1);
+             }
++            Self::RayReconstruction(rr) => {
++                let Source::Color {
++                    images: [receivers, g, hdr, _],
++                    reflection,
++                    ..
++                } = source
++                else {
++                    return Err(super::invalid("RR requires a scene-linear HDR input"));
++                };
++                let mut args = vec![receivers, g, hdr, reflection.unwrap_or(hdr)];
++                for plane in &rr.planes[..7] {
++                    args.push(b.overwrite_texture(plane)?);
++                }
++                b.profile_group("Hybrid reconstruction / Pack guides");
++                frame.multi(
++                    b,
++                    Pass::RayGuides {
++                        hit_distance: rr.hit_distance,
++                        has_reflection: reflection.is_some(),
++                    },
++                    &args,
++                )?;
++                let result = b.overwrite_texture(&rr.planes[7])?;
++                let current = ray_sdk::Camera {
++                    view: input.view.camera.to_cols_array(),
++                    projection: input.projection.to_cols_array(),
++                    jitter: input.jitter.map(|offset| -offset),
++                };
++                let reset = input.previous.is_none();
++                b.profile_group("Hybrid reconstruction / Ray Reconstruction");
++                b.batch
++                    .reconstruct(Upscale {
++                        session: Rc::clone(&rr.session),
++                        params: Parameters::Filter(Box::new(ray_sdk::Frame {
++                            current,
++                            previous: if reset {
++                                current
++                            } else {
++                                rr.previous.unwrap_or(current)
++                            },
++                            index: if reset { 0 } else { input.index },
++                        })),
++                        images: args[4..].iter().chain([&result]).map(|r| r.0).collect(),
++                    })
++                    .map_err(NativeError::Recording)?;
++                b.profile_group("Hybrid reconstruction / Output");
++                frame.run(b, Pass::Reconstructed, &[result], &rr.linear)?;
++                rr.previous = Some(current);
++            }
+             Self::External(ext) => {
+                 let [motion, depth, color] = match source {
+                     Source::Color {
+                         images: [receivers, g, hdr, _],
+                         virtual_guides,
++                        ..
+                     } => {
+                         let [motion, depth, color] = ext.guide_outputs(b)?;
+                         b.profile_group("Hybrid reconstruction / Pack guides");
+diff --git a/src/shaders/hybrid/guides.hlsli b/src/shaders/hybrid/guides.hlsli
+--- a/src/shaders/hybrid/guides.hlsli
++++ b/src/shaders/hybrid/guides.hlsli
+@@ -35,3 +35,52 @@
+     TI_STORE(p,float4(hy_clean(TI_LOAD(hy_upscaled,p).rgb),1));
+ }
+ #endif
++
++
++#if HY_RAY_GUIDES
++// Tileink's NGX reverse-Z ABI. Geometry reprojection stays in unjittered UV.
++// For the hit-distance layout the SDK derives reflection motion from the
++// primary reflection segment and camera matrices (Streamline RR §4.1.9).
++void hy_ray_guides(uint2 p) {
++    HySurface m=hy_load(gbuf,p);
++    float3 hdr=hy_clean(TI_LOAD(linear_now,p).rgb);
++    float2 clips=asfloat(TI_RAW(1u).xy);
++    float2 motion=m.depth>0?TI_LOAD(receivers,hy_plane(p,2)).xy:hy_sky_velocity(p);
++    motion+=asfloat(TI_RAW(1u).zw)-asfloat(TI_RAW(22u).xy);
++    motion=HY_HISTORY && all(abs(motion)<1e6f)?clamp(motion/float2(HY_SIZE),-2,2):0;
++    float depth=m.depth>0?saturate((clips.y-m.depth)*clips.x/((clips.y-clips.x)*m.depth)):0;
++    float3 diffuse=max(0,m.color*(1-m.metal)*(1-m.transmit));
++    float rough=saturate(m.rough);
++    float3 specular=max(0,m.f0);
++    float3 normal=m.depth>0?m.n:float3(0,0,1);
++#if HY_RR_HIT_DISTANCE
++    if(m.depth>0) {
++        float3 position=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
++        float3 view=hy_unit(HY_CAMERA-position,normal);
++        specular=ti_rr_specular_albedo(specular,rough<0.04f?0:rough*rough,saturate(dot(view,normal)));
++    }
++    float specularDistance=0;
++#if HY_RR_HAS_REFLECTION
++    if(m.depth>0) {
++        // The raw reflection alpha is the first reflected segment in world
++        // units. Zero marks no ray; cap the environment distance as in RR.
++        float distance=TI_LOAD(hy_rr_raw_reflection,p).w;
++        specularDistance=distance>0?min(distance,65504.f):0;
++    }
++#endif
++    hy_rr_hit_distance[p]=specularDistance;
++#else
++    hy_rr_reflection_motion[p]=motion;
++#endif
++    if(m.depth<=0 || !any(diffuse+specular>0)) {
++        float maximum=max(hdr.r,max(hdr.g,hdr.b));
++        diffuse=sqrt(hdr/(1+maximum));
++    }
++    hy_rr_motion[p]=motion;
++    hy_rr_normal[p]=float4(normal,rough);
++    hy_rr_depth[p]=depth;
++    hy_rr_diffuse[p]=float4(max(1e-4f,diffuse),1);
++    hy_rr_specular[p]=float4(specular,1);
++    hy_rr_color[p]=float4(hdr*(65504.f/max(65504.f,max(hdr.r,max(hdr.g,hdr.b)))),1);
++}
++#endif
+diff --git a/src/shaders/hybrid/reservoir.hlsli b/src/shaders/hybrid/reservoir.hlsli
+--- a/src/shaders/hybrid/reservoir.hlsli
++++ b/src/shaders/hybrid/reservoir.hlsli
+@@ -91,6 +91,21 @@
+     hy_offer(pool,draw.xyz,target,draw.w,count,hy_next(seed));
+ }
+ #if HY_INIT
++bool hy_di_history_matches(HySurface m,HySurface old,float expected) {
++    return m.slot==old.slot && old.row==m.row && old.live>0 && dot(m.n,old.n)>0.94f &&
++        abs(m.rough-old.rough)<0.08f && expected>0 &&
++        abs(old.depth-expected)<max(0.001f,0.02f*expected);
++}
++#if HY_PERMUTE_DI_HISTORY
++int2 hy_di_permute_history(uint2 center) {
++    // Independent 2x2 permutation after NVIDIA's RTXDI temporal resampling
++    // and RT path tracing whitepaper (hybrid-ray-reconstruction.md).
++    uint phase=hy_hash(HY_FRAME^settings.options.x^0x2c2644ebu);
++    int2 origin=int2(phase&1u,(phase>>1u)&1u);
++    int2 swap=int2((phase>>2u)&1u,(phase>>3u)&1u);
++    return ((int2(center)+origin)^swap)-origin;
++}
++#endif
+ groupshared float4 hy_draws[64];
+ #if HY_SAMPLES
+ groupshared float4 hy_directions[64];
+@@ -153,12 +168,23 @@
+         float2 prevPixel=float2(p)+TI_LOAD(receivers,hy_plane(p,2)).xy;
+         if(HY_RESERVOIR_HISTORY && !relit && settings.features.y>0u && hy_inside(prevPixel)) {
+             uint2 at=uint2(floor(prevPixel+0.5f));
+-            HySurface old=hy_load(previous_g,at);
+             float expected=hy_project(16u,pos).w;
++#if HY_PERMUTE_DI_HISTORY
++            int2 alternate=hy_di_permute_history(at);
++            bool accepted=false;
++            if(all(alternate>=0) && all(alternate<int2(HY_SIZE)) && any(alternate!=int2(at))) {
++                if(hy_di_history_matches(m,hy_load(previous_g,uint2(alternate)),expected)) {
++                    at=uint2(alternate);
++                    accepted=true;
++                }
++            }
++            // Fall back to the exact reprojection if the permuted receiver differs.
++            [branch]if(!accepted)accepted=hy_di_history_matches(m,hy_load(previous_g,at),expected);
++#else
++            bool accepted=hy_di_history_matches(m,hy_load(previous_g,at),expected);
++#endif
+             // Conservative rejection at disocclusions and motion-ID changes.
+-            if(m.slot==old.slot && old.row==m.row && old.live>0 && dot(m.n,old.n)>0.94f &&
+-                abs(m.rough-old.rough)<0.08f && expected>0 &&
+-                abs(old.depth-expected)<max(0.001f,0.02f*expected)) {
++            if(accepted) {
+                 float4 prior=TI_LOAD(previous_di,at);
+                 float4 meta=TI_LOAD(previous_di,hy_plane(at,1));
+                 prevCount=clamp(meta.x,0,float(proposals*settings.features.y));
+@@ -189,7 +215,13 @@
+         float4 own=TI_LOAD(current_di,p);
+         hy_offer(pool,own.xyz,meta.z,own.w,meta.x,hy_next(seed));
+         float radius=asfloat(TI_RAW(0u).y);
+-#if HY_SAMPLES
++#if HY_PER_PIXEL_DI_NEIGHBORS
++        // Keep the radial strata, but vary each angular offset independently
++        // of reservoir selection and of other pixels, including the unpooled path.
++        uint rotation=hy_seed(p,0xbc793abu);
++        float phi=hy_next(rotation);
++        seed+=0x9e3779b9u;
++#elif HY_SAMPLES
+         // A common rotation makes neighboring fetches contiguous. Each
+         // pixel keeps its own center, reservoir tests and selection RNG.
+         uint rotation=hy_seed(p>>3u,0xbc793abu);
+@@ -200,7 +232,11 @@
+ #endif
+         [loop]for(uint i=0;i<settings.features.z && radius>0;i++) {
+             float s,c;
+-            sincos((phi+float(i)*0.618033989f)*2*HY_PI,s,c);
++            float angle=phi+float(i)*0.618033989f;
++#if HY_PER_PIXEL_DI_NEIGHBORS
++            angle+=(hy_next(rotation)-0.5f)/float(settings.features.z);
++#endif
++            sincos(angle*2*HY_PI,s,c);
+             int2 q=int2(p)+int2(round(float2(s,c)*radius*sqrt((i+0.5f)/settings.features.z)));
+             if(any(q<0)||any(q>=int2(HY_SIZE))||all(q==int2(p)))continue;
+             float4 other=TI_LOAD(current_di,hy_plane(uint2(q),1));
+diff --git a/src/shaders/sampling/scene/rr_albedo.hlsli b/src/shaders/sampling/scene/rr_albedo.hlsli
+new file mode 100644
+--- /dev/null
++++ b/src/shaders/sampling/scene/rr_albedo.hlsli
+@@ -0,0 +1,12 @@
++// Correlated Smith GGX directional integral (Ray Tracing Gems, ch. 32, eq. 4).
++// Shared by Tileink's path tracing and hybrid DLSS-RR guide producers.
++float3 ti_rr_specular_albedo(float3 f0,float a,float c){
++    float c2=c*c,c3=c2*c,a3=a*a*a;
++    float bias=(0.995367f-1.38839f*c+a*(1.97442f*c-0.24751f))/
++        (1+2.68132f*c+52.366f*c3+a*(16.0932f-3.98452f*c+59.3013f*c3)
++            +a3*(-5.18731f+255.259f*c+2544.07f*c3));
++    float scale=(3.82901f*c-0.0564526f+a*(16.91f-11.0303f*c))/
++        (1+4.11118f*c2-1.37886f*c3+a*(19.3254f-28.9947f*c2+16.9514f*c3)
++            +a3*(0.545386f+96.0994f*c2-79.4492f*c3));
++    return f0*max(0,scale)+max(0,bias)*saturate(50*((f0.r+f0.g+f0.b)/3.f));
++}
+diff --git a/src/shaders/sampling/scene/rtxpt_guides.hlsli b/src/shaders/sampling/scene/rtxpt_guides.hlsli
+--- a/src/shaders/sampling/scene/rtxpt_guides.hlsli
++++ b/src/shaders/sampling/scene/rtxpt_guides.hlsli
+@@ -53,18 +53,6 @@
+     float4 q=float4(pos,1);
+     float w=dot(q,asfloat(TI_RAW(11)));
+     return w>0?saturate(dot(q,asfloat(TI_RAW(24)))/w):0;
+-}
+-// Correlated Smith GGX fit (Ray Tracing Gems, ch. 32, eq. 4). Keep the
+-// directional integral used for RR distinct from delta branch throughput.
+-float3 ti_rtxpt_integral(float3 f0,float a,float c){
+-    float c2=c*c,c3=c2*c,a3=a*a*a;
+-    float bias=(0.995367f-1.38839f*c+a*(1.97442f*c-0.24751f))/
+-        (1+2.68132f*c+52.366f*c3+a*(16.0932f-3.98452f*c+59.3013f*c3)
+-            +a3*(-5.18731f+255.259f*c+2544.07f*c3));
+-    float scale=(3.82901f*c-0.0564526f+a*(16.91f-11.0303f*c))/
+-        (1+4.11118f*c2-1.37886f*c3+a*(19.3254f-28.9947f*c2+16.9514f*c3)
+-            +a3*(0.545386f+96.0994f*c2-79.4492f*c3));
+-    return f0*max(0,scale)+max(0,bias)*saturate(50*ti_rtxpt_mean(f0));
+ }
+ TiRtxptLobes ti_rtxpt_bsdf(float4 m[16],TiLobes l,float3 view){
+     float nv=saturate(ti_view_cosine(view,l.n));
+@@ -78,7 +66,7 @@
+     float rough=saturate(m[1].y);
+     TiRtxptLobes b;
+     b.diffuse=(1-st)*lerp(color*(1-metal),color,dt);
+-    b.specular=ti_rtxpt_integral((1-st)*f0,rough<0.04f?0:rough*rough,nv)+st*color;
++    b.specular=ti_rr_specular_albedo((1-st)*f0,rough<0.04f?0:rough*rough,nv)+st*color;
+     b.reflection=st*f+(1-st)*lerp(f0,1.f,pow(1-nv,5.f));
+     b.transmission=color*st*(1-f);
+     return b;
+diff --git a/tests/transport_quality.rs b/tests/transport_quality.rs
+--- a/tests/transport_quality.rs
++++ b/tests/transport_quality.rs
+@@ -561,6 +561,12 @@
+             anti_aliasing: hybrid::AntiAliasing::SuperResolution(SuperResolution::Dlaa),
+             ..Default::default()
+         };
++        let rr = std::env::var_os("TILEINK_HYBRID_RR").is_some();
++        if rr {
++            cfg.shadows = hybrid::Denoiser::Off;
++            cfg.diffuse = hybrid::Denoiser::Off;
++            cfg.specular = hybrid::Denoiser::Off;
++        }
+         let gi = std::env::var("TILEINK_QUALITY_GI").unwrap_or_else(|_| "split-rc".into());
+         let output = match gi.as_str() {
+             "split-rc" => "hybrid",
+@@ -617,10 +623,47 @@
+         }
+         let has_mesh_light = case.objects.iter().any(|o| matches!(o.kind, Kind::Emit));
+         if active.anti_aliasing != cfg.anti_aliasing
+-            || active.specular != hybrid::Denoiser::Nrd
+-            || (has_mesh_light && active.diffuse != hybrid::Denoiser::Nrd)
++            || active.specular != cfg.specular
++            || (has_mesh_light && active.diffuse != cfg.diffuse)
++            || (rr && active.shadows != hybrid::Denoiser::Off)
+         {
+             return Err(format!("Missing NRD or DLAA bridge: {active:?}").into());
++        }
++        if std::env::var_os("TILEINK_HYBRID_RR_TIMING").is_some() {
++            let (index, (_, view, t)) = case.views().enumerate().last().ok_or("No view")?;
++            let frame = pbr::Scene {
++                instances: &instances(t, false, index),
++                ..scene
++            };
++            for i in 0..120 {
++                let ticket = renderer.render(&frame, &target, view, cfg, &lights)?;
++                if i < 30 {
++                    ticket.wait()?;
++                    continue;
++                }
++                let (mut total, mut denoise, mut reconstruct, mut compose) = (0., 0., 0., 0.);
++                for receipt in ticket.submissions {
++                    if let Some(p) = receipt.wait_with_gpu_profile()? {
++                        total += p.elapsed.as_secs_f64() * 1000.;
++                        for pass in p.passes {
++                            let ms = pass.elapsed.as_secs_f64() * 1000.;
++                            if let Some(group) = pass.group {
++                                if group.contains("denoise") && !group.contains("Pack") {
++                                    denoise += ms;
++                                }
++                                if group.starts_with("Hybrid reconstruction") {
++                                    reconstruct += ms;
++                                }
++                                if group.starts_with("Hybrid compose") {
++                                    compose += ms;
++                                }
++                            }
++                        }
++                    }
++                }
++                eprintln!("RR_GPU {i},{total:.6},{denoise:.6},{reconstruct:.6},{compose:.6}");
++            }
++            return Ok(());
+         }
+         if case.lod_switch.is_none() {
+             save(output, renderer.linear().ok_or("No hybrid output")?)?;
+@@ -637,6 +680,11 @@
+                 instances: &instances(t, geometry_error(index) > 0., index),
+                 ..scene
+             };
++            for _ in 0..192 {
++                renderer
++                    .render(&frame, &target, view, cfg, &lights)?
++                    .wait()?;
++            }
+             for image in 0..count.get() {
+                 renderer
+                     .render(&frame, &target, view, cfg, &lights)?
+@@ -771,7 +819,17 @@
+                 .map(|dir| (dir.keep(), count))
+         })
+         .transpose()?;
+-    let ctx = graphics::context()?;
++    let mut ctx = graphics::context()?;
++    if std::env::var_os("TILEINK_HYBRID_RR").is_some() {
++        eprintln!(
++            "NGX RR supported {}",
++            ctx.supports_dlss_ray_reconstruction()
++        );
++    }
++    if std::env::var_os("TILEINK_HYBRID_RR_TIMING").is_some() {
++        ctx.set_gpu_timing(true)?;
++        ctx.set_pass_profiling(true)?;
++    }
+     let device = SamplingDevice::new(&ctx);
+     for scene in &cases {
+         eprintln!("{API} {}", scene.name);
+@@ -783,6 +841,9 @@
+             still.as_ref().map(|(dir, count)| (dir.as_path(), *count)),
+         )?;
+     }
++    if std::env::var_os("TILEINK_HYBRID_RR_TIMING").is_some() {
++        return Ok(());
++    }
+     // Replace complete PNGs after every selected scene has rendered successfully (D64).
+     for scene in &cases {
+         let destination = folder.join(scene.name);

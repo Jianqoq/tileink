@@ -16,6 +16,35 @@ NVIDIA GameWorks，[Falcor 9.0 RenderGraphCompiler](https://github.com/NVIDIAGam
 
 [灯桥镇 ReSTIR GI 的玻璃透射引导](experiments/lumenfold-hybrid-noise.md#灯桥镇-restir-gi-的玻璃透射引导)复核 Alexey Panteleev（NVIDIA，2020）的单一最终 AA 运动引导、NVIDIA RTX 团队的 NRD 4.18.0 与 RTXDI ReSTIR GI 的表面协议，以及 NVIDIA Streamline 团队的 DLSS 引导协议。Tileink 独立扩展已有光学记录和引导路由。固定参考由 Blender 5.3.1 Cycles 生成。
 
+[灯桥镇红墙灯笼的斑块诊断](experiments/lumenfold-hybrid-noise.md#灯桥镇红墙灯笼的斑块诊断)参考 Bitterli 等（2020）、Ouyang 等（2021）、NVIDIA RTXDI 3.2 与 NRD 4.18.0 的分项信号，以及 Junkins 等（2026）和 Lin 等（2026）的复用误差相关性研究。报告区分文献结论和实际逐层读回，没有引入新重采样代码。
+
+[灯笼直射均值验证](experiments/lumenfold-hybrid-noise.md#灯笼直射均值验证)参考 Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的 PBRT 第四版分层积分，以及 Bitterli 等（2020）对估计器均值和方差的区分。诊断独立枚举场景灯具面积，复用本项目已有的材质和遮挡求交。
+
+[红墙灯笼的近场选样试验](experiments/lumenfold-hybrid-noise.md#红墙灯笼的近场选样试验)记录 Bitterli 等（2020）、PBRT 第四版、Christoph Peters（2021）、Cline 等（2006）与 Junkins 等（2026）对接收点候选、可见性预算和时序波动的参考范围。试验基于 Tileink 已有的面积采样与储样。
+
+[灯笼的跨灯面分层试验](experiments/lumenfold-hybrid-noise.md#灯笼的跨灯面分层试验)参考 Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）、Christoph Peters（2021）、Kinjal Basu、Art B. Owen（2015）和 Benedikt Bitterli 等（2020）。分别核对分层域与归一化、灯面方向与实际遮挡、三角形内低差异采样的范围，以及储样和最终可见性的分工。跨面配对为 Tileink 的独立试验。 [PBRT §2.2](https://pbr-book.org/4ed/Monte_Carlo_Integration/Improving_Efficiency) · [Peters](https://momentsingraphics.de/Siggraph2021.html) · [Basu 和 Owen](https://doi.org/10.1137/140960463) · [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/)
+
+[灯笼的同功率解析光源对照](experiments/lumenfold-hybrid-noise.md#灯笼的同功率解析光源对照)参考 Pharr、Jakob、Humphreys（2023）、Peters（2021）和 Bitterli 等（2020）。分别核对点光强度与球面固角、保留多边形灯面几何的方法，以及 ReSTIR DI 的采样和最终连接。代理灯模型为 Tileink 的隔离实验，复用项目现有球面采样。 [PBRT 点光源](https://pbr-book.org/4ed/Light_Sources/Point_Lights) · [PBRT 面光源](https://pbr-book.org/4ed/Light_Sources/Area_Lights) · [PBRT 球体](https://pbr-book.org/4ed/Shapes/Spheres) · [Peters](https://momentsingraphics.de/Siggraph2021.html) · [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/)
+
+[Radiance 的同灯位静止对照](experiments/lumenfold-hybrid-noise.md#radiance-的同灯位静止对照)参考 Minecraft-Radiance 团队的 0.1.6-alpha（2026）发布包、Advanced 着色器，以及 Bitterli 等（2020）、Junkins 等（2026）。发布版代码用于核对几何项转移、亮样本权重和最终遮挡，论文用于区分复用的精度与时序稳定性。直接运行原发布版，测试和统计脚本独立实现。 [Radiance](https://github.com/Minecraft-Radiance/Radiance/releases/tag/v0.1.6-alpha) · [Advanced 着色器](https://github.com/Minecraft-Radiance/Shaderpack-Advanced/tree/main/lighting/restir) · [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/)
+
+[ReSTIR DI 网格灯面几何复用检查](experiments/lumenfold-hybrid-noise.md#restir-di-网格灯面几何复用检查)参考 Minecraft-Radiance 团队（Radiance 0.1.6-alpha Advanced，2026）、Benedikt Bitterli 等（2020）与 Orion Junkins 等（2026），分别核对灯面投影项、储样权重和路径兼容性。Tileink 独立实现几何门控并复用自己的灯面参数化和遮挡连接。 [Radiance Advanced](https://github.com/Minecraft-Radiance/Shaderpack-Advanced/tree/main/lighting/restir) · [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/)
+
+[网格灯固定机位离屏复现](experiments/lumenfold-hybrid-noise.md#网格灯固定机位离屏复现)参考 Benedikt Bitterli 等（2020）、Orion Junkins 等（2026）和 Christoph Peters（2021），分别核对最终可见性、复用误差相关性和有限灯面的部分可见性。独立编写程序化测试场景，沿用 Tileink 现有渲染器。 [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Junkins 等](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) · [Peters](https://momentsingraphics.de/Siggraph2021.html)
+
+[ReSTIR DI 初始遮挡和复用校正](experiments/restir-di-visibility.md)参考 Bitterli 等（2020）的 MIS 归一化、Wyman 等（2023）的 ReSTIR 课程、NVIDIA RTX 团队（主线查阅于 2026-12）的 RTXPT Step 8 和 RTXDI 时空复用说明。原理用于独立实现隔离实验，供样权重与真实遮挡分别测量。 [Bitterli 等](https://research.nvidia.com/publication/2020-07_spatiotemporal-reservoir-resampling-real-time-ray-tracing-dynamic-direct) · [ReSTIR 课程](https://intro-to-restir.cwyman.org/) · [RTXPT Step 8](https://github.com/NVIDIA-RTX/RTXPT/blob/main/Docs/intro/step-8.md)
+
+[混合光追的 NRD 与 DLSS Ray Reconstruction 离屏对照](experiments/hybrid-ray-reconstruction.md)参考 NVIDIA Streamline 团队的 RR 编程指南和 2025 年 DLSS 4 集成检查表、NVIDIA RTX 团队的 RTXPT 与 2026 实时路径追踪白皮书。用于核对引导数据、去抖动运动、一次重建以及相关噪声和透明层的适用边界。隔离原型独立打包混合引导，复用 Tileink 已有 NGX 桥。 [编程指南](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md) · [集成检查表](https://developer.nvidia.com/blog/how-to-integrate-nvidia-dlss-4-into-your-game-with-nvidia-streamline) · [RTXPT](https://github.com/NVIDIA-RTX/RTXPT) · [白皮书](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/README.md)
+
+[ReSTIR DI 时空复用扰动](experiments/hybrid-ray-reconstruction.md#restir-di-时空复用扰动)对照 NVIDIA RTX 团队 2026 实时路径追踪白皮书及 RTXDI Library 的时间复用、储样寻址和空间候选序列。以此验证输入误差的时空相关性，独立实现适用于 Tileink 接收面校验的历史置换和邻居角度扰动。 [白皮书第 10 节](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/README.md#10-denoising-and-ray-reconstruction) · [RTXDI Library](https://github.com/NVIDIA-RTX/RTXDI-Library/tree/main/Include/Rtxdi/DI)
+
+[RR 镜面引导接入修正](experiments/hybrid-ray-reconstruction.md#rr-镜面引导接入修正)使用 NVIDIA Streamline RR 指南及验证清单的镜面命中距离与相机矩阵输入，复用 Tileink 全路径的方向反照率计算。该计算采用 Antti Hirvonen、Atte Seppälä、Maksim Aizenshtein、Niklas Smal 在《Accurate Real-Time Specular Reflections with Radiance Caching》（2019）中的 Smith GGX 拟合。NVIDIA RTX 2026 白皮书用于区分折射和透射引导边界。 [Streamline RR 指南](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md) · [验证清单](https://github.com/NVIDIA-RTX/Streamline/blob/main/plugins/streamline-agent-skills/skills/integrate-dlss-rr/references/validation-checklist.md) · [Ray Tracing Gems 第 32 章](https://doi.org/10.1007/978-1-4842-4427-2_32)
+
+[网格灯闪斑研究](experiments/restir-di-visibility.md#网格灯闪斑研究)记录 NVIDIA RR 白皮书、Junkins 等（2026）的相容邻居、Sawhney 等（2024）的储样变异、Peters（2021）的多边形采样、Bokšanský 与 Meister（2025）的可见性缓存、Heitz 等（2018）的照明与阴影分离，以及 Dittebrandt 等与 Kettunen 等（2023）的替代方案。报告分开记录已测近似与原论文方法，未在本次调研引入新算法。 [相容邻居](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) · [储样变异](https://research.nvidia.com/labs/prl/publication/sawhney2024decorrelating/) · [可见性缓存](https://jcgt.org/published/0014/02/01/)
+
+
+
+
 [庭院区块边界和池沿高光](experiments/lumenfold-hybrid-noise.md#庭院区块边界和池沿高光)结合 Müller 等（2021）、NVIDIA RTXGI 2.9 的 NRC 集成指南、DLSS 集成指南及 NRD 4.18，修正混合管线的缓存生命周期、重投影和粗糙接收面直接镜面信号。报告列出用于排查的 Vulkan、RTXDI 和 NVIDIA 性能资料。
 
 [Minecraft 客户端对照](experiments/hybrid-garden-performance.md#minecraft-客户端复测)查阅 NVIDIA FrameView 1.4 指南与 NVIDIA Streamline 的 DLSS 4 接入说明，核对客户端帧间隔、GPU 提交与重建输入尺寸的报告口径。沿用 Lumenfold 的测试入口和 Tileink 桥接器计时。 [FrameView 1.4 指南](https://images.nvidia.com/content/geforce/technologies/frameview/frameview-1-4-user-guide-web-version.pdf#page=14) · [Streamline 的 DLSS 4 接入说明](https://developer.nvidia.com/blog/how-to-integrate-nvidia-dlss-4-into-your-game-with-nvidia-streamline)

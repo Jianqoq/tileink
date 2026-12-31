@@ -72,6 +72,8 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | 小面光源下的亮斑被 RR 滤掉 | [Bistro 同帧输入和稳定颜色对照](rr-small-lights.md)。区分灯具、受光面、低采样方差和重建响应。|
 | Bistro 全路径的菜单亮度与 RR F 投影 | [薄片透射参考和静态投影](bistro-path-reference.md)。修复 Cycles 薄片材质，用两端 1、4 SPP 和高样本 RAW 定位柱脚及菜单脚的投影衰减。 |
 | 固定阴影预算下的 NEE-AT 遮挡反馈 | [既有查询、局部可见性和独立场景](nee-shadow-guidance.md)。Bistro 柱脚几乎持平，菜单脚退步。候选已否决，包含两端计时、Vulkan 运动轨迹、Jade Studio、官方 RTXPT 原版对照及[细软阴影研究](nee-shadow-guidance.md#细软阴影研究)。 |
+| ReSTIR DI 初始胜者遮挡、Basic 与可见性校正 | [网格灯固定机位离屏对照](restir-di-visibility.md)。分开记录斑块、面积积分均值、各阶段阴影查询和 GPU 耗时。 |
+| 混合 GI 用 DLSS RR 接替 NRD 和 DLAA | [同一网格灯小场景的画面与 GPU 帧时](hybrid-ray-reconstruction.md)。原生 1080p，NRD 路径与单次 RR 的同配置对照，另测 ReSTIR DI 历史置换和邻居偏移。 |
 | 细软阴影的四项顺序试验 | [完整 Bistro RR F 配对与三个独立对照](shadow-reconstruction-trials.md)。独立阴影合成增加斑点和帧差，遮挡点复用未超同组平均，纹理面灯预积分只在受控夹具验证，自适应采样回到均匀。 |
 | 自动曝光、Hable、Bistro 外景偏暗 | [同一帧 HDR 与两后端显示对照](bistro-display.md)。缩图测光与 Hable 一起使用后，中位亮度与 RTXPT 相差不到 0.3 级，灯下招牌仍偏暗。|
 | NEE-AT 全路径、共享灯罩材质、选灯成本 | [Bistro 直接光与遮挡](bistro-nee-at.md)。含关灯、灯罩、RTXPT 局部表读回、灯簇朝向、五候选选灯对照、灯具法线贴图选级、RR 引导隔离，以及原始 BC7、灯具半径、阳台高光和拱廊墙面对照。额外保存发光三角形 UV 没有提速。|
