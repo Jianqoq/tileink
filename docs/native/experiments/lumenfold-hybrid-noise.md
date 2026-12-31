@@ -172,6 +172,16 @@ Tileink 独立实现了相位坐标、紧凑派发和信号打包。半宽派发
 
 0.80 下仍有池沿颗粒，100% 和 50% 的运动裁区都能看到。三个静止裁区的相邻帧亮度差 P99 均约 1 个显示亮度级，依然没有超过 12 级的像素跳变。前后移动的玻璃亮带在全率、50% 及绕过预测的三档同样出现。Bistro 静态对照保存在本机 `nrc-rough80-bistro.png`，庭院逐帧等像素对照和慢放为 `nrc-checkerboard-rough80-motion.png` 和 `nrc-checkerboard-rough80-motion.webp`。Bistro 的运动泛化不在这次取样范围内。
 
+### 庭院玻璃亮带的逐阶段诊断
+
+基线为 Tileink `31193e76e` 和 Lumenfold `7fb3950`。使用庭院 Vulkan、RTX 4090、原生 1080p DLAA、三路 NRD、0.80 反射粗糙度上限和 100% NRC 漫射率，在同一条 120 帧移动轨迹上读回光照与重建阶段。首轮临时读回重复消费了 GPU 回执，只取到静止帧。修正读回后完成全部帧，以下数据取自恢复后的诊断。同步读回改变了帧间时序，诊断窗口用于同帧归因。
+
+在最接近玻璃的第 87 帧，折射后的亮暗格线在光学合成中仍可区分。以画面坐标 `x=990..1009, y=283..286` 的暗格边缘为例，线性亮度中位数从光学合成的 0.0276 升到镜面 REBLUR 后、DLAA 前的 0.4993，DLAA 后为 0.5142。这个区域的 NRC 输出和基础光照均为零。光学记录显示主要的接收面照明链接属于透射分支。绕过 NRC 网络预测的原始录像也复现亮带。
+
+当前实现把反射和透射合并到一个镜面信号。在 NRC 等逐像素 GI 下，玻璃后接收面的替换引导未启用。这些亮暗格在 REBLUR 中沿用连续的玻璃表面深度和运动，无法表达玻璃后的边界。这解释了亮度为何会在镜面重建时越过格线。空间滤波与历史复用的各自贡献尚未分离。两侧发光块及周围墙面在 24 张固定机位连续帧中的相邻帧亮度差 P99 约为 1–1.6 个显示亮度级，未复现突然亮斑。此次使用已有渲染管线和诊断构建，未修改正式光照算法。 [NVIDIA RTX 团队，NRD 4.18.0 的引导与输入协议](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#inputs) · [NVIDIA RTX 团队，RTXGI 2.9 的 NRC 解析阶段](https://github.com/NVIDIA-RTX/RTXGI/blob/04372d7f91bb3a0444f9fd95d3f34381ea4e3b39/Docs/NrcGuide.md#step-7-the-resolve-pass)
+
+本机 `artifact/lumenfold-three-gi` 中的 `nrc-lamp-reblur-closeup.png` 和 `nrc-lamp-stages.png` 为逐层对照。原始读回、客户端日志和逐像素统计分别为 `lamp-layer-taps-v2`、`lamp-layer-v2-nrc.log` 和 `nrc-lamp-stage-analysis.json`。
+
 ## 研究资料
 
 - Benedikt Bitterli 等（2020）的 ReSTIR 论文及作者项目页用于核对最终样本与时空复用的区别。Tileink 使用既有储样估计。 [原论文](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [作者项目页](https://www.benedikt-bitterli.me/restir/)
