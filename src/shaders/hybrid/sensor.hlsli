@@ -42,12 +42,19 @@ void hy_store_sensor_volumes(){
 TiMedia hy_camera_volumes(){
     TiMedia m=ti_media(1);
     m.depth=next_queue.Load(HY_SENSOR_BASE);
+#if HY_COMPACT_MEDIA
+    [unroll]for(uint i=0u;i<8u;i++){
+        if(i<m.depth)m.ids[i]=next_queue.Load(HY_SENSOR_BASE+4u*(m.depth-i));
+    }
+    if(m.depth>0u)m.current_ior=ti_compact_ior(m.ids[0]);
+#else
     [loop]for(uint i=0u;i<m.depth;i++){
         uint obj=next_queue.Load(HY_SENSOR_BASE+4u*(i+1u));
         m.ids[i]=obj;
         uint row=objects.Load(88u+80u*obj);
         m.indices[i]=max(1.f,read_image(0,int2(3,row)).z);
     }
+#endif
     return m;
 }
 #endif

@@ -139,7 +139,7 @@ impl Stamp {
     }
 }
 
-pub(super) struct Grid {
+pub(in crate::native::scene3d::sampling::scene) struct Grid {
     buffer: Buffer,
     layout: Layout,
     clear_all: ShaderPipeline,
@@ -195,7 +195,7 @@ impl Grid {
     pub fn bytes(&self) -> u64 {
         u64::from(self.layout.bytes())
     }
-    pub fn bind(
+    pub(super) fn bind(
         &self,
         b: &mut NativeShaderBatch,
         next: Option<&Stamp>,
@@ -205,6 +205,14 @@ impl Grid {
             .as_ref()
             .zip(next)
             .is_some_and(|(p, n)| n.follows(p));
+        self.bind_frame(b, continuous)
+    }
+
+    pub fn bind_frame(
+        &self,
+        b: &mut NativeShaderBatch,
+        continuous: bool,
+    ) -> Result<NativeShaderResource> {
         let buffer = if continuous {
             b.batch.read_buffer(&self.buffer)
         } else {
@@ -221,17 +229,30 @@ impl Grid {
         }
         Ok(buffer)
     }
-    pub fn resolve(
+    pub(super) fn resolve(
         &self,
         b: &mut NativeShaderBatch,
         buffer: NativeShaderResource,
         next: Option<&Stamp>,
     ) -> Result<()> {
+        let eyes = next
+            .zip(self.last.as_ref())
+            .filter(|(n, p)| n.follows(p))
+            .map(|(n, p)| [n.eye, p.eye]);
+        self.resolve_frame(b, buffer, eyes)
+    }
+
+    pub fn resolve_frame(
+        &self,
+        b: &mut NativeShaderBatch,
+        buffer: NativeShaderResource,
+        eyes: Option<[[f32; 4]; 2]>,
+    ) -> Result<()> {
         if let Some([still, moving, publish]) = &self.resolve {
-            if let Some((n, p)) = next.zip(self.last.as_ref()).filter(|(n, p)| {
-                n.follows(p) && (0..3).map(|i| (n.eye[i] - p.eye[i]).powi(2)).sum::<f32>() > 1e-6
+            if let Some(eyes) = eyes.filter(|[now, previous]| {
+                (0..3).map(|i| (now[i] - previous[i]).powi(2)).sum::<f32>() > 1e-6
             }) {
-                let eyes = b.buffer(bytemuck::bytes_of(&[n.eye, p.eye]).to_vec())?;
+                let eyes = b.buffer(bytemuck::bytes_of(&eyes).to_vec())?;
                 b.record(moving, &[buffer, eyes])?;
                 b.record(publish, &[buffer])?;
             } else {
@@ -240,7 +261,7 @@ impl Grid {
         }
         Ok(())
     }
-    pub fn publish(&mut self, stamp: Option<Stamp>) {
+    pub(super) fn publish(&mut self, stamp: Option<Stamp>) {
         self.last = stamp;
     }
 }

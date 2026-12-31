@@ -23,12 +23,12 @@ pub enum Command {
 
 impl ComputeBatch {
     pub(crate) fn reconstruct(&mut self, pass: super::super::reconstruction::Pass) -> Result<()> {
-        // A shadow filter and a specular filter may precede one final
-        // reconstruction. Advancing a temporal session twice is never valid.
+        // Filters and the radiance cache may precede one final reconstruction.
+        // Advancing any temporal session twice is never valid.
         if self
             .reconstructions
             .iter()
-            .any(|p| !p.is_denoiser() || std::rc::Rc::ptr_eq(&p.session, &pass.session))
+            .any(|p| p.is_terminal() || std::rc::Rc::ptr_eq(&p.session, &pass.session))
         {
             return Err("repeated session or filter after final reconstruction".into());
         }

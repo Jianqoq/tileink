@@ -29,7 +29,11 @@ struct TiMedia {
     float indices[1];
 #else
     uint ids[8];
+#if HY_COMPACT_MEDIA
+    float current_ior;
+#else
     float indices[8];
+#endif
 #endif
     uint depth;
     float exterior;
@@ -50,13 +54,13 @@ uint ti_media_entries(uint depth){
 #endif
 }
 uint ti_media_top(uint depth){
-#if TI_HIT_QUEUE
+#if TI_HIT_QUEUE || HY_COMPACT_MEDIA
     return 0u;
 #else
     return max(1u,ti_media_entries(depth))-1u;
 #endif
 }
-#if TI_HIT_QUEUE
+#if TI_HIT_QUEUE || HY_COMPACT_MEDIA
 // Hit shaders need the current instance on every segment. Keep it in
 // slot zero so the common read does not index eight live IDs by depth.
 // Both insertion sites check capacity before calling this helper.
@@ -65,6 +69,14 @@ void ti_push_instance(inout TiMedia m,uint id){
     m.ids[0]=id;
     m.depth++;
 }
+#endif
+#if HY_COMPACT_MEDIA
+float ti_compact_ior(uint object_id){
+    uint row=objects.Load(88u+80u*object_id);
+    return max(1.0f,read_image(0,int2(3,row)).z);
+}
+#endif
+#if TI_HIT_QUEUE
 float ti_stack_ior(TiMedia m,uint i){
     // can_queue_rays requires core maps. These cannot change the palette
     // IOR, so the instance alone identifies it, including after a buried exit.
@@ -76,7 +88,11 @@ float ti_stack_ior(TiMedia m,uint i){
 #define ti_stack_ior(stack,slot) stack.indices[slot]
 #endif
 float ti_current_ior(TiMedia m){
+#if HY_COMPACT_MEDIA
+    return m.depth>0u?m.current_ior:m.exterior;
+#else
     return m.depth>0u?ti_stack_ior(m,ti_media_top(m.depth)):m.exterior;
+#endif
 }
 // See pbr::Workflow::GlassBsdf and D91. Independent of the five
 // reconstruction bits, which must never change transport.
@@ -85,6 +101,9 @@ struct TiInterface {
     float from_ior,to_ior;
     uint op; // 0 thin, 1 enter, 2 exit, 3 inferred interior, 4 invalid
     uint slot;
+#if HY_COMPACT_MEDIA
+    float enclosing_ior;
+#endif
 };
 TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volume){
     TiInterface t;
@@ -92,6 +111,9 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
     t.to_ior=ior;
     t.op=0u;
     t.slot=0u;
+#if HY_COMPACT_MEDIA
+    t.enclosing_ior=t.from_ior;
+#endif
 #if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
     if(volume){
         if(front){
@@ -108,7 +130,15 @@ TiInterface ti_boundary(TiMedia m,uint object_id,bool front,float ior,bool volum
             // Pop the most recent matching entry, even for overlapping
             // shells in one mesh. Leaving a buried volume changes the
             // membership, but there is no optical boundary at that point.
-#if TI_HIT_QUEUE
+#if HY_COMPACT_MEDIA
+            [loop]for(uint j=0u;j<m.depth;j++)if(m.ids[j]==object_id){
+                t.slot=j;
+                t.op=2u;
+                t.to_ior=j>0u?t.from_ior:(m.depth>1u?ti_compact_ior(m.ids[1]):m.exterior);
+                t.enclosing_ior=t.to_ior;
+                return t;
+            }
+#elif TI_HIT_QUEUE
             [loop]for(uint j=0u;j<m.depth;j++)if(m.ids[j]==object_id){
                 t.slot=j;
                 t.op=2u;
@@ -153,6 +183,9 @@ TiInterface ti_surface_boundary(TiMedia m,uint object_id,bool front,float ior,bo
         t.to_ior=front?ior:outside;
         t.op=3u;
         t.slot=0u;
+#if HY_COMPACT_MEDIA
+        t.enclosing_ior=outside;
+#endif
         return t;
     }
 #endif
@@ -170,7 +203,14 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
     if(t.op==4u)return false;
     if(t.op==2u){
         m.depth--;
-#if !TI_SINGLE_SOLID
+#if HY_COMPACT_MEDIA
+        // Use the enclosing medium, even when the interface law specifies
+        // an authored relative IOR independently of stack membership.
+        m.current_ior=t.enclosing_ior;
+        [unroll]for(uint i=0u;i<7u;i++){
+            if(i>=t.slot && i<m.depth)m.ids[i]=m.ids[i+1u];
+        }
+#elif !TI_SINGLE_SOLID
         [loop]for(uint i=t.slot;i<m.depth;i++){
             m.ids[i]=m.ids[i+1u];
             m.indices[i]=m.indices[i+1u];
@@ -178,7 +218,10 @@ bool ti_cross(inout TiMedia m,TiInterface t,uint object_id){
 #endif
     }
     if(t.op==1u){
-#if TI_HIT_QUEUE
+#if HY_COMPACT_MEDIA
+        ti_push_instance(m,object_id);
+        m.current_ior=t.to_ior;
+#elif TI_HIT_QUEUE
         ti_push_instance(m,object_id);
 #else
         m.depth++;
@@ -243,7 +286,7 @@ float3 ti_scatter_origin(TiHit hit,bool through,bool solid,float3 view,bool arri
 float3 ti_depart(TiHit hit,bool through,bool solid){
     return ti_scatter_origin(hit,through,solid,0,false);
 }
-#if !TI_OPTICAL_INTERFACE_ONLY
+#if !TI_OPTICAL_INTERFACE_ONLY && !HY_COMPACT_MEDIA
 // Trace backward from the first hit. Each unmatched exit adds one
 // containing shell, including overlapping shells. Reverse the recovered
 // list so the nearest entry takes priority. No per-instance CPU state.

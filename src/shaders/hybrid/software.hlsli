@@ -156,11 +156,11 @@ float ti_trace_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,u
 }
 #endif
 bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint enclosing,
-                   out TiHit h,float3 departure=0,bool any_blocker=false,bool lens=false) {
+                   out TiHit h,float3 departure=0,bool any_blocker=false,bool lens=false,uint2 target=~0u) {
 #ifdef TI_DIRECT_MASK
     mask=mask==0u?0u:(lens?TI_CAMERA_MASK:TI_SECONDARY_MASK);
 #endif
-    HyTrace result=hy_walk(o,d,lo,hi,mask,source,~0u,enclosing,departure,false,false,false);
+    HyTrace result=hy_walk(o,d,lo,hi,mask,source,target,enclosing,departure,false,false,false);
     h=result.hit;
     return result.found;
 }

@@ -32,7 +32,11 @@ pub(crate) fn record(
             .map(|(index, b)| ShaderResource::External {
                 index,
                 kind: match b.kind {
-                    B::Config | B::Uniform(_) | B::ReadBuffer | B::ReadWriteBuffer => K::Buffer,
+                    B::Config
+                    | B::Uniform(_)
+                    | B::ReadBuffer
+                    | B::ReadWriteBuffer
+                    | B::ReadWriteStructuredBuffer(_) => K::Buffer,
                     B::Texture => K::Texture(crate::ShaderTextureFormat::Rgba8Unorm),
                     B::WriteTexture(f) | B::ReadWriteTexture(f) => K::Texture(f),
                     B::TextureArray => K::TextureArray,

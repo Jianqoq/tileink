@@ -20,6 +20,12 @@ pub struct NativeShaderBatch {
     pub(crate) batch: ComputeBatch,
 }
 impl NativeShaderBatch {
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(crate) fn profile_group(&mut self, name: &'static str) {
+        if self.context.profile {
+            self.batch.begin_profile_group(name);
+        }
+    }
     pub(crate) fn prewarm(&mut self, pipeline: &ShaderPipeline, partitioned: bool) {
         super::runtime::program_shader::pipeline::prewarm(&mut self.batch, pipeline, partitioned);
     }

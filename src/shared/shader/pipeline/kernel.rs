@@ -20,6 +20,8 @@ pub enum ShaderBindingKind {
     /// Paired vertex/index SRVs sharing the acceleration resource.
     GeometryTable(u32),
     ReadWriteBuffer,
+    /// Native HLSL structured UAV. The stride is measured in bytes.
+    ReadWriteStructuredBuffer(u32),
     Texture,
     WriteTexture(ShaderTextureFormat),
     /// In-place access after a preceding writer initialized the texture. Threads
@@ -31,7 +33,10 @@ impl ShaderBindingKind {
     pub(crate) const fn writable(self) -> bool {
         matches!(
             self,
-            Self::ReadWriteBuffer | Self::WriteTexture(_) | Self::ReadWriteTexture(_)
+            Self::ReadWriteBuffer
+                | Self::ReadWriteStructuredBuffer(_)
+                | Self::WriteTexture(_)
+                | Self::ReadWriteTexture(_)
         )
     }
 }

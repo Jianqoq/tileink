@@ -118,6 +118,7 @@
     vitrine_clear: ["清玻璃内物体", "玻璃与透射"],
     vitrine_frosted: ["毛玻璃内物体", "玻璃与透射"],
     vitrine_water: ["水面反射与浸没物体", "玻璃与透射"],
+    glass_replay_hdr: ["HDR 照明下的双层玻璃", "玻璃与透射"],
     vitrine_liquid_glass: ["波纹玻璃内物体与倒影", "玻璃与透射"],
     water_entry_air: ["玻璃水槽 · 相机在空气中", "玻璃与透射"],
     water_entry_wall: ["玻璃水槽 · 相机在玻璃内", "玻璃与透射"],
@@ -157,10 +158,13 @@
     rough: ["金属粗糙度", "镜面与小灯"],
     room: ["室内色彩反弹", "间接光与网格灯"],
     bounce: ["遮挡后的间接光", "间接光与网格灯"],
+    sparse_diffuse_bounce_motion: ["开阔地面的彩色反弹与相机移动", "间接光与网格灯"],
+    large_triangle_gi_reuse: ["远端大三角形与贴邻遮挡", "间接光与网格灯"],
     indirect_wall_leak: ["分隔墙与间接光漏光", "间接光与网格灯"],
     separate: ["独立网格灯", "间接光与网格灯"],
     merged: ["合并网格灯", "间接光与网格灯"],
     textured_mesh_light: ["纹理网格灯与镜中发光", "间接光与网格灯"],
+    sparse_textured_mesh_light_motion: ["细发光贴图条与漫反射移动", "间接光与网格灯"],
     mirrored_uv_normal: ["镜像 UV 的法线贴图", "材质与贴图"],
     hdr_spot: ["HDRI 小亮源与阴影", "环境光"],
     skinned_mirror_shadow: ["蒙皮物体的倒影与阴影", "动态几何"],
@@ -169,7 +173,7 @@
   const $ = selector => document.querySelector(selector);
   const dialog = $("dialog"), stage = $(".stage"), slider = $("input");
   const category = $("#category"), variant = $("#variant"), scope = $("#scope"), compare = $("#compare");
-  const modes = { hybrid: "混合光追 DLAA", "hybrid-alpha": "常规 Alpha 裁切", atmosphere: "PBR 仅天空背景", "path-1": "全路径 1 SPP", "path-4": "全路径 4 SPP" };
+  const modes = { hybrid: "混合光追 DLAA", "hybrid-restir-gi": "混合光追 · ReSTIR GI", "hybrid-orca-sharc": "混合光追 · ORCA + SHaRC", "hybrid-nrc": "混合光追 · NRC", "hybrid-alpha": "常规 Alpha 裁切", atmosphere: "PBR 仅天空背景", "path-1": "全路径 1 SPP", "path-4": "全路径 4 SPP" };
   const lodStages = { before: "切换前", switch: "切换当帧", after: "切换后" };
   const lodSuffix = /-(before|switch|after)(?=\.png$)/;
   const order = Object.keys(descriptions);

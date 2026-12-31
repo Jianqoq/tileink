@@ -10,6 +10,8 @@ Applications using one nearest-sampled color atlas can call `pbr::Atlas::set_poi
 
 ## Hybrid rendering
 
+Probes and optical passes use RayGen when the device supports the dispatch dimensions. An independent front probe dispatch groups ordinary diffuse and combined reflection tasks. When the memory budget permits, a separate dispatch records the first hit and full-precision ray direction for shading in the same frame. The existing settings still control sample counts. Software queries and other devices use Compute.
+
 On DX12 and Vulkan, keep one `scene3d::hybrid::Renderer` per camera. Pass the PBR scene, output texture, view, `hybrid::Settings` and lights to `render`. The returned frame exposes HDR before the display transform through `linear()`. Use `report()` to check the actual intersection path, triangle count with opacity micromaps, denoisers, reconstruction method and input and output sizes. Call `reset()` or advance `generation` on camera cuts.
 
 Primary visibility uses rasterization when available and camera rays otherwise. ReSTIR DI reuses direct light samples. The key light has its own shadow ray. Split Radiance Cascades and GTAO supply indirect light. Reflections can reuse matching screen hits from the current frame. Occluded and off-screen hits use the scene geometry. Set `Reflections::screen_steps` to zero to disable screen reuse. Hardware queries take priority. Static and rigid meshes can also use the software BVH if their source data is retained. GPU-only deformation is unsupported on that path.
@@ -50,7 +52,15 @@ With indirect light and both NRD lighting filters active, Beauty can use an opaq
 
 With diffuse NRD enabled, the indirect pass blends in local samples according to projected probe size and sample coverage. After a history reset, Tileink TSR gradually increases the weight of previous frames on stationary surfaces. It constrains color to the current neighborhood and reduces history weight during camera motion.
 
+Set `hybrid::Settings::adaptive_screen_probes` to opt in to experimental adaptive screen probes. The option defaults to off and is active in Beauty with Split RC and diffuse NRD enabled. Eligible receivers reconstruct diffuse indirect lighting from cascade intervals and fall back to averaging two traced probes when interval data is missing. Rare high-energy samples can cause local bright patches during motion. Use `report().adaptive_screen_probes` to check whether the current frame uses the option. Toggling the setting restarts temporal accumulation.
+
 Use `ViewMode::AmbientOcclusion` to inspect local occlusion. GTAO interleaves samples across a 5×5 neighborhood by default and combines occlusion values only on compatible normals and receiver planes. Set `filters.ao.radius` to zero to inspect unfiltered occlusion or `occlusion.radius` to zero to disable GTAO. Use `ViewMode::Indirect` to inspect indirect lighting interpolated on the receiving surface.
+
+`filters.local_probe_mix` defaults to off. Set it to `true` to restore the probe neighborhood prefilter before RELAX at the cost of additional neighboring samples. Toggling this setting restarts temporal accumulation.
+
+`restir_gi` selects the optional RTXDI ReSTIR GI preview for diffuse indirect lighting. Split RC is the default. When selecting ReSTIR GI, set `TILEINK_RTXDI_INCLUDE` to the Include directory of the local SDK and configure the bounce, history, and neighbor budgets. Enable `RestirGi::continuation_roulette` to trace fewer continuation rays for multi-segment candidates. Fewer samples can increase indirect lighting variance. The option is off by default.
+
+`orca_sharc` shares a seed pass between current-frame ORCA and persistent SHaRC. `nrc` uses the optional NVIDIA RTXGI NRC SDK and falls back to Split RC when the SDK is unavailable. Select one preview at a time.
 
 Select one reconstruction method. TSR accepts a per-axis scale of 50%–100%. DLSS offers DLAA, Quality, Balanced and Performance. FSR 3.1.4 offers Native AA, Quality, Balanced and Performance. Check `fsr_version` for the version reported by the active provider. It is empty when unavailable. Missing upscalers fall back to TSR. Diagnostic views run directly at output resolution.
 

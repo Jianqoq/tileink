@@ -176,6 +176,7 @@ pub(super) struct EmitterKeys {
 pub(super) struct LightSet {
     pub keys: Rc<EmitterKeys>,
     pub sky_patches: bool,
+    pub(super) refined_mesh_power: bool,
     /// Instance masks and compact emitter ranges for BSDF hits.
     pub mesh_ranges: Vec<[u32; 4]>,
     pub mesh_pages: u32,
@@ -231,6 +232,7 @@ impl GpuLights {
                     meshes: Vec::new(),
                 }),
                 sky_patches: false,
+                refined_mesh_power: false,
                 mesh_ranges: Vec::new(),
                 mesh_pages: 0,
                 device: device.clone(),
@@ -254,6 +256,7 @@ impl GpuLights {
             self.base = Rc::new(LightSet {
                 keys: Rc::clone(&self.base.keys),
                 sky_patches: false,
+                refined_mesh_power: false,
                 mesh_ranges: Vec::new(),
                 mesh_pages: 0,
                 device: self.base.device.clone(),

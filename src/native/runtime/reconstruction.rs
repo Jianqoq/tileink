@@ -344,6 +344,9 @@ impl Pass {
     pub fn is_denoiser(&self) -> bool {
         matches!(self.session.engine, Engine::Nrd(_))
     }
+    pub fn is_terminal(&self) -> bool {
+        !matches!(self.session.engine, Engine::Nrd(_) | Engine::Nrc(_))
+    }
     pub fn outputs(&self) -> &[ResourceId] {
         &self.images[self.images.len() - 1..]
     }

@@ -87,6 +87,13 @@ impl Sources {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LightPreparation {
+    Standard,
+    Feedback,
+    Hybrid,
+}
+
 impl GpuLights {
     // Use one eligibility rule for Path and Hybrid. A camera-only mesh
     // cannot illuminate the rest of the world via explicit sampling.
@@ -152,14 +159,14 @@ impl GpuLights {
     }
 
     pub(super) fn resolve(&self, scene: &QueryView) -> Result<Rc<LightSet>> {
-        self.resolve_material(scene, None, false)
+        self.resolve_material(scene, None, LightPreparation::Standard)
     }
 
     pub(super) fn resolve_material(
         &self,
         scene: &dyn super::TraceScene,
         palette: Option<&super::material::Evaluation>,
-        nee_feedback: bool,
+        preparation: LightPreparation,
     ) -> Result<Rc<LightSet>> {
         let palette = palette.filter(|_| self.extra.mapped);
         let revision = palette.map_or_else(Weak::new, |m| Rc::downgrade(&m.revision));
@@ -170,12 +177,15 @@ impl GpuLights {
         let identity = Rc::downgrade(scene.identity());
         // Public one-light queries and reference integration use the exact
         // latlong CDF. Only the path sampler learns individual sky regions.
-        let partition = nee_feedback && env.is_some_and(super::GpuEnvironment::can_partition);
+        let partition = preparation == LightPreparation::Feedback
+            && env.is_some_and(super::GpuEnvironment::can_partition);
+        let refine_mesh_power = preparation == LightPreparation::Hybrid && palette.is_some();
         let fits =
             |first: u32| partition && first != 0 && first + PATCH_COUNT <= (BLOCK * BLOCK) as u32;
         if let Some((old, set)) = self.extra.prepared.borrow().as_ref()
             && (self.extra.meshes.is_empty() || old.ptr_eq(&identity))
             && self.extra.map_revision.borrow().ptr_eq(&revision)
+            && set.refined_mesh_power == refine_mesh_power
             && set.sky_patches
                 == fits(
                     set.active
@@ -293,7 +303,8 @@ impl GpuLights {
             .and_then(|m| m.program.as_ref())
             .and_then(|p| p.source.emission);
         let extra = format!(
-            "#define TI_SKY_QUADS {}\n{}\n{ADDRESS}\n{}{}{}\n{maps}",
+            "#define TI_REFINE_MESH_POWER {}\n#define TI_SKY_QUADS {}\n{}\n{ADDRESS}\n{}{}{}\n{maps}",
+            u32::from(refine_mesh_power),
             u32::from(patches.is_some()),
             super::QUERY,
             if palette.is_some_and(|p| p.point_color) {
@@ -335,6 +346,7 @@ impl GpuLights {
         let set = LightSet {
             keys: Rc::new(keys),
             sky_patches: patches.is_some(),
+            refined_mesh_power: refine_mesh_power,
             mesh_pages: mesh_ranges.len() as u32 - cfg[1][0],
             mesh_ranges,
             device: device.clone(),

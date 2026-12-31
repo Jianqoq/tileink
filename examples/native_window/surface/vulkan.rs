@@ -86,11 +86,13 @@ impl Host {
         // SAFETY: The window and creation descriptors remain live; instance/device/surface owners preserve parent lifetimes and selected queue capabilities.
         unsafe {
             let entry = Entry::load()?;
-            let extensions = [
+            let mut extensions = vec![
                 ash::khr::surface::NAME.as_ptr(),
                 ash::khr::win32_surface::NAME.as_ptr(),
-                ash::ext::debug_utils::NAME.as_ptr(),
             ];
+            if validation {
+                extensions.push(ash::ext::debug_utils::NAME.as_ptr());
+            }
             let layers = [c"VK_LAYER_KHRONOS_validation".as_ptr()];
             let api = entry
                 .try_enumerate_instance_version()?
@@ -99,14 +101,21 @@ impl Host {
             if api < vk::API_VERSION_1_2 {
                 return Err("Vulkan presentation requires API 1.2".into());
             }
+            // NVIDIA RTXGI 2.9's GetVulkanInstanceExtensions names the KHR
+            // entry points even when the equivalent operations are core.
+            let properties = ash::khr::get_physical_device_properties2::NAME;
+            if api >= vk::API_VERSION_1_3
+                && entry
+                    .enumerate_instance_extension_properties(None)?
+                    .iter()
+                    .any(|extension| extension.extension_name_as_c_str().ok() == Some(properties))
+            {
+                extensions.push(properties.as_ptr());
+            }
             let instance = entry.create_instance(
                 &vk::InstanceCreateInfo::default()
                     .application_info(&vk::ApplicationInfo::default().api_version(api))
-                    .enabled_extension_names(if validation {
-                        &extensions
-                    } else {
-                        &extensions[..2]
-                    })
+                    .enabled_extension_names(&extensions)
                     .enabled_layer_names(if validation { &layers } else { &[] }),
                 None,
             )?;

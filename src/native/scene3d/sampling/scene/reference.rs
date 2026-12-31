@@ -1,8 +1,8 @@
 //! Independent high-sample estimator. Reuse the sampling implementation,
 //! without temporal lighting caches or a denoiser in reference mode.
-mod frame_cache;
+pub(super) mod frame_cache;
 mod nee_at;
-mod nrc;
+pub(super) mod nrc;
 mod window;
 pub(in crate::native::scene3d) use window::ReferenceWindow;
 
@@ -410,7 +410,12 @@ impl GpuReferenceTracer {
         }
         let photons = self.photon_radius > 0. && options.max_bounces > 0;
         let adaptive = sampling == super::PathSampling::Adaptive && options.samples > 1;
-        let set = lights.resolve_material(scene, Some(palette), self.nee_feedback)?;
+        let preparation = if self.nee_feedback {
+            super::mesh_light::LightPreparation::Feedback
+        } else {
+            super::mesh_light::LightPreparation::Standard
+        };
+        let set = lights.resolve_material(scene, Some(palette), preparation)?;
         let mut lamps = [0u32; 2];
         if local_lighting && lights.base.active <= 64 {
             for (i, lamp) in lights

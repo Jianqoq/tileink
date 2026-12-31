@@ -382,7 +382,9 @@ fn validate_inner(
                 .types
                 .get(&ty.1[0])
                 .ok_or_else(|| invalid("SPIR-V storage element"))?;
-            let stride = if is_uint(elem) {
+            let stride = if resource.kind == Kind::Write && resource.size > 4 {
+                resource.size
+            } else if is_uint(elem) {
                 4
             } else {
                 // Runtime UAVs can address uint2/uint4 rows. Require their exact

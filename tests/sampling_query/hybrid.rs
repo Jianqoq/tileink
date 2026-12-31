@@ -866,6 +866,36 @@ fn hybrid_diffuse_probe_resolves_a_light_in_a_mirror() -> Result<()> {
 
 #[test]
 fn hybrid_split_intervals_keep_indirect_energy_and_forget_disappearing_surfaces() -> Result<()> {
+    hybrid_diffuse_transport(None, None)
+}
+
+#[test]
+#[ignore = "requires a locally installed RTXDI SDK"]
+fn hybrid_restir_gi_keeps_indirect_energy_and_forgets_deleted_surfaces() -> Result<()> {
+    hybrid_diffuse_transport(
+        Some(RestirGi {
+            bounces: 1,
+            ..Default::default()
+        }),
+        None,
+    )
+}
+
+#[test]
+fn hybrid_orca_sharc_keeps_indirect_energy_and_forgets_deleted_surfaces() -> Result<()> {
+    hybrid_diffuse_transport(
+        None,
+        Some(OrcaSharc {
+            bounces: 1,
+            ..Default::default()
+        }),
+    )
+}
+
+fn hybrid_diffuse_transport(
+    restir_gi: Option<RestirGi>,
+    orca_sharc: Option<OrcaSharc>,
+) -> Result<()> {
     let ctx = graphics::context()?;
     let device = SamplingDevice::new(&ctx);
     let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
@@ -895,6 +925,8 @@ fn hybrid_split_intervals_keep_indirect_energy_and_forget_disappearing_surfaces(
         let mut options = Settings {
             intersection: mode,
             view: ViewMode::Indirect,
+            restir_gi,
+            orca_sharc,
             ..direct_only()
         };
         options.indirect = Cascades {
@@ -903,7 +935,7 @@ fn hybrid_split_intervals_keep_indirect_energy_and_forget_disappearing_surfaces(
             capacity: 1024,
             spacing: 0.10,
         };
-        for distance in [0.25, 1.25, 2.5, 0.] {
+        for (frame, distance) in [0.25, 1.25, 2.5, 2.5, 2.5, 0.].into_iter().enumerate() {
             let items = [
                 pbr::Instance {
                     motion_id: 1,
@@ -930,21 +962,121 @@ fn hybrid_split_intervals_keep_indirect_energy_and_forget_disappearing_surfaces(
             renderer
                 .render(&scene, &target, View::default(), options, &[light])?
                 .wait()?;
+            assert_eq!(renderer.report().unwrap().restir_gi, restir_gi.is_some());
+            assert_eq!(renderer.report().unwrap().orca_sharc, orca_sharc.is_some());
             let pixels = device.read_f32(renderer.linear().unwrap())?;
             assert!(pixels.iter().flatten().all(|v| v.is_finite()));
             let mean = pixels.iter().map(|v| v[2]).sum::<f32>() / pixels.len() as f32;
             if distance > 0. {
                 assert!(
                     (0.97..1.001).contains(&mean),
-                    "{mode:?} at {distance}: {mean}"
+                    "{mode:?} frame {frame} at {distance}: {mean}"
                 );
-                assert!(pixels.iter().all(
-                    |v| (v[0] - 0.25 * v[2]).abs() < 0.001 && (v[1] - 0.5 * v[2]).abs() < 0.001
-                ));
+                // RTXDI encodes 9-bit u/v with a half-bin reconstruction.
+                // Transforming the four chroma bin corners around this
+                // reflector gives a maximum RGB residual below 0.0075.
+                let tolerance = if restir_gi.is_some() { 0.008 } else { 0.001 };
+                let chroma = pixels
+                    .iter()
+                    .map(|v| {
+                        (v[0] - 0.25 * v[2]).abs().max((v[1] - 0.5 * v[2]).abs()) / v[2].max(1.)
+                    })
+                    .fold(0.0, f32::max);
+                assert!(
+                    chroma < tolerance,
+                    "{mode:?} frame {frame}: chroma residual {chroma}"
+                );
             } else {
                 assert_eq!(mean, 0., "stale probe after deleting the bounce surface");
             }
         }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+#[test]
+fn hybrid_adaptive_screen_probe_switch_resets_history() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let target = ctx.create_texture(47, 31)?;
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &[matte()],
+        instances: &[pbr::Instance {
+            geometry: &chain,
+            motion_id: 1,
+            material: 0,
+            model: Mat4::IDENTITY,
+        }],
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let lights = [
+        Light::new(
+            LightKind::Point {
+                position: [-1., 0., 1.],
+            },
+            [1.; 3],
+        ),
+        Light::new(
+            LightKind::Point {
+                position: [1., 0., 1.],
+            },
+            [1.; 3],
+        ),
+    ];
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let mut settings = Settings {
+            intersection,
+            indirect: Cascades {
+                levels: 1,
+                capacity: 1024,
+                ..Default::default()
+            },
+            diffuse: Denoiser::Nrd,
+            ..direct_only()
+        };
+        assert!(!settings.adaptive_screen_probes);
+        for (requested, history_valid) in
+            [(false, false), (true, false), (true, true), (false, false)]
+        {
+            settings.adaptive_screen_probes = requested;
+            renderer
+                .render(&scene, &target, View::default(), settings, &lights)?
+                .wait()?;
+            let report = renderer.report().unwrap();
+            if std::env::var_os("TILEINK_REQUIRE_NRD_CONTROLS").is_some() {
+                assert_eq!(report.diffuse, Denoiser::Nrd);
+            }
+            assert_eq!(report.history_valid, history_valid);
+            assert_eq!(
+                report.adaptive_screen_probes,
+                requested && report.diffuse == Denoiser::Nrd
+            );
+        }
+
+        settings.adaptive_screen_probes = true;
+        settings.indirect.levels = 0;
+        renderer
+            .render(&scene, &target, View::default(), settings, &lights)?
+            .wait()?;
+        assert!(!renderer.report().unwrap().adaptive_screen_probes);
+
+        settings.indirect.levels = 1;
+        settings.diffuse = Denoiser::Spatial;
+        renderer
+            .render(&scene, &target, View::default(), settings, &lights)?
+            .wait()?;
+        assert!(!renderer.report().unwrap().adaptive_screen_probes);
+        let pixels = dev.read_f32(renderer.linear().unwrap())?;
+        assert!(pixels.iter().flatten().all(|value| value.is_finite()));
     }
     ctx.check_validation()?;
     Ok(())

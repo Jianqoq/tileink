@@ -31,6 +31,9 @@ pub struct GpuResourceUse {
 #[derive(Debug, serde::Serialize)]
 pub struct GpuPassProfile {
     pub name: String,
+    /// Logical group declared by the recorder, when one spans this command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<&'static str>,
     pub layout: Option<String>,
     pub grid: Option<[u32; 3]>,
     pub indirect: bool,
@@ -71,6 +74,7 @@ pub struct GpuSubmissionProfile {
 
 pub(crate) struct Node {
     layout: Footprint,
+    group_name: Option<&'static str>,
     work: Timer,
     sync: Option<Timer>,
     count: Cell<usize>,
@@ -95,6 +99,7 @@ impl Node {
             .transpose()?;
         Ok(Self {
             layout,
+            group_name: None,
             work: adapter.timer()?,
             sync,
             count: Cell::default(),
@@ -169,6 +174,7 @@ impl Node {
                 .map(|b| b.top.elapsed())
                 .transpose()?,
             name: self.layout.name.clone(),
+            group: self.group_name,
             layout: self.layout.layout.clone(),
             grid: self.layout.grid,
             indirect: self.layout.indirect,
@@ -192,11 +198,18 @@ impl Capture {
         let bank = adapter
             .counters(u32::try_from(batch.passes().len())?)?
             .map(std::rc::Rc::new);
+        let mut groups = batch.profile_groups.iter().peekable();
+        let mut group_name = None;
         let commands = batch
             .commands()
             .iter()
-            .map(|cmd| {
+            .enumerate()
+            .map(|(step, cmd)| {
+                while let Some(&(_, name)) = groups.next_if(|&&(start, _)| start <= step) {
+                    group_name = Some(name);
+                }
                 let mut node = Node::new(adapter, Footprint::command(batch, cmd))?;
+                node.group_name = group_name;
                 if let Command::Dispatch(index) = cmd {
                     node.group = Some(batch.passes()[*index].artifact().workgroup);
                     if let Some(pool) = &bank {

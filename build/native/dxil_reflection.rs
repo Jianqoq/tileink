@@ -205,6 +205,29 @@ fn validate_inner(
             Kind::Uniform => ("cb", ["cbuffer", "NA", "NA"]),
             Kind::Read => ("t", ["texture", "byte", "r/o"]),
             Kind::Acceleration => ("t", ["texture", "i32", "ras"]),
+            Kind::Write if resource.size > 4 => {
+                let declaration = format!("Resource bind info for {name}");
+                let size = resource.size.to_string();
+                require(
+                    lines
+                        .iter()
+                        .position(|line| *line == declaration)
+                        .is_some_and(|start| {
+                            lines[start + 1..]
+                                .iter()
+                                .take_while(|line| !line.starts_with("Resource bind info for "))
+                                .any(|line| {
+                                    line.starts_with("} $Element;")
+                                        && line
+                                            .split_whitespace()
+                                            .collect::<Vec<_>>()
+                                            .ends_with(&["Size:", &size])
+                                })
+                        }),
+                    "DXIL structured buffer stride",
+                )?;
+                ("u", ["UAV", "struct", "r/w"])
+            }
             Kind::Write => ("u", ["UAV", "byte", "r/w"]),
             Kind::Texture | Kind::TextureTable => ("t", ["texture", "f32", "2d"]),
             Kind::TextureWrite

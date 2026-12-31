@@ -32,6 +32,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "dxc/rtxdi_headers.rs"]
+mod rtxdi_headers;
+
 pub(crate) struct Compiled {
     pub(crate) bytes: Vec<u8>,
     pub(crate) key: String,
@@ -40,6 +43,19 @@ pub(crate) struct Compiled {
 // including on hosts without a native DX12 or Vulkan binding layout.
 pub(super) fn flags(source: &NativeSource, target: &str) -> Result<Vec<String>> {
     let mut flags = compiler::Dxc::flags(target, &source.entry)?;
+    if source
+        .text(false)?
+        .lines()
+        .take(12)
+        .any(|line| line == "#define TILEINK_EXTERNAL_RTXDI_GI 1")
+    {
+        let headers = rtxdi_headers::load()?;
+        flags.push("-I".into());
+        flags.push(headers.path.clone());
+        // Changes to the external includes must miss the shader cache even
+        // when the bridge and the compiler executable have not changed.
+        flags.push(format!("-DTILEINK_RTXDI_CONTENT_{}=1", headers.content));
+    }
     if source
         .interface_bindings
         .iter()
@@ -367,6 +383,7 @@ pub(crate) fn interface(source: &NativeSource) -> abi::Interface {
                 K::ReadBuffer | K::GeometryTable(_) => (Kind::Read, 4),
                 K::Acceleration => (Kind::Acceleration, 0),
                 K::ReadWriteBuffer => (Kind::Write, 4),
+                K::ReadWriteStructuredBuffer(stride) => (Kind::Write, stride),
                 K::Texture => (Kind::Texture, 4),
                 K::WriteTexture(crate::ShaderTextureFormat::R32Float)
                 | K::ReadWriteTexture(crate::ShaderTextureFormat::R32Float) => {

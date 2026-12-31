@@ -55,6 +55,7 @@ pub(super) fn interface(
             || b.kind == ShaderBindingKind::Sampler && b.slot > 15
             || (b.kind == ShaderBindingKind::Config && b.slot != 0)
             || matches!(b.kind, ShaderBindingKind::Uniform(n) if n == 0 || n > 65536 || !n.is_multiple_of(4))
+            || matches!(b.kind, ShaderBindingKind::ReadWriteStructuredBuffer(n) if n < 8 || n > 2048 || !n.is_multiple_of(4))
             || matches!(b.kind, ShaderBindingKind::TextureTable(0))
             || matches!(b.kind, ShaderBindingKind::GeometryTable(n) if b.slot!=30||n<2||!n.is_power_of_two())
             || !identifier(&b.name)
@@ -190,8 +191,17 @@ pub(super) fn pipeline(
                         ..
                     },
                 ) => true,
-                (ShaderBindingKind::ReadWriteBuffer, ShaderResource::ActiveTiles) => false,
-                (ShaderBindingKind::ReadBuffer | ShaderBindingKind::ReadWriteBuffer, r) => {
+                (
+                    ShaderBindingKind::ReadWriteBuffer
+                    | ShaderBindingKind::ReadWriteStructuredBuffer(_),
+                    ShaderResource::ActiveTiles,
+                ) => false,
+                (
+                    ShaderBindingKind::ReadBuffer
+                    | ShaderBindingKind::ReadWriteBuffer
+                    | ShaderBindingKind::ReadWriteStructuredBuffer(_),
+                    r,
+                ) => {
                     r.kind() == ShaderResourceKind::Buffer
                         && !matches!(r, ShaderResource::Config(_) | ShaderResource::Uniform(_))
                 }

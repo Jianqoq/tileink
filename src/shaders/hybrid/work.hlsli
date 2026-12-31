@@ -35,12 +35,26 @@ uint4 hy_key(int3 cell, int3 q, int plane) {
     uint code=uint(q.x+8)|(uint(q.y+8)<<5)|(uint(q.z+8)<<10)|(uint(plane+64)<<15);
     return uint4(asuint(cell),code);
 }
-uint4 hy_home(uint2 p,float pitch) {
-    int3 q=int3(round(TI_LOAD(gbuf,p).xyz*8));
-    float3 x=hy_lattice(TI_LOAD(receivers,hy_plane(p,3u)).xyz,pitch);
+uint4 hy_home(float3 position,int3 q,float pitch) {
+    float3 x=hy_lattice(position,pitch);
     int plane=int(round(dot(frac(x),float3(q))*2));
     return hy_key(int3(floor(x)),q,plane);
 }
+uint4 hy_home(uint2 p,float pitch) {
+    int3 q=int3(round(TI_LOAD(gbuf,p).xyz*8));
+    return hy_home(TI_LOAD(receivers,hy_plane(p,3u)).xyz,q,pitch);
+}
+#if HY_SCREEN_PROBES
+// Each half of a 4x4 tile retains one independent trace, rotating through
+// its eight pixels over eight frames. Ambient stores this tag in its fourth component.
+#define HY_INTERVAL_ONLY_TAG 5u
+uint2 hy_screen_probe_origin(uint2 p,uint i) {
+    uint2 tile=p>>2u;
+    uint phase=(HY_FRAME+hy_hash(tile.x+tile.y*((HY_SIZE.x+3u)>>2u)))&7u;
+    uint lane=i==0u?phase:((phase*5u+3u)&7u);
+    return 4u*tile+uint2(2u*i+(lane&1u),lane>>1u);
+}
+#endif
 // Odd tails contain only one possible row or column.
 uint2 hy_probe_anchor(uint2 p) {
     uint2 tile=p>>1u;
@@ -68,6 +82,26 @@ void hy_enqueue_pair(uint counter,uint start,uint task,bool back) {
     next_queue.Store(16u+4u*(start+(back?tail:front)),task);
 }
 void hy_enqueue_probe(uint task,bool diffuse) {
+#if HY_GROUPED_FRONT
+    if(diffuse){
+        // Keep ordinary and joint work in separate contiguous spans.
+        // Each receiver still contributes at most one word (D94).
+        bool joint=(task&HY_JOINT)!=0u;
+        uint rightCount=WaveActiveCountBits(joint);
+        uint leftCount=WaveActiveCountBits(true)-rightCount;
+        uint rightRank=WavePrefixCountBits(joint);
+        uint leftRank=WavePrefixCountBits(true)-rightRank;
+        uint left=0,right=0;
+        if(WaveIsFirstLane()){
+            if(leftCount>0u)hy_front_queue.InterlockedAdd(0u,leftCount,left);
+            if(rightCount>0u)hy_front_queue.InterlockedAdd(4u,rightCount,right);
+        }
+        uint front=WaveReadLaneFirst(left)+leftRank;
+        uint tail=HY_SIZE.x*HY_SIZE.y-1u-WaveReadLaneFirst(right)-rightRank;
+        hy_front_queue.Store(16u+4u*(joint?tail:front),task);
+        return;
+    }
+#endif
     hy_enqueue_pair(0u,0u,task,!diffuse);
 }
 void hy_enqueue_optics(uint task) {

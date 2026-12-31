@@ -199,6 +199,7 @@ fn validate_inner(abi: &Interface, raw_uniforms: bool) -> io::Result<()> {
         } else if !(match r.kind {
             Kind::Sampler | Kind::Acceleration => r.size == 0,
             Kind::TextureWrite => matches!(r.size, 4 | 8 | 16),
+            Kind::Write if raw_uniforms => (4..=2048).contains(&r.size) && r.size.is_multiple_of(4),
             _ => r.size == 4,
         }) || !r.fields.is_empty()
         {

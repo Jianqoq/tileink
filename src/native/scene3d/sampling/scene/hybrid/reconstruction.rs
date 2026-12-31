@@ -36,6 +36,25 @@ pub(super) struct External {
     last: Option<Instant>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Source {
+    Color {
+        images: [Res; 4],
+        virtual_guides: Option<[Res; 2]>,
+    },
+    Prepared([Res; 3]),
+}
+
+impl External {
+    fn guide_outputs(&self, b: &mut NativeShaderBatch) -> Result<[Res; 3]> {
+        Ok([
+            b.overwrite_texture(&self.motion)?,
+            b.overwrite_texture(&self.depth)?,
+            b.overwrite_texture(&self.color)?,
+        ])
+    }
+}
+
 impl Reconstruction {
     fn new(device: &SamplingDevice, mode: Aa, input: [u32; 2], size: [u32; 2]) -> Result<Self> {
         let ctx = &device.context;
@@ -95,14 +114,11 @@ impl Reconstruction {
             Self::External(ext) => pixels(&ext.color) * 24 + pixels(&ext.result) * 24,
         }
     }
-    pub fn record(
+    pub fn prepare(
         &mut self,
         device: &SamplingDevice,
-        b: &mut NativeShaderBatch,
-        frame: &mut Frame<'_>,
+        size: [u32; 2],
         input: &Input<'_>,
-        [receivers, g, hdr, old_g]: [Res; 4],
-        virtual_guides: Option<[Res; 2]>,
     ) -> Result<()> {
         let request = if input.settings.temporal() {
             input.settings.anti_aliasing
@@ -114,11 +130,35 @@ impl Reconstruction {
             _ => self.active(),
         };
         if prior != request {
-            *self = Self::new(device, request, frame.size, input.output_size)?;
+            *self = Self::new(device, request, size, input.output_size)?;
         }
+        Ok(())
+    }
+    pub fn guide_outputs(&self, b: &mut NativeShaderBatch) -> Result<Option<[Res; 3]>> {
+        match self {
+            Self::External(ext) => ext.guide_outputs(b).map(Some),
+            _ => Ok(None),
+        }
+    }
+    pub fn record(
+        &mut self,
+        device: &SamplingDevice,
+        b: &mut NativeShaderBatch,
+        frame: &mut Frame<'_>,
+        input: &Input<'_>,
+        source: Source,
+    ) -> Result<()> {
+        self.prepare(device, frame.size, input)?;
         match self {
             Self::Off => {}
             Self::Tsr { pair, .. } => {
+                let Source::Color {
+                    images: [receivers, g, hdr, old_g],
+                    ..
+                } = source
+                else {
+                    return Err(super::invalid("TSR requires a linear color input"));
+                };
                 let previous = if input.previous.is_some() {
                     b.import_texture(&pair[0])?
                 } else {
@@ -133,22 +173,30 @@ impl Reconstruction {
                 pair.swap(0, 1);
             }
             Self::External(ext) => {
-                let motion = b.overwrite_texture(&ext.motion)?;
-                let depth = b.overwrite_texture(&ext.depth)?;
-                let color = b.overwrite_texture(&ext.color)?;
-                if let Some([velocity, z]) = virtual_guides {
-                    frame.multi(
-                        b,
-                        Pass::Guides(true),
-                        &[receivers, g, hdr, velocity, z, motion, depth, color],
-                    )?;
-                } else {
-                    frame.multi(
-                        b,
-                        Pass::Guides(false),
-                        &[receivers, g, hdr, motion, depth, color],
-                    )?;
-                }
+                let [motion, depth, color] = match source {
+                    Source::Color {
+                        images: [receivers, g, hdr, _],
+                        virtual_guides,
+                    } => {
+                        let [motion, depth, color] = ext.guide_outputs(b)?;
+                        b.profile_group("Hybrid reconstruction / Pack guides");
+                        if let Some([velocity, z]) = virtual_guides {
+                            frame.multi(
+                                b,
+                                Pass::Guides(true),
+                                &[receivers, g, hdr, velocity, z, motion, depth, color],
+                            )?;
+                        } else {
+                            frame.multi(
+                                b,
+                                Pass::Guides(false),
+                                &[receivers, g, hdr, motion, depth, color],
+                            )?;
+                        }
+                        [motion, depth, color]
+                    }
+                    Source::Prepared(images) => images,
+                };
                 let now = Instant::now();
                 let ms = ext
                     .last
@@ -173,6 +221,7 @@ impl Reconstruction {
                     },
                 };
                 let result = b.overwrite_texture(&ext.result)?;
+                b.profile_group("Hybrid reconstruction / Vendor");
                 b.batch
                     .reconstruct(Upscale {
                         session: Rc::clone(&ext.session),
@@ -180,6 +229,7 @@ impl Reconstruction {
                         images: Box::new([motion.0, depth.0, color.0, result.0]),
                     })
                     .map_err(NativeError::Recording)?;
+                b.profile_group("Hybrid reconstruction / Output");
                 frame.run(b, Pass::Reconstructed, &[result], &ext.linear)?;
                 ext.last = Some(now);
             }

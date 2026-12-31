@@ -20,7 +20,9 @@ The script also accepts `-Cmake`, `-Dxc`, `-VulkanHeaders` and `-VulkanLoader`. 
 - Use **F12 → Radiance cache → NVIDIA NRC** in the sibling Demo, or `--nrc` and `--no-nrc`. Compare `settings.nrc` and `nrc_active` in headless benchmark JSON. Interactive fallback turns the switch off and shows a notice.
 - Use **NVIDIA NRC** in Blender. The exported flag is `nrc`, and each worker response includes `nrc_active`.
 - Set `RaySettings.nrc` or call `GpuTransport::set_nrc`. Read `Renderer3D::nrc_active()` or `GpuTransport::nrc_active()` after submission. Use stratified Path at 1 SPP with full lighting and at least two bounces. Reference, split signals, guiding, photon and split caustic paths bypass NRC. Run it separately from ORCA and SHaRC. Existing seed passes take priority.
+- In the [hybrid renderer](hybrid-rendering.md), set `settings.nrc = Some(hybrid::NrcGi::default())` and inspect `Report::nrc`. This selects the NVIDIA SDK for the diffuse indirect stage, before RELAX. The bridge is shared with Path. Hybrid starts with complete training paths and falls back to Split RC if it cannot create the SDK session.
 - Missing or incompatible libraries, unavailable Vulkan device features, rejected devices or drivers and cache initialization failures keep the ordinary tracer. Tileink negotiates Vulkan features when it creates the device. A bare imported device cannot assume those features. An error while recording or submitting an active frame is reported because that frame may already contain shortened paths.
+- A Vulkan presentation host that owns its instance must also enable the instance extensions returned by the NRC SDK. The 0.16.0 SDK requests `VK_KHR_get_physical_device_properties2`. Tileink's native window host enables it when supported, including on Vulkan 1.3. [NVIDIA NRC Vulkan setup](https://github.com/NVIDIA-RTX/RTXGI/blob/main/Docs/NrcGuide.md#step-22-vulkan-only---features-and-extensions)
 
 ## Path integration
 

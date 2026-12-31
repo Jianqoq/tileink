@@ -244,10 +244,12 @@ void hy_base(uint2 p) {
                 float tag=TI_LOAD(bounce_ray,p).w;
                 if(tag<0)weight=hy_unpack_rgb(-tag);
             }
+#if !HY_PIXEL_GI
             if(HY_DIFFUSE_SUPPORT>=0 && TI_RAW(0u).w!=0u && any(weight>0) && !hy_rear_candidate(m)) {
                 lit=hy_diffuse_support(p,lit);
                 lit=hy_joint_support(p,m,max(0,lit),HY_DIFFUSE_SUPPORT);
             }
+#endif
             TI_STORE(p,float4(hy_clean(m.emission+direct+key+weight*max(0,lit)),1));
             return;
         }

@@ -21,8 +21,12 @@ use std::rc::{Rc, Weak};
 mod denoise;
 mod emitters;
 mod frame;
+mod graph;
+mod nrc;
+mod orca_sharc;
 mod probes;
 mod reconstruction;
+mod restir_gi;
 
 /// What actually ran. A surface that cannot be rasterized with exact primitive
 /// ownership can use a camera query while retaining hybrid lighting.
@@ -44,6 +48,14 @@ pub struct Report {
     pub specular: Denoiser,
     /// Active filter for reservoir-sampled diffuse lighting.
     pub diffuse: Denoiser,
+    /// Whether this frame used adaptive screen probe shaders.
+    pub adaptive_screen_probes: bool,
+    /// The selected diffuse GI signal was generated with the RTXDI GI SDK.
+    pub restir_gi: bool,
+    /// The selected diffuse GI signal uses the combined ORCA and `SHaRC` cache.
+    pub orca_sharc: bool,
+    /// The NVIDIA neural cache was available and recorded for this frame.
+    pub nrc: bool,
     pub anti_aliasing: AntiAliasing,
     /// Active upscaler provider (major, minor, patch). Absent for other
     /// modes and when the provider does not identify its version.
@@ -260,6 +272,12 @@ impl Renderer {
             World::Device(scene.transport_queries(&mut state.queries)?)
         };
         let query = world.bound();
+        if !state
+            .render
+            .prepare_nrc(&self.device, world, shading_size, effective.nrc.is_some())?
+        {
+            effective.nrc = None;
+        }
         let material = state.hits.hybrid_palette()?;
         // Slot and material numbers in compact G-buffers are always lossless.
         // An authored point program can change a lobe even with the same atlas.
@@ -273,6 +291,7 @@ impl Renderer {
             && settings.view == ViewMode::Beauty
             && settings.reflections.is_some()
             && settings.indirect.levels > 0
+            && !effective.pixel_gi()
             && settings.diffuse == Denoiser::Nrd
             && settings.specular == Denoiser::Nrd;
         state
@@ -389,6 +408,10 @@ impl Renderer {
             shadows: state.render.active[0],
             specular: state.render.active[1],
             diffuse: state.render.active[2],
+            adaptive_screen_probes: state.render.adaptive_screen_probes(),
+            restir_gi: settings.restir_gi.is_some(),
+            orca_sharc: settings.orca_sharc.is_some(),
+            nrc: effective.nrc.is_some(),
             anti_aliasing: state.render.anti_aliasing(),
             fsr_version: state.render.fsr_version(),
         });
