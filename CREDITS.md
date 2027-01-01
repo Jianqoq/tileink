@@ -83,6 +83,7 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Shared lighting at secondary hits and sampling multiple lobes | G1–G3 |
 | Earlier experiments, including antialiasing, atmospheric and surface transport, path reuse, and GPU execution | [A1–A26](docs/native/research-credits.md#旧实验和技术报告的文献索引) |
 | Receiver-local light sampling for hybrid reflections | [Bistro receiver experiment](docs/native/experiments/bistro-hybrid-receiver-lighting.md#研究与署名) |
+| Frame-time feedback and adaptive hybrid ray budgets | [Design sources and experiments](docs/native/experiments/adaptive-render-quality.md#控制与光路) |
 
 ## Maintaining this record
 

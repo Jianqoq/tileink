@@ -6,9 +6,11 @@ pub(super) mod software;
 mod tree;
 pub(in crate::native::scene3d) use software::Source;
 mod filters;
+mod quality;
 mod settings;
 pub use crate::native::runtime::reconstruction::nrd_sdk::tuning::*;
 pub use filters::*;
+pub use quality::*;
 pub use settings::*;
 
 use super::{
@@ -50,6 +52,8 @@ pub struct Report {
     pub diffuse: Denoiser,
     /// The selected diffuse GI signal was generated with the RTXDI GI SDK.
     pub restir_gi: bool,
+    /// Which adaptive work types were available in this frame's graph.
+    pub adaptive_work: AdaptiveWork,
     /// The selected diffuse GI signal uses the combined ORCA and `SHaRC` cache.
     pub orca_sharc: bool,
     /// The NVIDIA neural cache was available and recorded for this frame.
@@ -432,6 +436,7 @@ impl Renderer {
             specular: state.render.active[1],
             diffuse: state.render.active[2],
             restir_gi: effective.restir_gi.is_some(),
+            adaptive_work: state.render.adaptive_work(&effective),
             orca_sharc: settings.orca_sharc.is_some(),
             nrc: effective.nrc.is_some(),
             nrc_checkerboard: state.render.nrc_checkerboard(),

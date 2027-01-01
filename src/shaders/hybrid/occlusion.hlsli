@@ -139,6 +139,11 @@ void hy_prepare(uint2 p,HySurface m) {
         // A skipped ray needs an active SDK and configured hit reconstruction.
         bool sparse=TI_RAW(23u).y==2u && HY_REPAIR_HITS && m.depth<HY_NRD_RANGE;
         float minimum=asfloat(TI_RAW(20u).z);
+#if HY_ADAPTIVE_REFLECTION
+        // Only opaque rough-reflection admission uses the live budget.
+        // The existing anchor and REBLUR checks still protect isolated hits.
+        minimum=asfloat(TI_RAW(33u).z);
+#endif
         float rate=lerp(1,minimum,smoothstep(0.08f,sqrt(0.08f),m.rough));
         spec=!sparse || !covered || glass || hy_next(seed)<saturate((rate*4-1)/3);
     }

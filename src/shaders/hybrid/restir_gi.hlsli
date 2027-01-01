@@ -182,12 +182,19 @@ RTXDI_GIReservoir hy_gi_candidate(RAB_Surface receiver,uint seed,uint bounces,ou
         sum+=beta*albedo*irradiance;
         if(bounce+1u==bounces)break;
         beta*=albedo*hy_matte_weight(m,saturate(dot(m.n,-d)));
-#if HY_GI_CONTINUATION_ROULETTE
+#if HY_GI_CONTINUATION_ROULETTE || HY_ADAPTIVE_GI_CONTINUATION
         if(bounce==0u){
             // Weighted continuation preserves the conditional suffix mean
             // (PBRT 4e, Improving Efficiency; see the research credits).
             // The independent decision preserves surviving ray samples.
-            float survival=clamp(max(beta.r,max(beta.g,beta.b)),0.5f,1.f);
+            float survival=1.f;
+#if HY_GI_CONTINUATION_ROULETTE
+            survival=clamp(max(beta.r,max(beta.g,beta.b)),0.5f,1.f);
+#endif
+#if HY_ADAPTIVE_GI_CONTINUATION
+            // Use one decision and one weight even with throughput roulette.
+            survival=min(survival,asfloat(gi_options.Load(24u)));
+#endif
             uint roulette=hy_hash(seed^0x603f4f97u);
             if(hy_next(roulette)>=survival)break;
             beta*=rcp(survival);

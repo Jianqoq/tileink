@@ -91,6 +91,7 @@ pub(super) struct LightingTypes {
     pub nrc_checkerboard: bool,
     pub separate_transmission: bool,
     pub gi_continuation_roulette: bool,
+    pub adaptive_gi_continuation: bool,
     pub proposals: Proposals,
     pub storage: SurfaceLayout,
     pub surface: Surface,
@@ -105,6 +106,7 @@ pub(super) struct LightingTypes {
     pub local_lighting: LocalLighting,
     pub direct_specular_plane: u8,
     pub adaptive_glass: bool,
+    pub adaptive_reflection: bool,
 }
 impl LightingTypes {
     pub(super) fn for_pass(self, pass: Pass) -> Self {
@@ -157,6 +159,8 @@ impl LightingTypes {
                     | Pass::ComposeGuides(..)
             );
         types.gi_continuation_roulette &= matches!(pass, Pass::RestirGi | Pass::RestirGiCandidate);
+        types.adaptive_gi_continuation &= matches!(pass, Pass::RestirGi | Pass::RestirGiCandidate);
+        types.adaptive_reflection &= matches!(pass, Pass::Ambient(_, _, true));
         types.enclosed &=
             surfaces && !pass.restir_gi() && !matches!(pass, Pass::OrcaSharc(_) | Pass::NrcTrace);
         types.dispersive &= matches!(pass, Pass::RearTransmission | Pass::Optics(..));
@@ -871,6 +875,9 @@ fn build(
         if types.gi_continuation_roulette {
             header.push_str("#define HY_GI_CONTINUATION_ROULETTE 1\n");
         }
+        if types.adaptive_gi_continuation {
+            header.push_str("#define HY_ADAPTIVE_GI_CONTINUATION 1\n");
+        }
         header.push_str(shader!("restir_gi"));
     }
     if pass == Pass::NrcTrace {
@@ -915,6 +922,9 @@ fn build(
         header.push_str(shader!("compose"));
     }
     if let Pass::Ambient(_, _, secondary) = pass {
+        if types.adaptive_reflection {
+            header.push_str("#define HY_ADAPTIVE_REFLECTION 1\n");
+        }
         if !secondary {
             header.push_str("#define HY_NO_SECONDARY 1\n");
         }

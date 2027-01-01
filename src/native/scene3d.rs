@@ -31,6 +31,7 @@ enum ClusterSource<'a> {
     },
     Labels(&'a [u32]),
 }
+pub mod adaptive_quality;
 pub mod curves;
 pub mod render_graph;
 mod resolution;

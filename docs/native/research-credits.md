@@ -456,6 +456,8 @@ Lumenfold 的 NRC 导入、RTXDI 模式回退、REBLUR 信号及 ORCA + SHaRC �
 
 [灯桥镇玻璃自适应画质](experiments/lumenfold-hybrid-noise.md#灯桥镇玻璃自适应画质)参考 Epic Games《Dynamic Resolution in Unreal Engine》（UE 5.9）的 GPU 帧时反馈，以及 Pharr、Jakob、Humphreys（2023）和 Rath 等（2022）对路径截断与概率补偿的区分。Tileink 独立实现只适用于透射接收面漫射续追的调节，保留现有重建器和内部尺寸。
 
+[混合光追自适应画质](experiments/adaptive-render-quality.md#控制与光路)记录 Epic Games（UE 5.9）、Unity Technologies（6000.5）、Funkhouser 与 Séquin（1993）的多项画质预算参考，以及 PBRT 4e、Ouyang 等（2021）和 NVIDIA RTXDI 团队的续追抽样与储样边界。控制器和渲染器接入为独立实现。
+
 [灯桥镇长距离移动](experiments/lumenfold-hybrid-noise.md#灯桥镇长距离移动与-nrc-流送范围)列出 NVIDIA RTX 团队的 RTXGI 2.9／NRC 0.16 文档、Müller 等（2021）、Juha Sjoholm（2022）和 Khronos 规范对缓存范围、生命周期及提交停顿排查的具体依据。
 
 [混合光追实验](experiments/bistro-hybrid-transport.md)与[测量表](experiments/bistro-hybrid-transport.csv)记录具体机位、参考、采样预算、失败项和取舍。Bistro 的遮挡率、帧时间和玻璃残差均为本地实测，不归于上述文献作者。镜面和窗口的早期对照分别见[立镜运动](bistro-mirror-motion.md)及[窗户运动](experiments/bistro-window-motion.md)。

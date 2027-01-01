@@ -262,6 +262,12 @@ pub struct Settings {
     /// None keeps the regular pass. Some(0) preserves full continuation;
     /// Some(1) permits direct-only diffuse lighting at high glass coverage.
     pub glass_diffuse_reduction: Option<f32>,
+    /// Opaque rough-reflection admission rate, with specular hit reconstruction.
+    /// Leaves the glass lobe selection and the rest of the optics policy intact.
+    pub adaptive_reflection_rate: Option<f32>,
+    /// Upper bound on survival after the first diffuse ReSTIR GI segment.
+    /// Surviving paths compensate by the inverse probability.
+    pub adaptive_gi_continuation: Option<f32>,
     pub reflections: Option<Reflections>,
     pub occlusion: Occlusion,
     pub shadows: Denoiser,
@@ -295,6 +301,8 @@ impl Default for Settings {
             nrc: None,
             nrc_streaming_bounds: None,
             glass_diffuse_reduction: None,
+            adaptive_reflection_rate: None,
+            adaptive_gi_continuation: None,
             reflections: Some(Reflections::default()),
             occlusion: Occlusion::default(),
             shadows: Denoiser::default(),
@@ -336,6 +344,8 @@ impl Settings {
                 metering: other.metering,
                 nrc_streaming_bounds: other.nrc_streaming_bounds,
                 glass_diffuse_reduction: other.glass_diffuse_reduction,
+                adaptive_reflection_rate: other.adaptive_reflection_rate,
+                adaptive_gi_continuation: other.adaptive_gi_continuation,
                 ..*self
             } == *other
     }
@@ -363,6 +373,17 @@ impl Settings {
         {
             return Err(invalid(
                 "glass diffuse reduction must be within zero and one",
+            ));
+        }
+        if self
+            .adaptive_reflection_rate
+            .is_some_and(|v| !(0.25..=1.).contains(&v))
+            || self
+                .adaptive_gi_continuation
+                .is_some_and(|v| !(0.5..=1.).contains(&v))
+        {
+            return Err(invalid(
+                "adaptive ray quality is outside its supported range",
             ));
         }
         let d = self.direct;

@@ -362,6 +362,7 @@ impl Input<'_> {
         raw[24][1..3].copy_from_slice(&self.output_size);
         raw[24][3] = reuse_slots;
         raw[33][1] = s.glass_diffuse_reduction.unwrap_or_default().to_bits();
+        raw[33][2] = s.adaptive_reflection_rate.unwrap_or_default().to_bits();
         raw[24][0] = u32::from(
             self.world
                 .bound()
@@ -530,6 +531,17 @@ impl Lighting {
     pub fn anti_aliasing(&self) -> super::AntiAliasing {
         self.aa.active()
     }
+    pub fn adaptive_work(&self, settings: &super::Settings) -> super::AdaptiveWork {
+        super::AdaptiveWork {
+            glass_diffuse: settings.pixel_gi() && self.programs.types.separate_transmission,
+            rough_reflection: settings.pixel_gi()
+                && settings.reflections.is_some()
+                && self.active[1] == Denoiser::Nrd
+                && settings.filters.nrd.reblur.reconstruction as u32 != 0,
+            gi_continuation: settings.restir_gi.is_some_and(|gi| gi.bounces > 1),
+        }
+    }
+
     pub const fn nrc_checkerboard(&self) -> bool {
         self.filters.checkerboard()
     }
@@ -572,9 +584,11 @@ impl Lighting {
             gi_continuation_roulette: settings
                 .restir_gi
                 .is_some_and(|gi| gi.continuation_roulette && gi.bounces > 1),
+            adaptive_gi_continuation: settings.adaptive_gi_continuation.is_some(),
             local_lighting: LocalLighting::Off,
             direct_specular_plane: 0,
             adaptive_glass: false,
+            adaptive_reflection: settings.adaptive_reflection_rate.is_some(),
             proposals: if samples {
                 Proposals::Pool
             } else if lights
@@ -987,6 +1001,7 @@ impl Lighting {
                     )?);
                 }
                 Stage::RestirGi => {
+                    let continuation = settings.adaptive_gi_continuation.unwrap_or(1.);
                     let settings = settings
                         .restir_gi
                         .ok_or_else(|| invalid("missing ReSTIR GI settings"))?;
@@ -995,6 +1010,7 @@ impl Lighting {
                     let (positions, records, options) = fields.bind(
                         &mut b,
                         settings,
+                        continuation,
                         input.index,
                         input.reservoir_history(),
                         gi_source

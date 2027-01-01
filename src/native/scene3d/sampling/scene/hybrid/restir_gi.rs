@@ -68,6 +68,7 @@ impl History {
         &self,
         batch: &mut NativeShaderBatch,
         settings: RestirGi,
+        continuation: f32,
         frame: u32,
         previous: bool,
         source: &Source,
@@ -104,7 +105,7 @@ impl History {
                 if previous { settings.history } else { 0 },
                 settings.neighbors,
                 settings.spatial_radius.to_bits(),
-                0,
+                continuation.to_bits(),
                 settings.bounces,
             ])
             .to_vec(),
