@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["third_party/cosmic-text"]
-default-members = ["."]
+members = []
+# Keep upstream feature names outside Tileink's workspace manifest lints.
+exclude = ["third_party/cosmic-text"]
 
 [package]
 name = "tileink"

@@ -7,8 +7,13 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Jianqoq/tileink"
 readme = "README.md"
+keywords = ["text", "shaping", "layout", "font"]
+categories = ["text-processing", "graphics"]
 include = ["/src/**", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 rust-version = "1.89"
+
+[workspace]
+resolver = "2"
 
 [lib]
 name = "cosmic_text"
