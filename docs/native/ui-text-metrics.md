@@ -115,7 +115,8 @@ complementary background b=1-f and enhance coverage by `a + a*(1-a)*srgb_to_line
 that blend in linear light back to sRGB and solve the equivalent encoded-color coverage. A
 near-equal foreground/background uses the continuous coverage limit to avoid an ill-conditioned
 inverse. This is Skia's correcting-LUT principle, evaluated continuously rather than quantizing
-the foreground into a small set of LUT colors. Explicit Srgb mode keeps raw encoded source-over.
+the foreground into a small set of LUT colors. See the [Skia attribution](../../THIRD_PARTY_NOTICES.md#text-rendering).
+Explicit Srgb mode keeps raw encoded source-over.
 
 Every texel is corrected before bilinear interpolation; corrected coverage stays floating point
 until final color output. Clip and source opacity apply afterward. Unknown/transparent targets

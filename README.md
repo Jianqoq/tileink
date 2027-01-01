@@ -65,4 +65,8 @@ Development documentation:
 - [Shared native filter validation](docs/native/filter-tile-validation.md)
 - [Conservative clip dispatch and bounded retained selection](docs/native/clip-tile-selection.md)
 
-Licensed under MIT or Apache-2.0.
+## License
+
+Tileink's original code is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+See [Third-party notices](THIRD_PARTY_NOTICES.md) for the Skia-derived text coverage code,
+the COSMIC Text snapshot, and the assets used in the source repository.

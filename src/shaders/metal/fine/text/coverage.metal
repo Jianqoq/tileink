@@ -4,6 +4,8 @@ float3 text_foreground(uint source) {
     float alpha=float(source>>24);
     return alpha>0?clamp(float3(byte_channels(source).rgb)/alpha,0.0f,1.0f):float3(0);
 }
+// Adapted from Skia SkMaskGamma.cpp (Copyright 2012 Google Inc., BSD-3-Clause).
+// See licenses/Skia-BSD-3-Clause.txt.
 float text_correcting_coverage(uint coverage,float foreground) {
     if(!coverage || coverage==255) return float(coverage)*(1.0f/255.0f);
     float raw=float(coverage)*(1.0f/255.0f),background=1.0f-foreground;

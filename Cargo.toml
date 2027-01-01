@@ -9,7 +9,7 @@ name = "tileink"
 version = "0.2.0"
 edition = "2024"
 description = "Tile-based GPU-compute 2D renderer with immediate and transactional retained scene APIs"
-license = "MIT OR Apache-2.0"
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause"
 repository = "https://github.com/Jianqoq/tileink"
 readme = "README.md"
 keywords = ["graphics", "renderer", "vector-graphics"]
@@ -33,6 +33,8 @@ include = [
     "/CHANGELOG.md",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
+    "/THIRD_PARTY_NOTICES.md",
+    "/licenses/Skia-BSD-3-Clause.txt",
 ]
 
 [dependencies]
