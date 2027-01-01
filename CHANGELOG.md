@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+- The renderer now uses the `NativeRenderer` API. Select DX12, Vulkan, or Metal
+  with a Cargo feature. Applications migrating from 0.1.2 need to update their
+  WGPU renderer setup and presentation code.
+- Both Git and crates.io builds use the same COSMIC Text snapshot with the
+  wrapped-text ellipsis fix. The registry dependency is `tileink-cosmic-text`.
+  Use Tileink's text re-exports or the same snapshot when passing layout buffers
+  between crates.
 
 - Preserve the closing join of SVG strokes with zero-length gaps and butt
   caps. CSS saturation values above 100% retain their full strength.

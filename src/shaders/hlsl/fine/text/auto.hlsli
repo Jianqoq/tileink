@@ -12,6 +12,8 @@ float3 text_foreground(uint source) {
 // groups. Mixing text in linear light only at its first draw changed its weight
 // when the RGBA layer was later composited. The complementary-background LUT
 // principle keeps that representation consistent without a second rasterizer.
+// Adapted from Skia SkMaskGamma.cpp (Copyright 2012 Google Inc., BSD-3-Clause).
+// See licenses/Skia-BSD-3-Clause.txt.
 float text_correcting_coverage(uint coverage, float foreground) {
     if (coverage == 0u || coverage == 255u) return float(coverage) * (1.0 / 255.0);
     float raw = float(coverage) * (1.0 / 255.0);
