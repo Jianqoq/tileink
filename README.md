@@ -68,5 +68,5 @@ Development documentation:
 ## License
 
 Tileink's original code is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
-See [Third-party notices](THIRD_PARTY_NOTICES.md) for the Skia-derived text coverage code,
+See [Third-party notices](THIRD_PARTY_NOTICES.md) for third-party rendering code,
 the COSMIC Text snapshot, and the assets used in the source repository.

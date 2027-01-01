@@ -22,6 +22,25 @@ Tileink's original code is available under the [MIT License](LICENSE-MIT) or
   `third_party/cosmic-text/`. The packaged dependency `tileink-cosmic-text`
   carries those licenses in its own archive.
 
+## Rendering effects and design references
+
+- The HLSL and Metal liquid glass shaders adapt refraction, dispersion,
+  Fresnel highlights, and glare from
+  [Liquid Glass Studio](https://github.com/iyinchao/liquid-glass-studio/blob/a467dc3cf3d55c7f70523c3a42409eb7278f616d/src/shaders/fragment-main.glsl),
+  Copyright 2024 Charles Yin, [MIT](licenses/Liquid-Glass-Studio-MIT.txt).
+  The sRGB and LCH conversions retain the attribution to
+  [GLSL Color Functions](https://github.com/Rachmanin0xFF/GLSL-Color-Functions),
+  Copyright 2022 Adam Lastowka, [MIT](licenses/GLSL-Color-Functions-MIT.txt).
+  [Inigo Quilez's signed distance functions](https://iquilezles.org/articles/distfunctions2d/)
+  are a reference for rounded-box distance.
+- SVG turbulence adapts the lattice setup and noise algorithm from the
+  [W3C SVG 1.1 feTurbulence reference](https://www.w3.org/TR/SVG11/filters.html#feTurbulenceElement).
+  Tileink prepares the gradient tables in Rust and evaluates noise on the GPU
+  with explicit handling for stitched lattice coordinates.
+  [W3C Software Notice and License](licenses/W3C-SVG-Turbulence.txt).
+- Tileink's compute rendering architecture draws inspiration from
+  [Vello](https://github.com/linebender/vello) and its underlying research.
+
 ## Repository assets
 
 The Cargo library package excludes these SVG fixtures, fonts, and examples.
