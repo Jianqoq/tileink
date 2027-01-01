@@ -121,6 +121,7 @@ pub(super) struct LightingTypes {
     pub local_lighting: LocalLighting,
     pub direct_specular_plane: u8,
     pub adaptive_screen_probes: bool,
+    pub adaptive_glass: bool,
     pub front_probes: FrontProbes,
 }
 impl LightingTypes {
@@ -232,6 +233,7 @@ impl LightingTypes {
                 _ => false,
             };
         types.indirect_ray_generation = false;
+        types.adaptive_glass &= pass == Pass::RearTransmission;
         types.front_probes = if self.ray_generation {
             match pass {
                 Pass::Ambient(_, _, true) if self.front_probes.grouped() => FrontProbes::Grouped,
@@ -830,6 +832,9 @@ fn build(
         }
     }
     if pass == Pass::RearTransmission {
+        if types.adaptive_glass {
+            header.push_str("#define HY_ADAPTIVE_GLASS 1\n");
+        }
         header.push_str(
             "#define HY_SHEET_GUIDES 1\n#define HY_REAR_ONLY 1\n#define HY_TRANSMISSION_REAR 1\n",
         );

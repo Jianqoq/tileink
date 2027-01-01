@@ -125,6 +125,8 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 **相机光学深度**　可选的 `Reflections::max_optical_bounces` 按连续光学事件计数，包括第一次反射或透射、配对出射和全反射。最后一次仍可看到终点的发光面。未设置时保留原来的有限步数，设置时最多可缩短到一步。透射层数独立约束进入的材料数，漫射探针也有自己的预算。见[资料 D95](research-credits.md)及[光路核对](snapshot-review.md#matched-optical-depth-at-grazing-angles)。
 
+**玻璃后漫射预算**　`Settings::glass_diffuse_reduction` 可由宿主连续更新。默认 `None` 使用常规派发，`Some(0.)` 保留完整续追。逐像素 GI 的成片模式已启用透射接收面 REBLUR 时，按当前后接收面队列在画面中的比例缩短薄片和开放界面后的漫射路径。保持折射、首个接收面的直接光、前表面镜面反射及其独立引导。更新预算可沿用时域历史。上限可裁去窗后漫射间接光，接收面会少一些间接亮度。Lumenfold 用已完成帧的 GPU 时间控制这一参数。 [灯桥镇自适应玻璃对照](experiments/lumenfold-hybrid-noise.md#灯桥镇玻璃自适应画质)
+
 面光源的可见性查询同时返回遮挡物的距离。漫反射 NRD 合并时保留这个近距离，即使该样本没有能量。见 [D113](research-credits.md) 和[接触阴影对照](snapshot-review.md#d113--occluded-samples-at-diffuse-contact)。
 
 漫反射探针可以从同一帧的镜面候选中选一个平面，展开网格灯的虚像并验证两段可见性。普通散射采样仍处理其他路径。见 [D112](research-credits.md)。

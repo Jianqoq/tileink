@@ -281,6 +281,12 @@ pub struct Settings {
     /// lighting with diffuse NRD. Skipping compatible receivers can save
     /// tracing work, but rare bright paths can spread into a visible patch.
     pub adaptive_screen_probes: bool,
+    /// Reduce diffuse continuation behind thin sheets and open interfaces
+    /// in guided per-pixel GI.
+    /// The caller may adapt this between frames without resetting history.
+    /// None keeps the regular pass. Some(0) preserves full continuation;
+    /// Some(1) permits direct-only diffuse lighting at high glass coverage.
+    pub glass_diffuse_reduction: Option<f32>,
     pub reflections: Option<Reflections>,
     pub occlusion: Occlusion,
     pub shadows: Denoiser,
@@ -315,6 +321,7 @@ impl Default for Settings {
             nrc: None,
             nrc_streaming_bounds: None,
             adaptive_screen_probes: false,
+            glass_diffuse_reduction: None,
             reflections: Some(Reflections::default()),
             occlusion: Occlusion::default(),
             shadows: Denoiser::default(),
@@ -355,6 +362,7 @@ impl Settings {
                 display: other.display,
                 metering: other.metering,
                 nrc_streaming_bounds: other.nrc_streaming_bounds,
+                glass_diffuse_reduction: other.glass_diffuse_reduction,
                 ..*self
             } == *other
     }
@@ -376,6 +384,14 @@ impl Settings {
         }
     }
     pub(super) fn validate(&self) -> Result<()> {
+        if self
+            .glass_diffuse_reduction
+            .is_some_and(|value| !(0. ..=1.).contains(&value))
+        {
+            return Err(invalid(
+                "glass diffuse reduction must be within zero and one",
+            ));
+        }
         let d = self.direct;
         let g = self.indirect;
         let a = self.occlusion;
@@ -509,6 +525,18 @@ mod tests {
         settings.view = ViewMode::Motion;
         assert_eq!(settings.input_size([1000, 100]), [1000, 100]);
     }
+    #[test]
+    fn adaptive_glass_reduction_keeps_history_compatible() {
+        let full = Settings::default();
+        let mut reduced = full;
+        reduced.glass_diffuse_reduction = Some(0.75);
+        assert!(full.shares_history(&reduced));
+        assert!(reduced.shares_history(&full));
+        assert!(reduced.validate().is_ok());
+        reduced.glass_diffuse_reduction = Some(f32::NAN);
+        assert!(reduced.validate().is_err());
+    }
+
     #[test]
     fn hybrid_settings_reject_invalid_work_before_allocating() {
         let mut s = Settings::default();

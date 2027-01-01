@@ -139,7 +139,7 @@ void hy_append_mirror(inout float3x3 r,inout float3 offset,float4 plane) {
     r[1]=reflect(r[1],plane.xyz);
     r[2]=reflect(r[2],plane.xyz);
 }
-void hy_rear_probe(uint2 p,HySurface pane) {
+void hy_rear_probe(uint2 p,HySurface pane,uint rearPixels) {
     TI_STORE(p,float4(0,0,0,0));
     float3 start=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
     float3 v=normalize(HY_CAMERA-start);
@@ -334,15 +334,37 @@ void hy_rear_probe(uint2 p,HySurface pane) {
     float3 indirect;
     bool diffuse;
     float distance;
+    uint diffuseLimit=~0u;
+#if HY_ADAPTIVE_GLASS
+    // Thin sheets and oriented open interfaces do not enclose a medium.
+    // Keep the volume walk inside closed dielectrics at its full budget.
+    if(!mirror && (pane.boundary&6u)!=2u && media.depth==0u){
+        // Per-pixel GI appends one rear entry per eligible glass pixel.
+        float coverage=float(rearPixels)/float(HY_SIZE.x*HY_SIZE.y);
+        // Leave smaller panes at full quality. Ramp in only as their
+        // receiver work becomes a major share of the frame.
+        float pressure=asfloat(TI_RAW(33u).y)*smoothstep(0.28f,0.38f,coverage);
+        if(pressure>=1)diffuseLimit=0u;
+        else if(pressure>0){
+            // Alternate adjacent path lengths using a separate random draw.
+            float depth=(bent?2.f:3.f)*(1-pressure);
+            uint budgetSeed=hy_seed(p,0x285c41abu);
+            diffuseLimit=uint(floor(depth))+uint(hy_next(budgetSeed)<frac(depth));
+        }
+    }
+#endif
 #if HY_ENCLOSED
     if(bent){
-        irr+=hy_embedded(hit,m,v,media,hy_seed(p,0x936a870cu),remaining,distance);
+        distance=HY_INF;
+        if(diffuseLimit!=0u)
+            irr+=hy_embedded(hit,m,v,media,hy_seed(p,0x936a870cu),remaining,distance,
+                             false,0u,diffuseLimit);
     }else
 #endif
     {
         float3 next=hy_extend(hit,m,v,hy_seed(p,0x936a870cu),
                               visible?HY_VISIBLE_EMITTERS:HY_TRANSMITTED_MATTE,
-                              remaining,diffuse,indirect,distance,p,plane);
+                              remaining,diffuse,indirect,distance,p,plane,diffuseLimit);
         if(diffuse)irr+=next/max(albedo,1.e-6f);
         else highlight+=next;
     }
@@ -414,11 +436,11 @@ void hy_probe(uint2 launch) {
     uint2 p=hy_coord(item&HY_PIXEL_MASK);
     HySurface m=hy_load(gbuf,p);
 #if HY_REAR_ONLY
-    hy_rear_probe(p,m);
+    hy_rear_probe(p,m,counts.y);
 #else
 #if HY_SHEET_GUIDES
     if(hy_rear_candidate(m)) {
-        hy_rear_probe(p,m);
+        hy_rear_probe(p,m,counts.y);
         return;
     }
 #endif

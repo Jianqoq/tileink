@@ -429,6 +429,7 @@ impl Input<'_> {
         // rays see the same set of instances.
         raw[24][1..3].copy_from_slice(&self.output_size);
         raw[24][3] = reuse_slots;
+        raw[33][1] = s.glass_diffuse_reduction.unwrap_or_default().to_bits();
         raw[24][0] = u32::from(
             self.world
                 .bound()
@@ -665,6 +666,7 @@ impl Lighting {
             local_lighting: LocalLighting::Off,
             direct_specular_plane: 0,
             adaptive_screen_probes: false,
+            adaptive_glass: false,
             front_probes: FrontProbes::Ungrouped,
             proposals: if samples {
                 Proposals::Pool
@@ -895,6 +897,8 @@ impl Lighting {
         // The pane's diffuse slot is free for the rear receiver. Keep its
         // reflection on the foreground specular guides (D1, D81).
         let guided_transmission = rear_guides && replace_transmission;
+        self.programs.types.adaptive_glass =
+            guided_transmission && settings.glass_diffuse_reduction.is_some();
         self.programs.types.separate_transmission = guided_transmission || cascade_transmission;
         if (guided_transmission || cascade_transmission) && !modules.nrc {
             if self.transmission.is_none() {

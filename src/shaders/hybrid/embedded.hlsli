@@ -14,9 +14,11 @@ bool hy_band_stack(inout TiMedia media,uint band) {
     return dispersed;
 }
 float3 hy_embedded_band(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,
-                        bool afterDiffuse,uint band,inout bool dispersed,uint quadrant=0u) {
+                        bool afterDiffuse,uint band,inout bool dispersed,uint quadrant=0u,
+                        uint diffuseLimit=~0u) {
 #else
-float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,bool afterDiffuse=false,uint quadrant=0u) {
+float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,
+                   bool afterDiffuse=false,uint quadrant=0u,uint diffuseLimit=~0u) {
 #endif
     firstT=HY_INF;
     float3 value=0;
@@ -64,6 +66,9 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
             if(!through || volume)beta*=hy_escape(m,nv,abs(dot(m.n,d)));
         }else{
             if(matte>=2u)break;
+#if HY_ADAPTIVE_GLASS
+            if(matte>=diffuseLimit)break;
+#endif
             // D106. Zero denotes an unsplit cosine draw. At a split
             // receiver stratify only the first angular pair (PBRT 8.5).
             if(matte==0u && quadrant!=0u){
@@ -102,7 +107,8 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
 // The camera can see a diffuse receiver even when only the secondary
 // path intersects glass. Keep the same cosine and microfacet draws and
 // let Fresnel, refraction and TIR vary with each band's index (D99).
-float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,bool afterDiffuse=false) {
+float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint layers,out float firstT,
+                   bool afterDiffuse=false,uint quadrant=0u,uint diffuseLimit=~0u) {
     firstT=HY_INF;
     float3 value=0;
     uint bands=1u;
@@ -111,7 +117,8 @@ float3 hy_embedded(TiHit hit,HySurface m,float3 v,TiMedia media,uint seed,uint l
         TiMedia stack=media;
         bool dispersed=hy_band_stack(stack,band);
         float depth;
-        float3 rgb=hy_embedded_band(hit,m,v,stack,seed,layers,depth,afterDiffuse,band,dispersed);
+        float3 rgb=hy_embedded_band(hit,m,v,stack,seed,layers,depth,afterDiffuse,band,dispersed,
+                                     quadrant,diffuseLimit);
         if(i==0u){
             firstT=depth;
             if(!dispersed)return rgb;

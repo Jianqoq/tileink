@@ -623,3 +623,35 @@ DX12 和 Vulkan Release 的 ReSTIR GI 各复跑六个场景。原有带 ReSTIR G
 Vulkan Split RC 另复跑新增场景及 `glass_transmission_receiver_layers`，后者与原 PNG 逐字节一致。新增用例的三个渲染输出和 Cycles 参考保存在 `tests/transport_quality/glass_receiver_roughness_budget/`。
 
 提交前用最终 0.85 构建再串行复测远近机位，保持相机方向和其余设置，只沿 X 移动 2.85 格。远处至近处的客户端帧率为 72.94 → 47.48 FPS，客户端 P95 为 14.84 → 22.29 ms。整帧 GPU 均值 13.468 → 20.802 ms，其中透射接收面 3.153 → 9.452 ms，剩余光学 3.227 → 5.932 ms，两处显存读数均为 3093 MiB。原始日志为 `far-receiver-fixed-85-profile.log` 与 `near-receiver-fixed-recheck-85-profile.log`。
+
+### 灯桥镇玻璃自适应画质
+
+基于 `f2de4721a` 和本地 Lumenfold `codex/hybrid-gi`。逐像素 GI 的成片中，透射 REBLUR 接收面与玻璃前反射已经分流。自适应增加局部的漫射间接长度限制，适用于薄片和开放折射界面的后接收面。闭合体内部的传播、前景反射、实际透射方向和首个接收面的直接光及其遮挡依原实现求值。短路径保留已到达的照明贡献。预算接近最低时在调用嵌入漫射积分前跳过这段工作。
+
+当前帧从现有后侧队列读覆盖率。受影响像素不超过画面 28% 时仍保留完整续追，达到 38% 时宿主预算充分生效，中间平滑插值。宿主用已完成帧的 GPU 时间做反馈，开启时才请求反馈计时，另有常设性能采集时复用同一计时。质量恢复先试小档，超出预算后撤回并延后再次恢复。调整预算沿用 NRD 的实际接收面引导和现有时域历史。关闭时选用原透射接收面着色器。F7 位于混合光追的反射页，采用 ABI 25 的配套 JAR 和 DLL。
+
+Epic Games《Dynamic Resolution in Unreal Engine》及《Unreal Engine Console Variables Reference》（UE 5.9）用于核对从已完成的 GPU 帧获取控制反馈、时间预算及回升滞后。Tileink 独立调整局部路径长度，分辨率保持原值。Pharr、Jakob、Humphreys《Physically Based Rendering》第四版（2023）及 Rath 等《EARS》（2022）用于区分路径截断和有补偿的俄罗斯轮盘，以及确认较短估计会牺牲间接能量。未引入这两者的采样器。 [Epic 动态分辨率](https://dev.epicgames.com/documentation/en-us/unreal-engine/dynamic-resolution-in-unreal-engine) · [Epic 控制台参数](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-console-variables-reference?application_version=5.9) · [PBRT 4e](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [Rath 等](https://graphics.cg.uni-saarland.de/publications/rath-sig2022.html) · [旧版完整漫射扩展轮盘](bistro-render-graph-timing.md#在完整漫反射扩展之前抽样)
+
+使用同一灯桥镇隔离存档、RTX 4090、Vulkan 621.47、原生 1920 × 1080 DLAA、ReSTIR DI + ReSTIR GI、SIGMA、双路 REBLUR、反射粗糙度上限 0.85。冻结游戏逻辑时钟并锁定相机方向。从 `x=8.45349` 静止出发，沿 X 走到 `11.30349`，原路退回。相机按帧号推进，静止远端、靠近、贴窗、退远、恢复分别采 120、120、180、120、180 帧。截图安排在相同位置，剔除各截图帧及其后 5 帧的时间样本。客户端帧间隔与 GPU 提交时间分别统计。
+
+第一版只裁直穿薄片的漫射路径。灯桥镇地形材质用定向开放界面，贴窗仍约 48 FPS，图像和原图仅有重复噪声差。接入开放界面的漫射估计后，60 档的贴窗均值为 59.25 FPS，客户端 P95 为 20.78 ms。将零预算提前到嵌入积分入口后，同机位开启 60 档约 64.24 FPS、客户端 P95 17.98 ms，70 档为 67.50 FPS、P95 16.30 ms。初版覆盖阈值从 1/64 开始，在 1/8 时满额。70 档退远以后仍保留约一半的缩减量。带回退的恢复探测版本在相同覆盖阈值下复测，贴窗 60 档为 60.64 FPS、P95 20.24 ms，70 档为 67.80 FPS、P95 16.12 ms。仅调整帧时反馈无法确保玻璃面积下降后释放全部局部预算，因此增加同帧覆盖门槛。
+
+同帧覆盖测试使用同一构建。测试入口从 F7 的控件读取每轮的开关和目标值。60 与 70 是帧时反馈的输入，GPU 的基础预算分别约为 16.42 ms 和 14.04 ms，包含给客户端预留的 0.25 ms。两档共享覆盖门槛和最低质量。同帧后侧队列实测起点 25.50%、靠近时 63.92%、贴窗 63.23%、退远 25.50%。退远时，即使 70 档的宿主仍在请求降低质量，覆盖门槛也已恢复完整续追。用于核对覆盖率的队列读回只存在于诊断构建，发生在被剔除的截图帧。
+
+| 路段 | 关闭 FPS / P95 ms | 目标 60 FPS / P95 ms | 目标 70 FPS / P95 ms |
+| --- | ---: | ---: | ---: |
+| 远端 | 71.85 / 14.99 | 72.04 / 14.68 | 74.01 / 14.44 |
+| 靠近 | 54.57 / 24.25 | 63.07 / 20.25 | 70.16 / 15.71 |
+| 贴窗 | 48.30 / 21.99 | 60.05 / 20.09 | 67.43 / 16.32 |
+| 退远 | 59.75 / 20.69 | 68.60 / 18.15 | 70.81 / 16.13 |
+| 恢复 | 72.74 / 15.28 | 73.04 / 14.70 | 70.60 / 15.80 |
+
+表内 P95 为客户端帧间隔，贴窗的 GPU 均值 / P95 分别为 20.51 / 21.24、16.46 / 19.67、14.64 / 15.66 ms。两个自适应目标在贴窗采样段均已用尽可缩减的漫射预算，不能把这段两档的耗时差直接归因于设置；两档在靠近和离开时的响应过程可不同。60 档在这轮达到平均目标，贴窗 P95 超过 16.67 ms。70 档的贴窗 P95 低于 16.67 ms，仍高于 70 FPS 对应的 14.29 ms。驱动报告远端恢复段显存为 3093、3096、3096 MiB。本轮拆分 GPU 整帧和客户端帧间隔，没有记录阶段耗时或逐条阴影查询、路径数量。
+
+同位置 PNG 显示玻璃倒影的灯边和几何轮廓仍清晰。近端青色搁板侧面、书架下方和阴影内的间接填光偏暗。退远后两档相对关闭组的逐通道 RGB8 平均绝对差均小于 0.10，P99 为 1。原始日志为 `artifact/lumenfold-settings-ui/window-diagnostic/near-glass-adaptive-*-r6-profile.log`。整图、局部、退远对照与 `results.json` 位于 `artifact/lumenfold-settings-ui/glass-adaptive/`。
+
+复测将顺序反过来，按 70、60、关闭执行，以核对首轮两个目标的差异。贴窗时关闭为 47.72 FPS、P95 22.42 ms，60 档为 66.79 FPS、P95 16.66 ms，70 档为 62.15 FPS、P95 20.21 ms。贴窗 GPU P95 为 21.75、15.80、19.47 ms。两档顺序反转，各轮都表现出相对关闭的收益；60 FPS 对应的 16.67 ms P95 只达到一次，70 FPS 对应的 14.29 ms 两轮均未达到。代码按同帧覆盖恢复的行为重复出现。复测日志为 `near-glass-adaptive-*-repeat-profile.log`，`results.json` 包含两轮的全部路段。
+
+Lumenfold 的时序恢复、失败回退和场景资格测试，以及 Tileink 的设置范围和历史兼容性测试均在 release 下单线程通过。DX12 自动加载 Agility 620，在 `glass_refracted_receiver_motion` 的原生 1080p 输出上复测关闭和最大缩减，两次均通过。关闭图和已跟踪的 DX12 ReSTIR GI PNG 像素一致。与既有 DX12 图及 Cycles 8192 SPP 参考核对了接收面的几何接缝和灯区，最大缩减下仍有预期的间接亮度变化。运行 `rustfmt` 和 release Clippy 检查，网站双语文档通过 MDX 解析。灯桥镇的原生客户端性能来自 Vulkan，同一路线未在 DX12 客户端运行。
+
+移除诊断插桩后，用 release DLL 和匹配的 JAR 再跑同路线的 60 档，关闭外部 GPU 性能采集开关，验证功能自己的计时能正常生效。贴窗 67.21 FPS、P95 16.28 ms，退远后 73.22 FPS、P95 14.74 ms。该轮是发布构建验证，独立于前两轮交替对照。日志为 `near-glass-adaptive-60-production.log`。

@@ -102,7 +102,8 @@ float3 hy_plane_irradiance(float3 pos,uint2 id,HySurface m,float4 plane,uint see
 // for probes that average only the samples that chose diffuse. Mirrors
 // instead count all draws, including the zero diffuse of a specular draw.
 float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
-                 out bool sampledDiffuse,out float3 irradiance,out float firstT,uint2 pixel=0u,float4 plane=0) {
+                 out bool sampledDiffuse,out float3 irradiance,out float firstT,uint2 pixel=0u,
+                 float4 plane=0,uint diffuseLimit=~0u) {
     firstT=HY_INF;
     sampledDiffuse=false;
     irradiance=0;
@@ -126,6 +127,9 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
     // The optional final turn only connects a delta lobe to emission.
     // No scattered radiance is evaluated beyond the ordinary limit.
     [loop]for(uint j=0u;j<=limit;++j){
+#if HY_ADAPTIVE_GLASS
+        if(sampledDiffuse && j>=diffuseLimit)break;
+#endif
         float nv=saturate(dot(m.n,v));
         float3 d=hy_diffuse(m);
         float3 t=0;
@@ -156,6 +160,12 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
         float3 direction;
         bool transmitted=false,visibleEmitter=false;
         if(pick<pd){
+#if HY_ADAPTIVE_GLASS
+            if(j==0u && diffuseLimit==0u){
+                sampledDiffuse=true;
+                return 0;
+            }
+#endif
             direction=hy_cone(m.n,sqrt(1-xi.y),xi.x);
             if(reflectedBase && j==0u) {
                 float vh=dot(hy_unit(v+direction,m.n),direction);

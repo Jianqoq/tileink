@@ -60,6 +60,8 @@ title: 独立采样
 
 可通过 `hybrid::Settings::adaptive_screen_probes` 选择实验性的自适应屏幕探针，默认关闭。Beauty 视图同时启用 Split RC 和漫射 NRD 时才生效。符合几何与采样条件的部分像素从区间重建漫射间接光，缺少区间数据时取两个真实探针的平均。稀有的强光样本可能在运动中形成局部亮斑。用 `report().adaptive_screen_probes` 确认当前帧是否启用，切换时会重新累积时域历史。
 
+启用逐像素 GI 和玻璃后接收面的 REBLUR 引导时，宿主可用 `hybrid::Settings::glass_diffuse_reduction` 缩短薄片或开放折射界面后的漫射续追。默认关闭。玻璃覆盖较大时可减少窗后的间接填光，直接阴影和反射继续按常规处理。玻璃覆盖下降后恢复完整续追。Lumenfold 会根据已完成帧的 GPU 时间调节该参数。
+
 用 `ViewMode::AmbientOcclusion` 查看局部遮蔽。GTAO 默认在 5×5 邻域交错采样，只合并法线与平面相符的遮蔽值。将 `filters.ao.radius` 设为 0 可查看原始遮蔽，将 `occlusion.radius` 设为 0 可关闭 GTAO。用 `ViewMode::Indirect` 检查按接收面插值的间接光。
 
 `restir_gi` 可选用本机 RTXDI SDK 的 ReSTIR GI 预览替代漫反射级联。默认使用 Split RC。启用时需要将 `TILEINK_RTXDI_INCLUDE` 指向外部 SDK 的 Include 目录，并可设置反弹、历史与邻域预算。可启用 `RestirGi::continuation_roulette`，减少多段候选的续追射线。更少的续追样本可能增加间接光的方差，此选项默认关闭。
