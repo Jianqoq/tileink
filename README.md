@@ -16,6 +16,16 @@ Successful Vulkan pipeline cache hits and cold pipeline creation are silent; cre
 
 Only one GPU backend feature may be enabled in a build. The native renderer owns its context, GPU resources, output textures, and submission receipts. `NativeContextOptions` can select a physical adapter and require API validation.
 
+## Install
+
+Add Tileink with `cargo add tileink@0.2`. The default feature is DX12. For Vulkan or
+Metal, disable default features and enable the backend you use.
+
+Tileink ships the same [pinned COSMIC Text source](https://github.com/Jianqoq/tileink/tree/main/third_party/cosmic-text)
+in Git and on crates.io. The registry dependency is `tileink-cosmic-text`.
+Applications sharing text buffers with Tileink should use Tileink's re-exported
+text types or depend on the same snapshot.
+
 ## Render an image
 
 ```rust

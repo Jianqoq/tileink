@@ -1,10 +1,11 @@
 [workspace]
 resolver = "3"
-members = []
+members = ["third_party/cosmic-text"]
+default-members = ["."]
 
 [package]
 name = "tileink"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 description = "Tile-based GPU-compute 2D renderer with immediate and transactional retained scene APIs"
 license = "MIT OR Apache-2.0"
@@ -42,7 +43,7 @@ usvg = "0.51.0"
 rustc-hash = "2.1.5"
 png = "0.18.1"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "webp"] }
-cosmic-text = { git = "https://github.com/pop-os/cosmic-text.git", rev = "f9a7e68750a19b0128723791143f7851954b8fa8" }
+cosmic-text = { package = "tileink-cosmic-text", version = "=0.19.0", path = "third_party/cosmic-text" }
 unicode-segmentation = "1.14.0"
 swash = "0.2.11"
 
