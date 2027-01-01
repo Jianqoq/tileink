@@ -64,7 +64,16 @@ TiScatter ti_sample_lobe(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
         x.dir=normalize(l.t*disk.x+l.b*disk.y+l.n*((x.through!=0u?-1:1)*sqrt(saturate(1-u.x))));
         if(dot(x.dir,g)*(x.through==0u?1:-1)<=0)return (TiScatter)0;
         x.spread=1;
+#if TI_SAMPLE_GLASS_WEIGHT
+        float single,broad;
+        x.pdf=ti_bsdf_pdf_parts(l,view,x.dir,g,single,broad);
+        if(reflectionProposal==0){
+            x.glass_part=ti_glass_residual_part;
+            x.glass_part_pdf=tail*broad;
+        }
+#else
         x.pdf=ti_bsdf_pdf(l,view,x.dir,g);
+#endif
         return x;
     }
     float choice=rough_only?choices.x:(choices.x-tail)/(1-tail);
@@ -135,6 +144,14 @@ TiScatter ti_sample_lobe(TiLobes l,float3 g,float3 view,float2 u,float2 choices,
     }
     // Shading normals cannot turn reflection into transmission.
     if(dot(x.dir,g)*(x.through==0u?1:-1)<=0)return (TiScatter)0;
+#if TI_SAMPLE_GLASS_WEIGHT
+    if(x.delta==0 && glass && reflectionProposal==0){
+        float single,broad;
+        x.pdf=ti_bsdf_pdf_parts(l,view,x.dir,g,single,broad);
+        x.glass_part=ti_glass_single_part;
+        x.glass_part_pdf=(1-tail)*single;
+    }else
+#endif
     x.pdf=x.delta!=0u?ti_atom(l,view,top,x.through!=0u):ti_bsdf_pdf(l,view,x.dir,g);
     if(!(x.pdf>0 && isfinite(x.pdf)))return (TiScatter)0;
     return x;

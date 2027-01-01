@@ -24,6 +24,16 @@ bool ti_at_spread_votes(){uint2 n=ti_at_half_size();return AT_LIGHTS<=n.x*n.y;}
 uint ti_at_vote_addr(uint id){
     return ti_at_spread_votes()?ti_at_shapes()+16u*(id-1u):ti_at_bins()+4u*id;
 }
+#if TI_AT_STRIPED_VOTES
+// Partial integer histograms follow the approach discussed by Sakharnykh
+// (2015). See docs/native/experiments/rough-glass-path-profile.md.
+// The path queue is dead when feedback finishes. The neighborhood writes
+// only at even x/y, leaving the old queue words at odd x available.
+uint ti_at_stripe_addr(uint id,uint tile){
+    uint stripe=tile&(TI_AT_VOTE_STRIPES-1u);
+    return ti_at_pixel(uint2((stripe&~1u)+1u,id))+16u+4u*(stripe&1u);
+}
+#endif
 uint ti_at_seeds(){return ti_at_shapes()+AT_LIGHTS*16u;}
 uint ti_at_cells(){return min(4u*AT_LIGHTS,262144u);}
 uint ti_at_proxies(){return ti_at_seeds()+4u*ti_at_cells();}
@@ -50,6 +60,14 @@ uint ti_at_leader(uint key,uint record){return key&~(ti_at_width(record)-1u);}
 uint ti_at_run(uint first,uint width){return 2u*first+width;}
 uint ti_at_span(uint run){return run&(~run+1u);}
 uint ti_at_first(uint run){return (run&(run-1u))>>1u;}
+
+// Up to 128 emitters, a run fits in eight bits. The upper half of each
+// tile word can also carry the previous-frame PDF for the emitter at
+// that index, independently of the sorted sample in the lower half.
+bool ti_at_indexed_tile_mass(){return AT_LIGHTS<=128u;}
+uint ti_at_tile_run(uint entry){
+    return (entry>>8u)&(ti_at_indexed_tile_mass()?255u:0xffffffu);
+}
 // At most 2^20 sources. An unusually large ticket count escapes to the
 // original 24-bit count without rounding the selection probability.
 static const uint TI_AT_RUN_MASK=0x1fffffu;

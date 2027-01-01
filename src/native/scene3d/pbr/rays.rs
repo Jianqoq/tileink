@@ -885,9 +885,10 @@ impl Renderer3D {
         }
     }
 
-    /// Override the launch preference for compatible Local paths. Fused paths
-    /// default to compute. The two lighting passes that reuse RR camera hits
-    /// prefer ray generation when the device supports their padded extent.
+    /// Override the launch preference for compatible Local paths. Fused RR
+    /// paths default to compute. The two lighting passes that reuse RR camera
+    /// hits prefer ray generation when supported. Compatible raw DX12 paths
+    /// with standard dielectric media can trace in a single ray dispatch.
     pub fn set_path_entry(&mut self, entry: PathEntry) {
         self.path_entry = Some(entry);
         if let Some(viewport) = self.rays.as_mut() {

@@ -50,7 +50,13 @@ float3x4 ti_indexed_triangle(uint obj,uint prim,out float3 x,out float3 y,out fl
 #endif
     ids=TI_MESH(slot+1u).Load3(12u*prim);
     if(layout_info.w<0)slot+=2u;
+#if TI_TRANSLATION_ONLY_GEOMETRY
+    float3x4 world=float3x4(1,0,0,asfloat(objects.Load(16u*i+28u)),
+                            0,1,0,asfloat(objects.Load(16u*i+44u)),
+                            0,0,1,asfloat(objects.Load(16u*i+60u)));
+#else
     float3x4 world=float3x4(ti_table(objects,i+1u),ti_table(objects,i+2u),ti_table(objects,i+3u));
+#endif
     x=asfloat(TI_MESH(slot).Load3(stride*ids.x));
     y=asfloat(TI_MESH(slot).Load3(stride*ids.y));
     z=asfloat(TI_MESH(slot).Load3(stride*ids.z));
@@ -66,9 +72,16 @@ float3x4 ti_local_triangle(uint obj,uint prim,out float3 x,out float3 y,out floa
 void ti_triangle(uint obj,uint prim,out float3 a,out float3 b,out float3 c){
     float3 x,y,z;
     float3x4 world=ti_local_triangle(obj,prim,x,y,z);
+#if TI_TRANSLATION_ONLY_GEOMETRY
+    float3 translation=float3(world[0].w,world[1].w,world[2].w);
+    a=x+translation;
+    b=y+translation;
+    c=z+translation;
+#else
     a=mul(world,float4(x,1));
     b=mul(world,float4(y,1));
     c=mul(world,float4(z,1));
+#endif
 }
 
 // For traversal and replay form edges before adding the world translation.
@@ -79,6 +92,10 @@ void ti_indexed_edges(uint obj,uint prim,out float3 a,out float3 e,out float3 f,
     a=ti_rg_position(world,x);
     e=ti_rg_mul((float3x3)world,y-x);
     f=ti_rg_mul((float3x3)world,z-x);
+#elif TI_TRANSLATION_ONLY_GEOMETRY
+    a=x+float3(world[0].w,world[1].w,world[2].w);
+    e=y-x;
+    f=z-x;
 #else
     a=mul(world,float4(x,1));
     e=mul((float3x3)world,y-x);
@@ -263,9 +280,26 @@ float ti_coverage(uint obj,uint prim,float2 bary,bool binary){
 #elif TI_REUSE_GUIDES && !TI_REUSE_EDGES && TI_POINT_CUTOUTS && !defined(TI_NEE_EXCLUSIONS)
 #define TI_SURFACE_OFFSET 1
 #endif
+// In an untextured raw path, segment lighting needs the committed distance
+// and emitter MIS needs the primitive and barycentrics. Material evaluation
+// can anchor the continuation hit with the vertices it already loads.
+// Keep early geometry for differential propagation and guide consumers.
+// See the Falcor LoadShadingData comparison in rough-glass-path-profile.md.
+#if TI_FULL_PATH && (TI_LOCAL || TI_RAW_SINGLE_DISPATCH) && TI_STANDARD && TI_NO_MAPS && !TI_SIGNALS && !TI_RTXPT && \
+    !TI_PREPARE_GUIDES && !TI_REUSE_GUIDES && !TI_GUIDE_SUFFIX && !TI_GUIDING && !TI_PHOTONS && \
+    !TI_VCM && !TI_SHARC && !TI_POINT_PROGRAM && !TI_THIN_DIRECT && !TI_REUSE_EDGES && \
+    !TI_ORDERED_MATH && !defined(TI_REORDER_HIT) && !defined(__spirv__)
+#define TI_ANCHOR_IN_SHADING 1
+#if !TI_SURFACE_ONLY && !TI_OPEN_ONLY
+#define TI_SOLID_LAUNCH_BOUND 1
+#endif
+#endif
 // DXIL can keep the first triangle live until attribute interpolation.
 // On the single-dispatch SPIR-V path the extra live state costs more.
 struct TiHit{
+#if TI_SOLID_LAUNCH_BOUND
+    bool launch_interior;
+#endif
 #if TI_SURFACE_OFFSET
     float normal_offset;
 #endif
@@ -302,7 +336,11 @@ bool ti_off_plane(float3 n,float3 delta,float3 origin){
 #define ti_plane_edges ti_rg_plane
 #else
 float3 ti_plane_edges(float3x3 m,float3 x,float3 y,float3 z){
+#if TI_TRANSLATION_ONLY_GEOMETRY
+    return cross(y-x,z-x);
+#else
     return cross(mul(m,y-x),mul(m,z-x));
+#endif
 }
 #endif
 bool ti_split_edge(uint2 id,uint source,float3 delta,float3 origin){
@@ -372,10 +410,8 @@ bool ti_self(uint2 id,float2 uv,uint2 from_id,float3 delta,float3 origin,
            (to && all(abs(tail)<=max(end,tolerance)));
 #endif
 }
-// The sun/sky continuation has no medium, panel, mesh emitter or ray
-// differential that could consume geometry before material evaluation.
 #ifndef TI_RESOLVE_AT_MATERIAL
-#define TI_RESOLVE_AT_MATERIAL ((TI_LOCAL_CONE && TI_SINGLE_CUTOUT) || TI_DISTANT_PATH)
+#define TI_RESOLVE_AT_MATERIAL ((TI_LOCAL_CONE && TI_SINGLE_CUTOUT) || TI_DISTANT_PATH || TI_ANCHOR_IN_SHADING)
 #endif
 // The point-sampled open-surface path needs no hit plane until shading.
 // Resolve it with the vertex attributes to avoid decoding the triangle twice.
@@ -441,8 +477,7 @@ float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 directio
 #if !HY_SOFTWARE
 // Tileink builds triangle BLASes, including for posed cutouts. The flag
 // only skips procedural AABBs. Proceed still exposes every non-opaque
-// triangle for endpoint and coverage tests. Limit this specialization to
-// the measured DXIL surface kernels and shared-guide paths.
+// triangle for endpoint and coverage tests.
 #if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_DISTANT_PATH && !defined(__spirv__))
 #define TI_TRIANGLE_QUERY 1
 #define TI_PRIMITIVE_FLAGS RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
@@ -518,6 +553,33 @@ bool ti_trace_from(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,ui
         return true;
     }
 #endif
+#if TI_ANCHOR_IN_SHADING && defined(TI_OPAQUE_SCENE)
+    // Raw opaque continuations have no emitter endpoint or alpha coverage.
+    // Load candidate details only for the departure or enclosing solid.
+    // Keep the same contact rules as ti_query_segment.
+    if(!lens && !any_blocker && source.x!=~0u && target.x==~0u){
+        TI_RAY_QUERY(RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) solid;
+        solid.TraceRayInline(scene_as,0u,mask,ray);
+        while(solid.Proceed()){
+            uint obj=TI_CANDIDATE_OBJECT(solid);
+            if(obj==source.x){
+                uint prim=TI_CANDIDATE_TRIANGLE(solid);
+                if(prim==source.y)continue;
+                if(ti_source_edge(uint2(obj,prim),source.y,d*solid.CandidateTriangleRayT(),o,departure))continue;
+            }else if(obj==enclosing){
+                uint prim=TI_CANDIDATE_TRIANGLE(solid);
+                if(ti_inward_contact(uint2(obj,prim),o,d,solid.CandidateTriangleRayT()))continue;
+            }
+            solid.CommitNonOpaqueTriangleHit();
+        }
+        if(solid.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
+        h.obj=TI_COMMITTED_OBJECT(solid);
+        h.prim=TI_COMMITTED_TRIANGLE(solid);
+        h.t=solid.CommittedRayT();
+        h.uv=solid.CommittedTriangleBarycentrics();
+        return true;
+    }
+#endif
     TI_RAY_QUERY(TI_PRIMITIVE_FLAGS) q;
     ti_query_segment(q,ray,mask,source,enclosing,departure,any_blocker,target);
     if(q.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return false;
@@ -566,9 +628,10 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
     // Candidate order is unspecified. Accumulate the product, committing
     // only at full occlusion. BLAS flags forbid duplicate primitive visits.
     // All triangles are exposed as candidates for the endpoint tests.
-    // For opaque DXIL surface paths the result is final at the first
-    // accepted candidate. No committed hit or continuation is needed.
-#if TI_DISTANT_PATH && defined(TI_OPAQUE_SCENE) && !defined(__spirv__)
+    // Opaque DXIL paths without thin-sheet shadows can return on the
+    // first accepted blocker. No committed hit or continuation is needed.
+    // See DXR's CommitNonOpaqueTriangleHit semantics and the rough-glass profile.
+#if (TI_DISTANT_PATH || (TI_FULL_PATH && !TI_THIN_DIRECT)) && defined(TI_OPAQUE_SCENE) && !defined(__spirv__)
 #define TI_BINARY_SEGMENT 1
 #else
     float tr=1.0f;
@@ -580,12 +643,17 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
         if(q.CandidateType()==CANDIDATE_NON_OPAQUE_TRIANGLE)
 #endif
         {
-            uint2 id=uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q));
+            uint obj=TI_CANDIDATE_OBJECT(q);
             float t=q.CandidateTriangleRayT();
             if(!scattering && (t<=lo||t>=hi))continue;
 #if TI_NEE_EXCLUSIONS
-            if(direct_light && (asuint(ti_table(objects,5u+id.x*5u).y)&0x80000000u)!=0u)continue;
+            if(direct_light && (asuint(ti_table(objects,5u+obj*5u).y)&0x80000000u)!=0u)continue;
 #endif
+#if TI_BINARY_SEGMENT && TI_FULL_PATH && !TI_THIN_DIRECT
+            // The endpoint tests cannot reject a hit on a third object.
+            if(obj!=from_id.x && obj!=to_id.x)return 0.0f;
+#endif
+            uint2 id=uint2(obj,TI_CANDIDATE_TRIANGLE(q));
             float2 uv=q.CandidateTriangleBarycentrics();
             if(ti_self(id,uv,from_id,t*v,a,to_id,(hi-t)*v,a+hi*v,departure))continue;
 #if TI_THIN_DIRECT

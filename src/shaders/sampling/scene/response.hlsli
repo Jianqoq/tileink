@@ -15,7 +15,13 @@ float ti_reflection_kernel(float3 v,float3 d,float2 alpha,bool atom){
     if(atom)return alpha.y==0 && dot(reflect(-v,float3(0,0,1)),d)>0.999999f?1:0;
     return ti_vndf_pdf(v,normalize(v+d),alpha)*ti_smith_exit(d,alpha);
 }
-float3 ti_albedo(float mu,float alpha){
+float3 ti_albedo(float mu,float alpha,uint profile=0){
+#if TI_ALBEDO_PROFILE
+    float x=saturate(mu)*32;
+    uint i=min(uint(x),31u);
+    uint k=profile+i;
+    return lerp(asfloat(TI_RAW(k).xyz),asfloat(TI_RAW(k+1u).xyz),x-i);
+#else
     float2 xy=saturate(float2(mu,sqrt(alpha)))*32;
     uint2 ij=min(uint2(xy),31u);
     float2 f=xy-ij;
@@ -27,13 +33,14 @@ float3 ti_albedo(float mu,float alpha){
     return lerp(lerp(asfloat(TI_RAW(k).xyz),asfloat(TI_RAW(k+1u).xyz),f.x),
                 lerp(asfloat(TI_RAW(k+33u).xyz),asfloat(TI_RAW(k+34u).xyz),f.x),f.y);
 #endif
+#endif
 }
 // Kulla-Conty missing-energy lobe, cosine included. The product of
 // directional losses makes the correction reciprocal. No highlight clamp.
 // Both base lobes share the directional albedo, including its LUT taps.
-float ti_multiple_energy(float3 e,float mu,float alpha){
+float ti_multiple_energy(float3 e,float mu,float alpha,uint profile=0){
     if(alpha<=0||e.z>=0.99999f)return 0;
-    float loss=(1-e.x)*(1-ti_albedo(mu,alpha).x)/(1-e.z);
+    float loss=(1-e.x)*(1-ti_albedo(mu,alpha,profile).x)/(1-e.z);
     return 0.31830988618f*mu*loss*e.z;
 }
 float3 ti_multiple(float energy,float average,float3 favg){
@@ -47,6 +54,24 @@ float ti_glass_multiple(TiLobes l,float d,float alpha){
     return l.residual*(d<0?b.y:b.x)*abs(d)*0.31830988618f;
 }
 #endif
+#if TI_SAMPLE_GLASS_WEIGHT
+// Walter et al. (2007) and Heitz (2018): the BTDF and its VNDF proposal
+// share the unmasked Fresnel and direction Jacobian. The residual is a
+// separate positive term and uses its own conditional proposal.
+float3 ti_sampled_glass_weight(float4 m[16],TiLobes l,TiScatter scatter){
+    if(scatter.glass_part_pdf<=0)return 0;
+    float3 d=ti_local(l,scatter.dir);
+    float3 base=saturate(m[0].rgb);
+    bool relative=(uint(m[1].w)&TI_GLASS_BSDF)!=0u;
+    if(scatter.glass_part==ti_glass_single_part){
+        float3 tint=d.z<0 ? base*(relative?1:l.eta*l.eta) : 1;
+        return tint*(ti_smith_exit(d,l.alpha)/(1-l.tail.x));
+    }
+    float3 tint=d.z<0?base:1;
+    if(d.z<0 && relative)tint/=l.eta*l.eta;
+    return ti_glass_multiple(l,d.z,sqrt(l.alpha.x*l.alpha.y))*tint/scatter.glass_part_pdf;
+}
+#endif
 float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool atom,out float3 matte){
     matte=0;
     float3 v=ti_local_view(l,view),d=ti_local(l,dir);
@@ -55,9 +80,14 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
     float3 spec=saturate(m[4].rgb*m[4].w);
     float z;
     float alpha=sqrt(l.alpha.x*l.alpha.y);
+#if TI_ALBEDO_PROFILE
+    uint profile=asuint(m[11].x);
+#else
+    const uint profile=0;
+#endif
     // Pure transmission has no opaque directional albedo to integrate.
     float3 e=0;
-    [branch]if(trans<1 || metal>0)e=ti_albedo(v.z,alpha);
+    [branch]if(trans<1 || metal>0)e=ti_albedo(v.z,alpha,profile);
     float f0=ti_glass_fresnel(1,l.eta,z);
     float3 avg=l.eta==1?0:spec*(f0+(1-f0)/21);
     // Scale the integrated dielectric Fresnel between F0 and grazing for
@@ -71,6 +101,7 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
     float back=saturate(m[10].w);
     float3 response=0;
     if(dot(g,dir)>0){
+#if !TI_ALBEDO_PROFILE
         if(l.coat>0){
             float3 n=l.coat_n,t=ti_axis(n),b=cross(n,t);
             response+=l.coat*ti_reflection_kernel(float3(dot(t,view),dot(b,view),dot(n,view)),
@@ -80,6 +111,7 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
                 response+=l.coat*ti_multiple(ti_multiple_energy(coat_e,dot(n,dir),l.coat_alpha),coat_e.z,1);
             }
         }
+#endif
         if(d.z<=0)return response;
         float3 h=normalize(v+d);
         float vh=saturate(dot(v,h));
@@ -88,7 +120,7 @@ float3 ti_response(float4 m[16],TiLobes l,float3 g,float3 view,float3 dir,bool a
         float3 mirror=body*metal*metal_rgb+opaque*spec*ti_glass_fresnel(vh,l.eta,z)+l.glass*f;
         response+=mirror*ti_reflection_kernel(v,d,l.alpha,atom);
         if(!atom){
-            float energy=ti_multiple_energy(e,d.z,alpha);
+            float energy=ti_multiple_energy(e,d.z,alpha,profile);
             response+=body*metal*ti_multiple(energy,e.z,base+(1-base)/21);
             response+=opaque*ti_multiple(energy,e.z,avg);
             matte=diffuse*(1-back)*d.z*0.31830988618f;

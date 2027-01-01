@@ -27,15 +27,25 @@ float3 ti_mesh_emission(TiHit h,float3 dir,float pdf,bool atom,float3 receiver,f
     return 0;
 #else
     uint4 info=TI_RAW(1);
-    uint block=h.obj>>6u;
-    // The tail contains ranges, not masks. Guard its boundary before indexing.
-    if(block>=info.w)return 0;
-    uint4 page=TI_RAW(info.z+block);
-    uint2 half_page=(h.obj&32u)!=0u?page.yw:page.xz;
-    uint bit=1u<<(h.obj&31u);
-    if((half_page.x&bit)==0u)return 0;
-    uint rank=countbits(half_page.x&(bit-1u));
-    uint2 range=TI_RAW(info.z+half_page.y+rank).xy;
+    uint2 range;
+#if TI_RAW_SINGLE_DISPATCH
+    // A single registered mesh needs no page or rank lookup.
+    if((info.w&0x80000000u)!=0u){
+        if(h.obj!=(info.w&0x7fffffffu))return 0;
+        range=uint2(info.z&65535u,info.z>>16u);
+    }else
+#endif
+    {
+        uint block=h.obj>>6u;
+        // The tail contains ranges, not masks. Guard its boundary before indexing.
+        if(block>=info.w)return 0;
+        uint4 page=TI_RAW(info.z+block);
+        uint2 half_page=(h.obj&32u)!=0u?page.yw:page.xz;
+        uint bit=1u<<(h.obj&31u);
+        if((half_page.x&bit)==0u)return 0;
+        uint rank=countbits(half_page.x&(bit-1u));
+        range=TI_RAW(info.z+half_page.y+rank).xy;
+    }
     if(h.prim>=range.y)return 0;
     registered=true;
     uint k=range.x+h.prim;
@@ -408,6 +418,9 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
     uint localDraws=ti_at_slots!=0u?ti_at_slots-spatialDraws:0u;
 #endif
     uint multiplicity=0;
+#if TI_PREPARED_NEE_PDF
+    TiNeePdfView pdf_view=ti_prepare_nee_pdf(lobes,view);
+#endif
     [loop]for(uint j=0u;j<draws;++j){
         // Choose the stratum by integer index. Float rounding at a boundary
         // must never change which PDF or draw count belongs to a sample.
@@ -432,7 +445,11 @@ TiConnection ti_propose_at(TiHit h,bool volume,bool transmit,uint2 p,uint depth,
         // A bright lamp outside a narrow reflection lobe can be a poor
         // proposal. The BSDF density is only a proxy here. Preserve support
         // even when this direction has zero continuation probability.
+#if TI_PREPARED_NEE_PDF
+        float response=volume?1.0f:ti_nee_pdf(lobes,view,ray.direction,h.normal,pdf_view);
+#else
         float response=volume?1.0f:ti_bsdf_pdf(lobes,view,ray.direction,h.normal);
+#endif
         float peak=max(ray.emission.x,max(ray.emission.y,ray.emission.z));
         float score=peak*ray.cone*candidate.weight*solid*max(1e-4f,response);
         score=clamp(score,1e-20f,1e30f);

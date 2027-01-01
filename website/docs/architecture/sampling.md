@@ -133,6 +133,8 @@ DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。�
 
 在 1 SPP 的 Path 中，独立准备 RR 相机引导并通过 Local 队列执行 NEE-AT 时，兼容设备默认用 RayGen 发射首段和续段光照。相机引导仍用 Compute。尺寸检查包含边缘补齐的区块。调用 `renderer.set_path_entry(pbr::PathEntry::Compute)` 可让两段都使用 Compute。不同入口可能有浮点舍入差异。
 
+符合条件的 DX12 原始 1 SPP Path 可用一次 RayGen 追完整条玻璃路径。标准无贴图材质、无 alpha 裁切、无体散射场景可省去续段队列。相机和各次反弹沿用原采样。显式请求 Compute 可以使用原有分段入口。
+
 每条继续追踪的光路只入队一次。对使用独立 RR 引导、全像素单采样、网格灯和分区天空的兼容路径，首段将待追踪的光线入队。续段 RayGen 查询交点，未命中时计算天空贡献，命中时把同一交点交给 ClosestHit。SER 使用下一次是否终止的提示。ClosestHit 负责材质求值、NEE-AT、阴影和下一条光线，后续反弹无需重新入队。采样数和反弹上限保持不变。
 
 命中分发随设备能力自动选择。DX12 需要 DXR 1.2、SM 6.9、硬件重排和兼容的 DXC。Vulkan 需要启用 `VK_EXT_ray_tracing_invocation_reorder` 特性。缺少支持时，或者场景需要体积自由程、解析灯相交等额外状态时，沿用兼容的内联求交路径。不同着色器入口的浮点舍入可能使后续自适应选灯结果不同。

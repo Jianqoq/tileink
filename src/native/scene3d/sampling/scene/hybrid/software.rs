@@ -218,6 +218,8 @@ fn input(mesh: &Mesh, source: &Source) -> Result<MeshInput> {
     Ok(MeshInput {
         local_bounds: mesh.bounds.extents().map(glam::Vec3::from),
         emitter_bounds: mesh.emitter_bounds.clone(),
+        #[cfg(feature = "dx12")]
+        closed_box_faces: None,
         geometry: mesh.exact()?,
         vertices: mesh.vertices as u32,
         indices: mesh.count,

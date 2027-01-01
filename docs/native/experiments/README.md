@@ -26,6 +26,7 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | Lumenfold 庭院颗粒、NRD 信号及 Split RC、ReSTIR GI、NRC、ORCA + SHaRC | [庭院噪声分路和间接光测试](lumenfold-hybrid-noise.md) |
 | 灯桥镇与 Bistro 的逐项帧时反馈、移动画质 | [混合光追自适应画质](adaptive-render-quality.md) |
 | 灯桥镇近窗漫射续追及 Falcor 同配置玻璃对照 | [窗后光路复用率和帧时](rear-transmission-gi-reuse.md) |
+| DX12 粗玻璃全路径与 Falcor | [候选、材质和遮挡的分段计时](rough-glass-path-profile.md) · [单次 RayGen 配对复测](rough-glass-path-profile.md#在续追前生成散射方向随机数) |
 | 全路径纯网格灯候选求值 | [双后端三角形发光体变体](bistro-nee-at.md#纯三角形发光体的候选求值) |
 | Bistro、3D 画质修复前后 GPU 帧时、混合光追描述符容量 | [同回放短测与修复](bistro-snapshot-cost.md) |
 | Bistro 全路径因薄玻璃透光修复增加了多少查询和着色 | [薄片重查与着色的实际频率](bistro-snapshot-cost.md#薄片重查与着色的实际频率)。双后端事件计数、Nsight 采集限制和精确路径性能试验。 |

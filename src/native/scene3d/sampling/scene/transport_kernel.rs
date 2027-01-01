@@ -124,6 +124,12 @@ pub(super) struct Features {
     pub volume: bool,
     pub open_only: bool,
     pub single_solid: bool,
+    pub glass_profile: bool,
+    pub albedo_profile: bool,
+    pub compact_path_materials: bool,
+    pub translation_only_geometry: bool,
+    pub raw_vertex_keys: bool,
+    pub sealed_receiver_faces: u8,
     pub standard: bool,
     pub base_map_only: bool,
     pub linear_maps: bool,
@@ -285,6 +291,35 @@ impl Features {
             && !self.fused_surface_path()
             && (self.frame_cache.is_none()
                 || (self.nee_feedback && self.volume && self.rtxpt && self.local_single))
+    }
+
+    #[cfg(feature = "dx12")]
+    pub(super) fn can_keep_raw_paths(self, layout: Layout, no_scattering: bool) -> bool {
+        // Keep the measured single-sample surface and dielectric path in one
+        // RayGen. Free flight, texture footprints and separate outputs retain
+        // their existing scheduling.
+        self.uses_local_queue()
+            && self.local_single
+            && self.signals == Signals::Color
+            && self.standard
+            && self.area_only
+            && self.volume
+            && no_scattering
+            && self.frame_cache.is_none()
+            && self.point_program.is_none()
+            && !layout.software
+            && !layout.opacity
+            && layout.pages == 0
+            && !self.rtxpt
+            && !self.nrc
+            && !self.layers
+            && !self.guided
+            && !self.prepare_guides
+            && !self.film_single
+            && !self.thin_direct
+            && !self.adaptive
+            && !self.compact
+            && !self.photons
     }
 
     // The guide pass owns one NEE scratch record per pixel. Only the
@@ -627,6 +662,12 @@ pub(super) fn kernel(
         volume,
         open_only,
         single_solid,
+        glass_profile,
+        albedo_profile,
+        compact_path_materials,
+        translation_only_geometry,
+        raw_vertex_keys,
+        sealed_receiver_faces,
         standard,
         base_map_only,
         linear_maps,
@@ -672,8 +713,11 @@ pub(super) fn kernel(
     let fused = fused && integrate;
     // A fused view may use RayGen. Its sparse update has no image output
     // to bind to the RayGen launch and must keep the buffer-only dispatch.
-    let raygen =
-        !sharc_update && (fused || (queued && prepare_guides)) && entry == PathEntry::RayGeneration;
+    let raw_single_dispatch =
+        !queued && !fused && pass == Pass::Integrate && entry == PathEntry::RayGeneration;
+    let raygen = !sharc_update
+        && (raw_single_dispatch || fused || (queued && prepare_guides))
+        && entry == PathEntry::RayGeneration;
     let hit = queued && raygen && hit_resume && features.can_queue_rays(layout);
     let reorder = raygen && pass == Pass::LocalResume && reorder_resume;
     if pass == Pass::LocalResume && !queued {
@@ -936,7 +980,7 @@ pub(super) fn kernel(
     if simple_lobes {
         specialization.push_str("#define TI_SIMPLE_LOBES 1\n");
     }
-    if no_scattering {
+    if no_scattering || raw_single_dispatch {
         specialization.push_str("#define TI_NO_SCATTERING 1\n");
     }
     if rtxpt && scattering_guides {
@@ -1061,6 +1105,32 @@ pub(super) fn kernel(
     }
     if cdf_tree {
         specialization.push_str("#define TI_CDF_TREE 1\n");
+    }
+    specialization.push_str("#define TI_FULL_PATH 1\n");
+    if raw_single_dispatch {
+        specialization.push_str("#define TI_RAW_SINGLE_DISPATCH 1\n");
+        if raw_vertex_keys {
+            specialization.push_str("#define TI_RAW_VERTEX_KEYS 1\n");
+        }
+        if glass_profile {
+            specialization.push_str("#define TI_GLASS_PROFILE 1\n");
+        }
+        if albedo_profile {
+            specialization.push_str("#define TI_ALBEDO_PROFILE 1\n");
+        }
+        if compact_path_materials {
+            specialization.push_str("#define TI_COMPACT_PATH_MATERIALS 1\n");
+        }
+        if translation_only_geometry {
+            specialization.push_str("#define TI_TRANSLATION_ONLY_GEOMETRY 1\n");
+        }
+        if sealed_receiver_faces != 0 {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                specialization,
+                "#define TI_SEALED_RECEIVER_FACES {sealed_receiver_faces}u"
+            );
+        }
     }
     let header = resident::routed_prelude(
         ROUTES,
@@ -1245,6 +1315,12 @@ mod tests {
             volume: true,
             open_only: false,
             single_solid: false,
+            glass_profile: false,
+            albedo_profile: false,
+            compact_path_materials: false,
+            translation_only_geometry: false,
+            raw_vertex_keys: false,
+            sealed_receiver_faces: 0,
             standalone: false,
             fused: false,
             entry: PathEntry::Compute,
@@ -1950,6 +2026,77 @@ mod tests {
         f.plan_local_queue(api, layout, local_grid(size), u32::MAX)
             .unwrap();
         (layout, f)
+    }
+
+    #[cfg(feature = "dx12")]
+    #[test]
+    fn raw_single_dispatch_preserves_queue_fallbacks() {
+        use crate::native::runtime::program_shader::KernelExecution;
+        let size = [83, 47];
+        let (layout, _) = cutout_fixture(NativeBackend::Dx12, Signals::Color, size);
+        let layout = Layout {
+            opacity: false,
+            masks: 0,
+            pages: 0,
+            ..layout
+        };
+        let queued = Features {
+            adaptive: false,
+            area_only: true,
+            guided: false,
+            local_rows: 1,
+            local_single: true,
+            photons: false,
+            progressive: false,
+            rtxpt: false,
+            signals: Signals::Color,
+            standard: true,
+            ..full_features()
+        };
+        assert!(queued.can_keep_raw_paths(layout, true));
+        assert!(!queued.can_keep_raw_paths(
+            Layout {
+                opacity: true,
+                ..layout
+            },
+            true
+        ));
+        assert!(!queued.can_keep_raw_paths(Layout { pages: 1, ..layout }, true));
+        assert!(!queued.can_keep_raw_paths(layout, false));
+        assert!(
+            !Features {
+                local_single: false,
+                ..queued
+            }
+            .can_keep_raw_paths(layout, true)
+        );
+        assert!(
+            !Features {
+                rtxpt: true,
+                ..queued
+            }
+            .can_keep_raw_paths(layout, true)
+        );
+        let single = Features {
+            local_rows: 0,
+            entry: PathEntry::RayGeneration,
+            ..queued
+        };
+        assert!(!single.uses_local_queue());
+        let pipeline = kernel(size, layout, single, Pass::Integrate).unwrap();
+        let pass = &pipeline.passes[0];
+        let crate::shared::shader::ShaderKernelCode::Source { execution, .. } = &pass.kernel.code
+        else {
+            panic!("missing raw RayGen source");
+        };
+        assert_eq!(*execution, KernelExecution::RayGeneration);
+        assert!(
+            !pass
+                .kernel
+                .bindings
+                .iter()
+                .any(|binding| binding.name == "path_state")
+        );
     }
 
     #[test]
@@ -2812,6 +2959,45 @@ mod tests {
     }
 
     #[test]
+    fn solid_launch_bound_keeps_edges_and_extreme_scales_on_the_full_path() {
+        let Some(ctx) = context() else { return };
+        let d = super::super::super::SamplingDevice::new(&ctx);
+        let size = [8, 1];
+        let shader = resident::build(
+            size,
+            &[],
+            concat!(
+                "#define TI_SOLID_LAUNCH_BOUND 1\n",
+                include_str!("../../../../shaders/sampling/scene/launch_offset.hlsli")
+            ),
+            "",
+            "if(any(p>=settings.region.xy))return;
+             float3 e=float3(1,0,0),f=float3(0,1,0);
+             float3 w=float3(0.5f,0.25f,0.25f),position=float3(0,0,1);
+             if(p.x==1u)w=float3(0.75f,1e-8f,0.25f); // Near the side.
+             if(p.x==2u)f=float3(1,1e-7f,0); // Sliver.
+             if(p.x==3u)position.z=1e8f; // Large translation.
+             if(p.x==4u)f=e; // Degenerate triangle.
+             if(p.x==5u)position.z=1e-20f; // Squared radius underflows.
+             if(p.x==6u)f=-f; // Opposite winding.
+             if(p.x==7u)w=float3(2.98023224e-8f,0.5f,0.49999997f); // Across the diagonal.
+             bool use_offset=ti_solid_launch_interior(position,w,e,f,cross(e,f));
+             TI_STORE(p,float4(use_offset?1.0f:0.0f,0,0,1));
+             }",
+        )
+        .unwrap();
+        let output = resident::texture(&d, size).unwrap();
+        resident::step(&d, &shader, &resident::params(size), &[], &output)
+            .unwrap()
+            .wait()
+            .unwrap();
+        let values = d.read_f32(&output).unwrap();
+        for (value, expected) in values.iter().zip([1., 0., 0., 0., 0., 0., 1., 0.]) {
+            assert_eq!(value[0], expected);
+        }
+    }
+
+    #[test]
     fn incident_reflection_stays_inside_a_touching_shell() {
         let Some(ctx) = context() else { return };
         let d = super::super::super::SamplingDevice::new(&ctx);
@@ -3108,6 +3294,75 @@ mod tests {
         assert!(high[..128] == short[..128]);
         assert!(!next[..256].contains(&full[0]));
     }
+
+    #[test]
+    fn raw_vertex_keys_match_the_single_sample_stratified_sequence() {
+        use super::super::super::{Domain, SamplingDevice, program, sequence::pascal};
+        use super::super::reference::vertex_sample_keys;
+
+        let Some(ctx) = context() else { return };
+        let device = SamplingDevice::new(&ctx);
+        let size = [32, 7];
+        let header = resident::routed_prelude(
+            ROUTES,
+            concat!(
+                "#define TI_INTEGRATE 1\n#define TI_RAW_VERTEX_KEYS 1\n",
+                "#define TI_REFERENCE_WINDOW 1\n",
+                "// TI_SCENE_FUNCTIONS\n",
+                include_str!("../../../../shaders/sampling/scene/path_sample.hlsli")
+            ),
+        );
+        let kernel = program::kernel(
+            size,
+            &["raw_data"],
+            &header,
+            "",
+            "if(any(p>=settings.region.xy))return;
+            uint bounce=p.x>>2u, column=p.x&3u;
+            uint2 pixel=uint2(p.y,p.y*32771u);
+            uint4 domains=uint4(settings.layout_info.xy,asuint(settings.gates.xy));
+            uint frame=settings.region.w;
+            float2 fast=ti_vertex_sample(pixel,domains[column],column,bounce,0u,frame);
+            float2 standard=ti_path_sample_at(pixel,domains[column],bounce,0u,frame);
+            TI_STORE(p,float4(fast,standard));
+            }",
+        )
+        .unwrap();
+        let image = resident::texture(&device, size).unwrap();
+        for (seed, frame, window) in [
+            (0, 0u32, [0, 0]),
+            (42, 1, [127, 31]),
+            (42, 65536, [10, 240]),
+            (u32::MAX, u32::MAX, [511, 1023]),
+        ] {
+            let mut cfg = resident::params(size);
+            cfg[0][3] = frame;
+            cfg[1] = [seed, 0, ROUTES.packed(), 0];
+            cfg[3][..2].copy_from_slice(&[
+                Domain::ScatterChoice as u32,
+                Domain::ScatterDirection as u32,
+            ]);
+            cfg[4][..2].copy_from_slice(&[Domain::LightChoice as u32, Domain::LightSurface as u32]);
+            cfg[5] = [0, 6, 1, 1];
+            let mut raw = vec![[0u32; 4]; 23];
+            raw[13][..2].copy_from_slice(&window);
+            raw[22][..2].copy_from_slice(&[23, pascal(frame.reverse_bits())]);
+            raw.extend((0..=7).map(|bounce| vertex_sample_keys(seed, bounce)));
+            let mut batch = crate::NativeShaderBatch::new(&device.context);
+            let settings = batch.buffer(bytemuck::bytes_of(&cfg).to_vec()).unwrap();
+            let keys = batch.buffer(bytemuck::cast_slice(&raw).to_vec()).unwrap();
+            let output = batch.overwrite_texture(&image).unwrap();
+            batch.record(&kernel, &[settings, keys, output]).unwrap();
+            batch.submit().unwrap().wait().unwrap();
+            for (pixel, [x, y, expected_x, expected_y]) in
+                device.read_f32(&image).unwrap().into_iter().enumerate()
+            {
+                assert_eq!([x, y], [expected_x, expected_y], "{frame}:{pixel}");
+                assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y));
+            }
+        }
+    }
+
     #[test]
     fn independent_domain_permutations_cover_joint_quadrants() {
         let Some(ctx) = context() else { return };

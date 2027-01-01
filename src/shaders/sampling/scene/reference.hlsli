@@ -1,6 +1,24 @@
 // Local and the single-volume integrator can release material data
 // before traversal without extending a full nested-medium stack's lifetime.
-#define TI_DEFER_VISIBILITY (TI_GUIDE_SUFFIX || TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED))
+#if TI_RAW_SINGLE_DISPATCH && TI_STANDARD && TI_NO_MAPS && defined(TI_OPAQUE_SCENE) && !TI_THIN_DIRECT && !TI_PIXEL_PROBE && !TI_LAYERS && !TI_RTXPT && !TI_POINT_PROGRAM
+// Opaque visibility is binary, so the shaded contribution can wait for it
+// while the continuation consumes the remaining material response.
+#define TI_DEFER_RAW_SHADOW 1
+#endif
+#define TI_DEFER_VISIBILITY (TI_GUIDE_SUFFIX || TI_REUSE_GUIDES || (TI_SHARC && TI_FRAME_SEED) || TI_DEFER_RAW_SHADOW)
+#if TI_SEALED_RECEIVER_FACES && TI_DEFER_RAW_SHADOW && TI_TRANSLATION_ONLY_GEOMETRY && !defined(TI_NEE_EXCLUSIONS) && !TI_SMOOTH_DIRECT && !TI_SURFACE_OFFSET && !HY_REAR_TRANSMISSION
+#define TI_SEALED_RECEIVER_ACTIVE 1
+bool ti_sealed_receiver(TiHit hit){
+    const uint2 receiver=TI_RAW(22).zw;
+    if(hit.obj!=receiver.x || hit.prim>=12u || settings.layout_info.z==0u)return false;
+    [unroll]for(uint face=0;face<TI_SEALED_RECEIVER_FACES;++face){
+        const uint4 low=TI_RAW(receiver.y+2u*face);
+        if((low.w & (1u<<hit.prim))!=0u && all(hit.position>=asfloat(low.xyz))
+           && all(hit.position<=asfloat(TI_RAW(receiver.y+1u+2u*face).xyz)))return true;
+    }
+    return false;
+}
+#endif
 // Evaluate both directions of the same surface with one response loop.
 // On SPIR-V this helps the fixed-level dielectric path in the first
 // dispatch. The continuation retains its existing evaluation order.
@@ -613,7 +631,9 @@ float3 ti_reference(
         float3 dn[2],departure=0;
         TiLobes l=(TiLobes)0;
         float eta=1;
+#if !TI_RAW_VERTEX_KEYS
         float2 pair_u=ti_vertex_sample(p,domains.y,3u,bounce,index,settings.region.w);
+#endif
         if(volume){
 #if TI_RTXPT
             signals.rr_branch=0u;
@@ -655,6 +675,9 @@ float3 ti_reference(
 #endif
                 radiance+=direct;
             }
+#if TI_RAW_VERTEX_KEYS
+            float2 pair_u=ti_vertex_sample(p,domains.y,3u,bounce,index,settings.region.w);
+#endif
             x.dir=ti_phase_direction(pair_u);
             x.spread=1;
             origin=hit.position;
@@ -693,7 +716,13 @@ float3 ti_reference(
             float3 glass_plane=departure;
 #endif
 #if !TI_ROUGH_BASE && !TI_DISTANT_PATH && !TI_REUSE_GUIDES
+#if TI_FULL_PATH && !TI_SURFACE_ONLY && !TI_OPEN_ONLY && !TI_ORDERED_MATH && !TI_REUSE_EDGES && !defined(__spirv__)
+            // The material already computed the plane used by ti_split_edge.
+            // Discard it when the float attribute index may have rounded.
+            if((hit.obj|hit.prim)>=0x01000000u)departure=0;
+#else
             departure=0;
+#endif
 #endif
 #if !TI_DISTANT_PATH
             if(!registered)radiance+=beta*m[2].rgb*m[2].w;
@@ -940,6 +969,13 @@ float3 ti_reference(
 #endif
                     }else c.weight=0;
                 }
+#elif TI_DEFER_RAW_SHADOW
+#if TI_SEALED_RECEIVER_ACTIVE
+                // The closed shell blocks every sampled emitter from this region.
+                // BSDF continuation still handles refraction and keeps its MIS.
+                if(!ti_sealed_receiver(hit))
+#endif
+                    c=ti_propose(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view,departure,ti_current_ior(media));
 #else
                 c=ti_connect(hit,false,l.glass>0||m[10].w>0,p,bounce,index,l,view,departure,ti_current_ior(media));
 #endif
@@ -1017,6 +1053,11 @@ float3 ti_reference(
                 if(TI_FIRST_HIT(bounce))signals.diffuse+=beta*li*matte;
 #endif
             }
+#if TI_RAW_VERTEX_KEYS
+            // Draw the continuation direction where it is used so the
+            // sample does not stay live through direct-light evaluation.
+            float2 pair_u=ti_vertex_sample(p,domains.y,3u,bounce,index,settings.region.w);
+#endif
             float2 choices=ti_vertex_sample(p,domains.x,2u,bounce,index,settings.region.w);
             // Four-way fanout stratifies the Fresnel decision with a common
             // random rotation. Correlate no other suffix dimensions.
@@ -1146,7 +1187,31 @@ float3 ti_reference(
                 }else f=response;
             }
 #else
+#if TI_DEFER_RAW_SHADOW && TI_SAMPLE_GLASS_WEIGHT
+            bool glass_weight=x.glass_part!=0u && l.glass==1 && l.tail.x>0 && l.thin==0 &&
+                m[1].x<=0 && m[8].z>=1 && l.coat==0 && l.sheen==0;
+            if(x.pdf>0){
+                [branch]if(glass_weight){
+                    matte=0;
+                    f=ti_sampled_glass_weight(m,l,x);
+                }else f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
+            }
+#else
             if(x.pdf>0)f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
+#endif
+#endif
+#if TI_DEFER_RAW_SHADOW
+            if(x.pdf>0){
+                if(TI_FIRST_HIT(bounce))fraction=saturate(matte/max(1e-30f,f));
+#if TI_SAMPLE_GLASS_WEIGHT
+                beta*=glass_weight?f:f/x.pdf;
+#else
+                beta*=f/x.pdf;
+#endif
+#if TI_STRATIFY_GLASS && !TI_ROUGH_BASE
+                beta*=correction;
+#endif
+            }
 #endif
 #if TI_THIN_DIRECT && !(TI_SURFACE_OFFSET && TI_HIT_DRIVEN)
             if(any(nee>0))nee*=ti_direct_visibility(hit,c,departure,ti_current_ior(media)
@@ -1174,10 +1239,23 @@ float3 ti_reference(
             if(x.pdf<=0)break;
 #else
             if(x.pdf<=0)break;
+#if TI_SAMPLE_GLASS_WEIGHT
+            bool glass_weight=x.glass_part!=0u && l.glass==1 && l.tail.x>0 && l.thin==0 &&
+                m[1].x<=0 && m[8].z>=1 && l.coat==0 && l.sheen==0;
+            float3 f;
+            [branch]if(glass_weight){
+                matte=0;
+                f=ti_sampled_glass_weight(m,l,x);
+            }else
+                f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
+#else
             float3 f=ti_response(m,l,hit.normal,view,x.dir,x.delta!=0u,matte);
 #endif
+#endif
             if(TI_FIRST_HIT(bounce)){
+#if !TI_DEFER_RAW_SHADOW
                 fraction=saturate(matte/max(1e-30f,f));
+#endif
                 primary=radiance;
 #if TI_LAYERS
                 ti_layer_scatter(p,radiance,fraction,x.through!=0u);
@@ -1191,9 +1269,15 @@ float3 ti_reference(
             // mixed surfaces. Only a full diffuse spread permits reuse.
             if(bounce==0u)specular_primary=x.delta!=0u || x.spread<1.0f || m[8].z>0 || m[8].w>0;
 #endif
+#if !TI_DEFER_RAW_SHADOW
+#if TI_SAMPLE_GLASS_WEIGHT && !TI_DEFER_VISIBILITY
+            beta*=glass_weight?f:f/x.pdf;
+#else
             beta*=f/x.pdf;
+#endif
 #if TI_STRATIFY_GLASS && !TI_ROUGH_BASE
             beta*=correction;
+#endif
 #endif
             if(x.through!=0u && !ti_cross(media,boundary,hit.obj)){valid=false;break;}
 #if TI_POINT_PROGRAM
@@ -1208,6 +1292,14 @@ float3 ti_reference(
             }else
 #endif
             {
+#if TI_SOLID_LAUNCH_BOUND
+                if(m[8].w>0 && hit.launch_interior){
+                    float3 normal=x.through!=0u?-hit.normal:hit.normal;
+                    float error=ti_solid_launch_error(hit.position,normal);
+                    precise float3 start=hit.position+normal*error;
+                    origin=start;
+                }else
+#endif
                 origin=ti_scatter_origin(hit,x.through!=0u,m[8].w>0,view,bounce>0u && media.depth>0u);
             }
             eta=x.through!=0u && l.thin==0u?l.eta:1;
@@ -1391,6 +1483,14 @@ float3 ti_reference(
         view=-x.dir;
         prev_pdf=x.pdf;
         atom=x.delta!=0u;
+#if TI_RAW_SINGLE_DISPATCH && TI_NEE_FEEDBACK
+        // Match ti_at_resume at the old Local cut after the second scatter.
+        // The queued format reserves two distance bits for the local draw count.
+        if(bounce==1u && found && !signals.split){
+            ti_at_length=asfloat(asuint(ti_at_length)&~3u);
+            ti_at_seed=0;
+        }
+#endif
 #if TI_LOCAL && !TI_LOCAL_RESUME
         // Misses finish here, including free-flight events in a medium.
 #if TI_PRIMARY_QUEUE

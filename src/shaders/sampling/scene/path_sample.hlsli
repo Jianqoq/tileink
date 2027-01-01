@@ -94,7 +94,18 @@ float2 ti_path_sample(uint2 p,uint domain,uint bounce,uint index){
 // Only the four dimension-zero draws at a path vertex share this table.
 // Keep the camera, termination and all other sampling routes independent.
 float2 ti_vertex_sample(uint2 p,uint domain,uint column,uint bounce,uint index,uint frame){
-#if TI_HIT_QUEUE && TI_PROGRESSIVE && (!TI_MULTI_GUIDES || TI_GUIDE_PAIR)
+#if TI_RAW_VERTEX_KEYS
+    // Single-sample stratified RayGen has zero index bits and uses the
+    // frame number for the Sobol point. Only the frame and domain keys
+    // are shared. The PCG and Owen operations still scramble each pixel.
+#if TI_REFERENCE_WINDOW
+    p+=TI_RAW(13).xy;
+#endif
+    uint2 frameKeys=TI_RAW(22).xy;
+    uint key=TI_RAW(frameKeys.x+bounce)[column];
+    uint pointKey=ti_pcg(ti_pcg(key^p.x)^p.y);
+    return ti_to_unit(ti_owen(uint3(TI_REVERSE(frame),frameKeys.y,0u),pointKey)).xy;
+#elif TI_HIT_QUEUE && TI_PROGRESSIVE && (!TI_MULTI_GUIDES || TI_GUIDE_PAIR)
 #if TI_POINT_PROGRAM
     uint offset=34u+TI_POINT_COUNT; // skip host parameters and optional data
 #else

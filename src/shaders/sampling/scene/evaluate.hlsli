@@ -57,6 +57,28 @@ void ti_evaluate(uint2 p,uint slot,uint row,float4 pos,
     v.dy01=TI_ATTR(7);v.dy23=TI_ATTR(8);
     #ifdef CORE_ONLY
     [unroll]for(uint j=0;j<4;j++)values[j]=read_image(0,int2(j,row));
+#elif TI_RAW_SINGLE_DISPATCH && TI_STANDARD && TI_NO_MAPS
+#if TI_COMPACT_PATH_MATERIALS
+    // The compact frame table retains only the factors used by this path.
+    uint first=TI_RAW(5).z+5u*row;
+    float4 factors=asfloat(TI_RAW(first+1u));
+    float4 optical=asfloat(TI_RAW(first+4u));
+    values[0]=asfloat(TI_RAW(first));
+    values[1]=float4(factors.xy,optical.w,factors.z);
+    values[2]=asfloat(TI_RAW(first+2u));
+    values[3]=float4(0,0,factors.w,0);
+    values[4]=asfloat(TI_RAW(first+3u));
+    values[5]=0;
+    values[6]=0;
+    values[7]=0;
+    values[8]=float4(0,0,optical.xy);
+    values[9]=0;
+    values[10]=0;
+    values[11]=float4(optical.z,0,0,0);
+#else
+    uint first=TI_RAW(5).z+12u*row;
+    [unroll]for(uint j=0;j<12;j++)values[j]=asfloat(TI_RAW(first+j));
+#endif
 #else
     [unroll]for(uint j=0;j<12;j++)values[j]=read_image(0,int2(j,row));
 #endif

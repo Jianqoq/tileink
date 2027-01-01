@@ -3,6 +3,7 @@
 //! the same integral with dielectric Fresnel (IOR 1.5), and the cosine
 //! average of the first channel. Match the separable G2 in response.hlsli.
 use glam::DVec3;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 const SIDE: usize = 33;
@@ -62,9 +63,64 @@ pub(super) fn table() -> &'static [[u32; 4]] {
     })
 }
 
+/// Directional curves for a palette with constant roughness and isotropic GGX.
+/// Slots shared by materials with equal roughness keep the table no larger
+/// than the general two-dimensional table.
+pub(super) struct AlbedoProfiles {
+    pub values: Vec<[u32; 4]>,
+    pub offsets: Vec<u32>,
+}
+
+impl AlbedoProfiles {
+    pub(super) fn new(constants: &[[u32; 4]]) -> Option<Self> {
+        let (materials, _) = constants.as_chunks::<12>();
+        let mut by_roughness = BTreeMap::new();
+        let mut offsets = Vec::with_capacity(materials.len());
+        let mut values = Vec::new();
+        for material in materials {
+            let mut roughness = f32::from_bits(material[1][1]);
+            let flags = f32::from_bits(material[1][3]) as u32;
+            // Match the identity-texture specular/glossiness decode.
+            if flags & 8 != 0 {
+                roughness = 1. - (1. - roughness);
+            }
+            if !roughness.is_finite() {
+                return None;
+            }
+            roughness = roughness.clamp(0., 1.);
+            let alpha = if roughness > 0. {
+                (roughness * roughness).max(0.001)
+            } else {
+                0.
+            };
+            let coordinate = (alpha * alpha).sqrt().sqrt() * (SIDE - 1) as f32;
+            let next = values.len() as u32;
+            let offset = *by_roughness.entry(coordinate.to_bits()).or_insert(next);
+            offsets.push(offset);
+            if offset != next {
+                continue;
+            }
+            if by_roughness.len() > SIDE {
+                return None;
+            }
+            let y = (coordinate as usize).min(SIDE - 2);
+            let f = coordinate - y as f32;
+            let source = table();
+            for x in 0..SIDE {
+                values.push(std::array::from_fn(|channel| {
+                    let a = f32::from_bits(source[x + y * SIDE][channel]);
+                    let b = f32::from_bits(source[x + (y + 1) * SIDE][channel]);
+                    (a + (b - a) * f).to_bits()
+                }));
+            }
+        }
+        Some(Self { values, offsets })
+    }
+}
+
 mod dielectric;
 
-pub(super) use dielectric::glass;
+pub(super) use dielectric::{glass, glass_profile};
 
 #[test]
 fn smith_limits() {
@@ -77,4 +133,61 @@ fn smith_limits() {
             .flatten()
             .all(|&x| (0.0..=1.).contains(&f32::from_bits(x)))
     );
+}
+
+#[test]
+fn albedo_profiles_share_roughness_and_match_bilinear_lookup() {
+    let material = |roughness: f32, flags: f32| {
+        let mut factors = [[0; 4]; 12];
+        factors[1][1] = roughness.to_bits();
+        factors[1][3] = flags.to_bits();
+        factors
+    };
+    let roughness = [0.22, 0.8, 0.8, 1., 0., 0.001];
+    let constants = roughness
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, r)| material(r, if i == 0 { 8. } else { 0. }))
+        .collect::<Vec<_>>();
+    let profiles = AlbedoProfiles::new(&constants).unwrap();
+    assert_eq!(profiles.offsets[1], profiles.offsets[2]);
+    assert_eq!(profiles.values.len(), SIDE * (roughness.len() - 1));
+    let source = table();
+    let lerp = |a: f64, b: f64, f: f64| a + (b - a) * f;
+    for (m, r) in roughness.into_iter().enumerate() {
+        let r = if m == 0 { 1. - (1. - r) } else { r };
+        let y = 32.
+            * if r == 0. {
+                0.
+            } else {
+                f64::from(r).max(0.001_f64.sqrt())
+            };
+        let j = (y as usize).min(31);
+        let fy = y - j as f64;
+        for angle in 0..=128 {
+            let x = f64::from(angle) * 0.25;
+            let i = (x as usize).min(31);
+            let fx = x - i as f64;
+            let k = profiles.offsets[m] as usize + i;
+            for c in 0..3 {
+                let edge = |data: &[[u32; 4]], a: usize| {
+                    lerp(
+                        f64::from(f32::from_bits(data[a][c])),
+                        f64::from(f32::from_bits(data[a + 1][c])),
+                        fx,
+                    )
+                };
+                let expected = lerp(
+                    edge(source, i + j * SIDE),
+                    edge(source, i + (j + 1) * SIDE),
+                    fy,
+                );
+                assert!((edge(&profiles.values, k) - expected).abs() < 1e-6);
+            }
+        }
+    }
+    let many = (0..=SIDE)
+        .flat_map(|i| material(i as f32 / SIDE as f32, 0.))
+        .collect::<Vec<_>>();
+    assert!(AlbedoProfiles::new(&many).is_none());
 }

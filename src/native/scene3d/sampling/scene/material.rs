@@ -26,6 +26,8 @@ pub(super) struct Evaluation {
     output: Option<MaterialPass>,
     table: Buffer,
     data: Vec<u8>,
+    path_constants: std::cell::OnceCell<Vec<[u32; 4]>>,
+    path_albedo: std::cell::OnceCell<Option<super::energy::AlbedoProfiles>>,
     images: Vec<NativeTexture>,
     linear: std::cell::OnceCell<Option<linear::Page>>,
     pub has_solids: bool,
@@ -797,6 +799,8 @@ impl Evaluation {
             linear: std::cell::OnceCell::new(),
             table,
             data,
+            path_constants: std::cell::OnceCell::new(),
+            path_albedo: std::cell::OnceCell::new(),
             images,
             // Independent of the atlas size. Normal and base color maps,
             // specular/gloss workflow, glass and emission are still evaluated.
@@ -842,6 +846,24 @@ impl Evaluation {
             solid_rows: materials.iter().map(|m| m.thickness > 0.).collect(),
         })
     }
+    /// The untextured reference `RayGen` reads only the first twelve factors.
+    pub(super) fn path_constants(&self) -> &[[u32; 4]] {
+        self.path_constants.get_or_init(|| {
+            let stride = bytemuck::pod_read_unaligned::<u32>(&self.data[..4]) as usize;
+            self.data.as_chunks::<16>().0[1..]
+                .chunks_exact(stride)
+                .flat_map(|row| row[..12].iter().copied())
+                .map(bytemuck::cast)
+                .collect()
+        })
+    }
+
+    pub(super) fn path_albedo_profiles(&self) -> Option<&super::energy::AlbedoProfiles> {
+        self.path_albedo
+            .get_or_init(|| super::energy::AlbedoProfiles::new(self.path_constants()))
+            .as_ref()
+    }
+
     pub fn image(&self) -> Option<&NativeTexture> {
         self.output.as_ref().map(|p| &p.image)
     }

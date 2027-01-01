@@ -23,8 +23,13 @@ void nee_neighborhood(uint2 cell:SV_DispatchThreadID,uint lane:SV_GroupIndex,
     uint patchIndex=local.y*36u+local.x*2u;
     uint2 origin=cell*2u;
     if(any(origin>=extent))return;
+#if TI_AT_STRIPED_VOTES
+    if(cell.x<TI_AT_VOTE_STRIPES/2u && cell.y<=lights)
+        records.Store2(ti_at_stripe_addr(cell.y,2u*cell.x),0u);
+#else
     uint slot=cell.x+cell.y*ti_at_half_size().x;
     if(ti_at_spread_votes() && slot<lights)records.Store(ti_at_vote_addr(slot+1u),0u);
+#endif
     uint base=ti_at_pixel(origin);
     uint seed=ti_at_hash(base^frame);
     uint2 group=0;
@@ -50,6 +55,17 @@ groupshared uint keys[128];
 groupshared uint localId[64];
 groupshared uint localVotes[64];
 groupshared uint totalVotes;
+#if TI_AT_STRIPED_VOTES
+// Keep adjacent tiles from serializing on the same global counter.
+#define TI_AT_WRITE_VOTE(id,tile) ti_at_stripe_addr(id,tile)
+#define TI_AT_WRITE_TOTAL(tile) ti_at_stripe_addr(0u,tile)
+#else
+#define TI_AT_WRITE_VOTE(id,tile) ti_at_vote_addr(id)
+#define TI_AT_WRITE_TOTAL(tile) ti_at_bins()
+#endif
+#if TI_AT_INDEXED_REDUCTION
+groupshared uint tileFrequency[256];
+#endif
 [numthreads(8,8,1)]
 void nee_reduce(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex,uint2 g:SV_GroupID){
     int2 q=int2(p)-int2(ti_at_shift(frame));
@@ -59,16 +75,19 @@ void nee_reduce(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex,uint2 g:SV_G
     localId[lane]=0u;
     localVotes[lane]=0u;
     if(lane==0u)totalVotes=0u;
+#if TI_AT_INDEXED_REDUCTION
+    [unroll]for(uint i=0u;i<4u;++i)tileFrequency[lane+64u*i]=0u;
+#endif
     GroupMemoryBarrierWithGroupSync();
+    uint tile=g.x+ti_at_grid().x*g.y;
     if(eligible){
         uint bin=id&63u;
         uint owner;
         InterlockedCompareExchange(localId[bin],0u,id,owner);
         if(owner==0u || owner==id)InterlockedAdd(localVotes[bin],1u);
-        else records.InterlockedAdd(ti_at_vote_addr(id),1u);
+        else records.InterlockedAdd(TI_AT_WRITE_VOTE(id,tile),1u);
         InterlockedAdd(totalVotes,1u);
     }
-    uint tile=g.x+ti_at_grid().x*g.y;
     uint addr=ti_at_tiles()+tile*512u;
     uint seed=ti_at_hash(tile*64u+lane+frame*0x9e3779b9u);
     uint2 core=ti_at_merge(int(vote.x)>0?vote:uint2(0,0),ti_at_near(q),TI_AT_FADE,seed);
@@ -79,9 +98,13 @@ void nee_reduce(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex,uint2 g:SV_G
     int2 halo=q+cell*3-12+int2(seed&3u,(seed>>2)&3u);
     keys[lane]=ti_at_compact(core.x);
     keys[lane+64u]=ti_at_compact(ti_at_near(halo).x);
+#if TI_AT_INDEXED_REDUCTION
+    InterlockedAdd(tileFrequency[keys[lane]],1u);
+    InterlockedAdd(tileFrequency[keys[lane+64u]],1u);
+#endif
     GroupMemoryBarrierWithGroupSync();
-    if(lane==0u && totalVotes!=0u)records.InterlockedAdd(ti_at_bins(),totalVotes);
-    if(localId[lane]!=0u)records.InterlockedAdd(ti_at_vote_addr(localId[lane]),localVotes[lane]);
+    if(lane==0u && totalVotes!=0u)records.InterlockedAdd(TI_AT_WRITE_TOTAL(tile),totalVotes);
+    if(localId[lane]!=0u)records.InterlockedAdd(TI_AT_WRITE_VOTE(localId[lane],tile),localVotes[lane]);
     [loop]for(uint width=2;width<=128;width*=2){
         [loop]for(uint gap=width/2;gap>0;gap/=2){
             uint a=lane+(lane&~(gap-1u)),b=a+gap;
@@ -94,6 +117,17 @@ void nee_reduce(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex,uint2 g:SV_G
     [unroll]for(uint pair=0;pair<2u;pair++){
         uint i=lane+pair*64u;
         uint key=keys[i];
+#if TI_AT_INDEXED_REDUCTION
+        uint scaledMass=0u;
+        if(i<lights){
+            uint rec=records.Load(ti_at_counts()+4u*(i+1u));
+            uint width=ti_at_width(rec);
+            uint run=ti_at_run(ti_at_leader(i,rec),width);
+            // count / (128 * width) is exact for these aligned runs.
+            scaledMass=tileFrequency[run]<<(7u-(rec>>24u));
+        }
+        records.Store(addr+4u*i,(scaledMass<<16u)|(key<<8u)|tileFrequency[key]);
+#else
         // Pack run and multiplicity. Every duplicate reports
         // the same mass, no matter which index the sampler visited.
         uint lo=0,hi=0;
@@ -102,5 +136,6 @@ void nee_reduce(uint2 p:SV_DispatchThreadID,uint lane:SV_GroupIndex,uint2 g:SV_G
             if(hi+k<=128u && keys[min(127u,hi+k-1u)]<=key)hi+=k;
         }
         records.Store(addr+4u*i,(key<<8)|(hi-lo));
+#endif
     }
 }

@@ -65,6 +65,18 @@ uint signature(float4 rgb,float4 pos,float4 a,float4 b){
 groupshared float4 bounds_lo[64],bounds_hi[64],energy[64];
 groupshared uint owner[64];
 groupshared float3 signed_area[64];
+uint ti_at_previous_votes(uint id){
+#if TI_AT_STRIPED_VOTES
+    uint sum=0u;
+    [unroll]for(uint stripe=0u;stripe<TI_AT_VOTE_STRIPES;stripe+=2u){
+        uint2 pair=history.Load2(ti_at_stripe_addr(id,stripe));
+        sum+=pair.x+pair.y;
+    }
+    return sum;
+#else
+    return history.Load(id==0u?ti_at_bins():ti_at_vote_addr(id));
+#endif
+}
 [numthreads(8,8,1)]
 void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
     uint group=g.x+128u*g.y;
@@ -96,16 +108,18 @@ void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
         uint addr=ti_at_signatures()+4u*i;
         records.Store(addr,tag);
         if(continuous!=0u){
-            uint votes=history.Load(ti_at_bins());
+            uint votes=ti_at_previous_votes(0u);
             if(tag!=history.Load(addr)){
                 // Ignore stale votes at changed slots and prioritize discovery.
                 q*=1.25f;
             }else if(votes!=0u){
-                q=lerp(q,float(history.Load(ti_at_vote_addr(i+1u)))/float(votes),0.75f);
+                q=lerp(q,float(ti_at_previous_votes(i+1u))/float(votes),0.75f);
             }
         }
         stat=float4(area,flux.x,q,0);
+#if !TI_AT_STRIPED_VOTES
         if(!ti_at_spread_votes())records.Store(ti_at_vote_addr(i+1u),0);
+#endif
     }
     float4 kept=stat;
     float3 center=(lo.xyz+hi.xyz)*0.5f;
@@ -151,7 +165,9 @@ void nee_counts(uint2 g:SV_GroupID,uint lane:SV_GroupIndex){
     uint end=scan(n,lane);
     if(i<lights)records.Store(ti_at_ends()+i*4u,end);
     if(lane==0u && group*64u<lights)records.Store(ti_at_blocks()+4u*group,sums[63]);
+#if !TI_AT_STRIPED_VOTES
     if(i==0u)records.Store(ti_at_bins(),0);
+#endif
 }
 [numthreads(8,8,1)]
 void nee_offsets(uint lane:SV_GroupIndex){

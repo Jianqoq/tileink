@@ -97,6 +97,8 @@ pub(in crate::native) struct MeshInput {
     pub local_bounds: [glam::Vec3; 2],
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub emitter_bounds: Option<Rc<[[glam::Vec3; 2]]>>,
+    #[cfg(feature = "dx12")]
+    pub closed_box_faces: Option<[u16; 6]>,
     /// Micromaps belong to the BLAS, including rigid geometry without a pose.
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub cutout: Option<opacity::Cutout>,

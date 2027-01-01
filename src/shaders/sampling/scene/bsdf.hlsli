@@ -1,8 +1,23 @@
 #if TI_PREFIX>=3
+// Untextured raw paths can estimate the single-scatter and residual
+// dielectric terms separately. Keep their marginal direction PDF for MIS.
+#if TI_FULL_PATH && TI_NO_MAPS && !TI_SURFACE_ONLY && !TI_OPEN_ONLY && !TI_SIGNALS && !TI_RTXPT && \
+    !TI_REUSE_GUIDES && !TI_GUIDE_SUFFIX && !TI_GUIDING && !TI_PHOTONS && !TI_VCM && !TI_SHARC && \
+    !TI_POINT_PROGRAM && !defined(__spirv__)
+#define TI_SAMPLE_GLASS_WEIGHT 1
+#endif
+#if TI_SAMPLE_GLASS_WEIGHT
+static const uint ti_glass_single_part=1u;
+static const uint ti_glass_residual_part=2u;
+#endif
 struct TiScatter {
     float3 dir;
     float pdf,spread;
     uint delta,through;
+#if TI_SAMPLE_GLASS_WEIGHT
+    uint glass_part;
+    float glass_part_pdf;
+#endif
 #if TI_ROULETTE
     // Diffuse backlighting can also cross the surface. Only a sampled
     // dielectric transmission is exempt from this segment's roulette.
@@ -23,10 +38,17 @@ float3 ti_visible_normal(float3 v,float2 alpha,float2 disk){
     return normalize(float3(alpha*h.xy,max(0.0f,h.z)));
 }
 // Visible-normal density with the reflection Jacobian already applied.
-float ti_vndf_pdf(float3 v,float3 h,float2 alpha){
+float ti_vndf_pdf(float3 v,float3 h,float2 alpha
+#if TI_PREPARED_NEE_PDF
+                  ,float2 view_terms=0,bool prepared=false
+#endif
+){
     if(any(alpha<=0.0f)||h.z<=0.0f||dot(v,h)<=0.0f)return 0;
     float3 q=float3(h.xy/alpha,h.z);
     float k=dot(q,q);
+#if TI_PREPARED_NEE_PDF
+    if(prepared)return 1.0f/(view_terms.x*k*k*view_terms.y);
+#endif
     float3 av=float3(v.xy*alpha,v.z);
 #if TI_ORDERED_MATH
     return 1.0f/(6.28318530718f*alpha.x*alpha.y*k*k*(v.z+sqrt(dot(av,av))));
@@ -61,16 +83,25 @@ float ti_film(float cosine,float ratio,float film,float nm){
     return saturate(dot((rs+rp)*0.5f,float3(0.2126f,0.7152f,0.0722f)));
 }
 #if TI_INTEGRATE && !TI_SURFACE_ONLY
+#if !TI_GLASS_PROFILE
 float4 ti_glass_plane(uint k,float2 f){
     return lerp(lerp(asfloat(TI_RAW(k)),asfloat(TI_RAW(k+1u)),f.x),
                 lerp(asfloat(TI_RAW(k+13u)),asfloat(TI_RAW(k+14u)),f.x),f.y);
 }
+#endif
 float4 ti_glass_loss(float mu,float alpha,float eta){
+#if TI_GLASS_PROFILE
+    float x=saturate(mu)*12;
+    uint i=min(uint(x),11u);
+    uint k=TI_RAW(12).w+i+(eta>1?13u:0u);
+    float4 v=lerp(asfloat(TI_RAW(k)),asfloat(TI_RAW(k+1u)),x-i);
+#else
     float3 p=saturate(float3(mu,sqrt(alpha),0.5f*abs(log2(eta))))*12;
     uint3 i=min(uint3(p),11u);
     uint k=TI_RAW(12).w+i.x+13u*i.y+169u*i.z;
     float3 f=p-float3(i);
     float4 v=lerp(ti_glass_plane(k,f.xy),ti_glass_plane(k+169u,f.xy),f.z);
+#endif
     return eta>1?v.yxwz:v;
 }
 #endif
@@ -119,7 +150,9 @@ float ti_alpha(float r){return r>0?max(0.001f,r*r):0;}
 float ti_interface_f(TiLobes l,float cosine){
     float z;
     float f=ti_glass_fresnel(cosine,l.eta,z);
+#if !TI_COMPACT_PATH_MATERIALS
     if(l.film.x>0 && z>0)f=lerp(f,ti_film(cosine,l.eta,l.film.y,l.film.w),l.film.x);
+#endif
     return l.thin!=0u?2*f/(1+f):f;
 }
 float3 ti_shading_normal(float3 n,float3 g,float3 view){
@@ -128,6 +161,9 @@ float3 ti_shading_normal(float3 n,float3 g,float3 view){
 TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary){
     TiLobes l=(TiLobes)0;
     l.n=ti_shading_normal(m[12].xyz,g,view);
+#if TI_COMPACT_PATH_MATERIALS
+    l.t=ti_axis(l.n);
+#else
     l.coat_n=ti_shading_normal(m[13].xyz,g,view);
     float3 axis=m[15].xyz-l.n*dot(l.n,m[15].xyz);
     axis=dot(axis,axis)>1e-10f?normalize(axis):ti_axis(l.n);
@@ -135,15 +171,20 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     sincos(m[8].y,s,c);
     // Isotropic proposals must not rotate their random stream at UV seams.
     l.t=m[8].x>0?normalize(axis*c+cross(l.n,axis)*(m[15].w*s)):ti_axis(l.n);
+#endif
     l.b=cross(l.n,l.t);
     l.eta=boundary.from_ior/boundary.to_ior;
     l.thin=uint(boundary.op==0u);
     float alpha=ti_alpha(saturate(m[1].y));
+#if TI_COMPACT_PATH_MATERIALS
+    l.alpha=alpha.xx;
+#else
     l.alpha=float2(alpha>0?lerp(alpha,1,saturate(m[8].x*m[8].x)):0,alpha);
     l.coat_alpha=ti_alpha(saturate(m[5].y));
     l.film=m[7];
     l.film.y/=boundary.from_ior;
     l.film.w*=boundary.from_ior;
+#endif
     float metal=saturate(m[1].x);
     float f=ti_interface_f(l,saturate(ti_view_cosine(view,l.n)));
 #if !TI_STANDARD && !TI_SIMPLE_LOBES
@@ -197,8 +238,16 @@ TiLobes ti_material_lobes(float4 m[16],float3 g,float3 view,TiInterface boundary
     return l;
 }
 // Density with respect to solid angle. Atoms are evaluated separately.
-float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g){
+float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g
+#if TI_PREPARED_NEE_PDF
+                    ,float3 local_view=0,float2 view_terms=0,bool prepared=false
+#endif
+){
+#if TI_PREPARED_NEE_PDF
+    float3 v=prepared?local_view:ti_local_view(l,view),d=ti_local(l,dir);
+#else
     float3 v=ti_local_view(l,view),d=ti_local(l,dir);
+#endif
     if(v.z<=0 || dot(dir,g)==0)return 0;
     float result=0;
     if(dot(dir,g)>0){
@@ -210,7 +259,11 @@ float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g){
 #else
             float glass=l.eta==1?0:l.glass*ti_interface_f(l,l.thin!=0u?v.z:dot(v,h));
 #endif
-            result=l.diffuse*d.z*0.31830988618f+(l.base+glass)*ti_vndf_pdf(v,h,l.alpha);
+            result=l.diffuse*d.z*0.31830988618f+(l.base+glass)*ti_vndf_pdf(v,h,l.alpha
+#if TI_PREPARED_NEE_PDF
+                ,view_terms,prepared
+#endif
+            );
             if(l.sheen>0){
                 // Charlie projected NDF, then the half-vector Jacobian.
                 float sinTheta=length(h.xy);
@@ -231,7 +284,11 @@ float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g){
             float den=l.eta*a+b;
             if(a>0 && b<0 && den!=0){
                 float jac=abs(b)/(den*den);
-                result+=l.glass*(1-ti_interface_f(l,a))*ti_vndf_pdf(v,h,l.alpha)*4*a*jac;
+                result+=l.glass*(1-ti_interface_f(l,a))*ti_vndf_pdf(v,h,l.alpha
+#if TI_PREPARED_NEE_PDF
+                    ,view_terms,prepared
+#endif
+                )*4*a*jac;
             }
         }
     }
@@ -239,10 +296,47 @@ float ti_single_pdf(TiLobes l,float3 view,float3 dir,float3 g){
 }
 // Broad support is needed on *both* sides of a rough solid, including
 // directions below the critical angle where the single event has zero PDF.
+float ti_broad_pdf(float reflected_share,float z,float geometry_cosine,float view_cosine){
+    return geometry_cosine*z>0 && view_cosine>0 ? abs(z)*0.31830988618f*(z>0?reflected_share:1-reflected_share):0;
+}
+#if TI_PREPARED_NEE_PDF
+// The five scores share the receiver's local view and GGX masking term.
+// Keep the same solid-angle mixture and floating-point product order.
+struct TiNeePdfView {
+    float3 local_view;
+    float2 terms;
+};
+TiNeePdfView ti_prepare_nee_pdf(TiLobes l,float3 view){
+    TiNeePdfView pdf;
+    pdf.local_view=ti_local_view(l,view);
+    float3 scaled=float3(pdf.local_view.xy*l.alpha,pdf.local_view.z);
+    pdf.terms=float2(6.28318530718f*l.alpha.x*l.alpha.y,pdf.local_view.z+length(scaled));
+    return pdf;
+}
+float ti_nee_pdf(TiLobes l,float3 view,float3 dir,float3 g,TiNeePdfView pdf){
+    float broad=ti_broad_pdf(l.tail.y,dot(l.n,dir),dot(dir,g),pdf.local_view.z);
+    return lerp(ti_single_pdf(l,view,dir,g,pdf.local_view,pdf.terms,true),broad,l.tail.x);
+}
+#endif
+#if TI_SAMPLE_GLASS_WEIGHT
+float ti_bsdf_pdf_parts(TiLobes l,float3 view,float3 dir,float3 g,
+                        out float single,out float broad){
+#else
 float ti_bsdf_pdf(TiLobes l,float3 view,float3 dir,float3 g){
+#endif
     float p=l.tail.x,z=dot(l.n,dir);
-    float both=dot(dir,g)*z>0 && ti_view_cosine(view,l.n)>0 ? abs(z)*0.31830988618f*(z>0?l.tail.y:1-l.tail.y):0;
+    float both=ti_broad_pdf(l.tail.y,z,dot(dir,g),ti_view_cosine(view,l.n));
+#if TI_SAMPLE_GLASS_WEIGHT
+    single=ti_single_pdf(l,view,dir,g);
+    broad=both;
+    return lerp(single,both,p);
+}
+float ti_bsdf_pdf(TiLobes l,float3 view,float3 dir,float3 g){
+    float single,broad;
+    return ti_bsdf_pdf_parts(l,view,dir,g,single,broad);
+#else
     return lerp(ti_single_pdf(l,view,dir,g),both,p);
+#endif
 }
 #endif
 #endif

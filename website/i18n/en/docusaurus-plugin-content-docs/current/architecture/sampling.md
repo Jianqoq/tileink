@@ -120,6 +120,8 @@ DX12 and Vulkan use `PathEntry::Compute` by default for fused Local paths. Eligi
 
 For 1 SPP Path renders that prepare RR guides separately and use an NEE-AT Local queue, both lighting passes default to RayGen on compatible devices. Camera guides still use Compute. The dispatch limit applies to the padded tile grid. Call `renderer.set_path_entry(pbr::PathEntry::Compute)` to request Compute for both passes. The entry can affect floating-point rounding.
 
+Eligible raw DX12 paths at 1 SPP trace the full dielectric path in a single RayGen dispatch. Standard untextured materials without alpha cutouts or volume scattering can use this entry and omit the continuation queue. Camera and bounce sampling follow the existing path. Explicitly requesting Compute selects the staged entry.
+
 Each continuing path enters the queue once. Eligible full-pixel 1 SPP paths with separate RR guides, mesh emitters and a partitioned sky enqueue the outgoing ray. The second RayGen pass evaluates a miss against the sky or dispatches the committed triangle to ClosestHit. SER uses a termination hint. ClosestHit evaluates the material, NEE-AT, visibility and the next scatter. Remaining bounces run without further queue passes. Sample counts and bounce limits stay unchanged.
 
 Hit dispatch is automatic on DX12 with DXR 1.2, SM 6.9, hardware reordering and a compatible DXC, and on Vulkan with the `VK_EXT_ray_tracing_invocation_reorder` feature. Devices lacking those capabilities and paths requiring extra segment state such as free-flight sampling or analytic panels retain inline traversal. Floating-point rounding can change subsequent adaptive light choices.

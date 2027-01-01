@@ -52,6 +52,36 @@ fn mesh_hit_index(ranges: &[[u32; 4]]) -> Vec<[u32; 4]> {
     rows
 }
 
+impl LightSet {
+    /// The single-RayGen path can put one exact range in its existing view constants.
+    pub(super) fn inline_mesh_hit_index(&self) -> Option<[u32; 2]> {
+        inline_mesh_hit_index(&self.mesh_ranges, self.mesh_pages as usize)
+    }
+}
+
+fn inline_mesh_hit_index(rows: &[[u32; 4]], pages: usize) -> Option<[u32; 2]> {
+    if pages == 0 || rows.len() != pages + 1 {
+        return None;
+    }
+    let [first, count, ..] = rows[pages];
+    let first = u16::try_from(first).ok()?;
+    let count = u16::try_from(count).ok()?;
+    // The directory ends at the page containing the highest occupied slot.
+    let page = rows[pages - 1];
+    let bit = if page[0] != 0 {
+        page[0].trailing_zeros()
+    } else {
+        32 + page[1].trailing_zeros()
+    };
+    let slot = u32::try_from(64 * (pages - 1)).ok()?.checked_add(bit)?;
+    (slot < (1 << 31)).then(|| {
+        [
+            u32::from(first) | (u32::from(count) << 16),
+            (1 << 31) | slot,
+        ]
+    })
+}
+
 // The cache key, grid and history belong to a specific light set. Only
 // the emitter and distribution allocations survive an edit of equal size.
 struct Storage {
@@ -456,7 +486,25 @@ fn edited_meshes_reuse_storage_but_never_history_or_stale_power() -> Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use super::mesh_hit_index;
+    use super::{inline_mesh_hit_index, mesh_hit_index};
+
+    #[test]
+    fn inline_mesh_hit_index_preserves_slot_range_and_fallback() {
+        for slot in [0, 31, 32, 63, 64, 127, 129] {
+            let rows = mesh_hit_index(&[[64, 85, slot, 1], [0; 4]]);
+            assert_eq!(
+                inline_mesh_hit_index(&rows, slot as usize / 64 + 1),
+                Some([64 | (21 << 16), (1 << 31) | slot])
+            );
+        }
+        assert_eq!(inline_mesh_hit_index(&[], 0), None);
+        let multiple = mesh_hit_index(&[[4, 6, 0, 1], [0; 4], [6, 9, 1, 2], [0; 4]]);
+        assert_eq!(inline_mesh_hit_index(&multiple, 1), None);
+        let large = mesh_hit_index(&[[65_536, 65_540, 0, 1], [0; 4]]);
+        assert_eq!(inline_mesh_hit_index(&large, 1), None);
+        let many = mesh_hit_index(&[[0, 65_536, 32, 1], [0; 4]]);
+        assert_eq!(inline_mesh_hit_index(&many, 1), None);
+    }
 
     #[test]
     fn mesh_hit_index_skips_unlit_slots_across_pages() {

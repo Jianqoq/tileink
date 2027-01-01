@@ -1,6 +1,11 @@
 // Each source has support in the current global table. For a local draw,
 // the previous bank owns both the sorted IDs and their run membership.
 // Rebuilding or splitting a patch cannot change the PDF of a previous list.
+// Falcor LightTileRIS separates candidate loads and receiver evaluation.
+// Keep this renderer's original samples and default stratum layout.
+#if TI_RAW_SINGLE_DISPATCH && !defined(TI_AT_DRAWS)
+#define TI_PREPARED_NEE_PDF 1
+#endif
 static uint ti_at_list;
 static uint ti_at_hit_id;
 static uint ti_at_seed;
@@ -10,7 +15,7 @@ static float ti_at_length;
 
 void ti_at_start(uint offset,float3 position){
     ti_at_list=0;
-    if(offset!=0u){if((nee_prior.Load(offset)>>8)!=0u)ti_at_list=offset;}
+    if(offset!=0u){if(ti_at_tile_run(nee_prior.Load(offset))!=0u)ti_at_list=offset;}
 #ifdef TI_AT_TILE_DRAWS
     ti_at_slots=ti_at_list!=0u?TI_AT_TILE_DRAWS:0u;
 #else
@@ -86,6 +91,9 @@ float ti_at_tile_mass(uint id){
 float ti_at_mass(uint key){
     float mass=ti_at_global_mass(key);
     if(ti_at_slots!=0u){
+        if(ti_at_indexed_tile_mass()){
+            return mass+float(nee_prior.Load(ti_at_list+4u*key)>>16u)*(1.0f/16384.0f);
+        }
         uint rec=nee_prior.Load(ti_at_counts()+4u*(key+1u));
         uint run=ti_at_run(ti_at_leader(key,rec),ti_at_width(rec));
         mass+=ti_at_tile_mass(run)/float(ti_at_width(rec));
@@ -102,7 +110,7 @@ uint ti_at_resolve(float x,uint proxy,uint total,bool local,bool spatial,out flo
         return first+uint(member*float(size));
     }
     if(local){
-        uint run=proxy>>8;
+        uint run=ti_at_tile_run(proxy);
         uint count=ti_at_span(run);
         weight=128.0f*float(count)/float(proxy&255u);
         return ((run-count)>>1u)+uint(member*float(count));
@@ -126,7 +134,7 @@ uint ti_at_draw(float2 u,out float weight,bool local=false,bool spatial=false){
     }
     return ti_at_resolve(u.x,proxy,total,local,spatial,weight);
 }
-#if TI_HIT_QUEUE && !TI_HIT_DRIVEN && !defined(TI_AT_DRAWS)
+#if ((TI_HIT_QUEUE && !TI_HIT_DRIVEN) || TI_PREPARED_NEE_PDF) && !defined(TI_AT_DRAWS)
 #define TI_AT_PREFETCH 1
 // The last two slots always come from the global table. The first three
 // share a source because the tile budget is either zero or three. A

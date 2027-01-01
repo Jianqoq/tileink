@@ -240,6 +240,10 @@ float3 ti_incident_origin(float3 a,float3 e,float3 f,float2 uv,float3 retreat){
     return inside;
 }
 #if TI_PREFIX==4
+float ti_solid_launch_error(float3 position,float3 normal){
+    return dot(abs(normal),abs(position))*ti_launch_error;
+}
+
 // Only the launch point moves. Preserve the measured hit for shading,
 // path length, light pdfs and motion. Account for the two FP32 roundings
 // of the reconstructed point and the new origin at the scale of the hit.
@@ -264,7 +268,7 @@ float3 ti_scatter_origin(TiHit hit,bool through,bool solid,float3 view,bool arri
     }
 #endif
     float3 n=through?-hit.normal:hit.normal;
-    float error=dot(abs(n),abs(hit.position))*2.38418579e-7f;
+    float error=ti_solid_launch_error(hit.position,n);
     // A normal offset alone can cross the neighbouring wall of a fold.
     // Each barycentric coordinate times its altitude is the signed
     // distance to that edge. Resolve only overlaps with the error ball,
@@ -273,7 +277,7 @@ float3 ti_scatter_origin(TiHit hit,bool through,bool solid,float3 view,bool arri
     float3 side=float3(length(e-f),length(f),length(e));
     float3 w=float3(1-hit.uv.x-hit.uv.y,hit.uv);
     float3 clearance=w*length(g)/side;
-    float eps=length(hit.position)*2.38418579e-7f;
+    float eps=length(hit.position)*ti_launch_error;
     float3 origin=hit.position;
     if(any(clearance<eps) && all(side>0) && dot(g,g)>=1.17549435e-38f && isfinite(dot(g,g))){
         float3 norm=normalize(g);

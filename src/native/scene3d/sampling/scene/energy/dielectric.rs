@@ -67,6 +67,93 @@ pub(in crate::native::scene3d::sampling::scene) fn glass() -> &'static [[u32; 4]
     })
 }
 
+// The two directions of an air/glass interface share material roughness.
+// Preinterpolate the fixed axes of the existing LUT, in the same order as
+// its shader interpolation, leaving the cosine axis for the hit shader.
+// Moving the cosine interpolation last changes only floating-point rounding.
+pub(in crate::native::scene3d::sampling::scene) fn glass_profile(
+    roughness: f32,
+    ior: f32,
+) -> [[u32; 4]; 2 * SIDE] {
+    let alpha = roughness.clamp(0., 1.).powi(2).max(0.001);
+    let split = |coordinate: f32| {
+        let p = coordinate.clamp(0., 1.) * (SIDE - 1) as f32;
+        let cell = (p as usize).min(SIDE - 2);
+        (cell, p - cell as f32)
+    };
+    let (y, fy) = split((alpha * alpha).sqrt().sqrt());
+    let table = glass();
+    let lerp = |a: f32, b: f32, f: f32| a + (b - a) * f;
+    let mut profile = [[0; 4]; 2 * SIDE];
+    for (rows, eta) in profile
+        .as_chunks_mut::<SIDE>()
+        .0
+        .iter_mut()
+        .zip([ior.recip(), ior])
+    {
+        let (z, fz) = split(0.5 * eta.log2().abs());
+        for (x, row) in rows.iter_mut().enumerate() {
+            *row = std::array::from_fn(|c| {
+                let plane = |z: usize| {
+                    let k = x + SIDE * (y + SIDE * z);
+                    lerp(
+                        f32::from_bits(table[k][c]),
+                        f32::from_bits(table[k + SIDE][c]),
+                        fy,
+                    )
+                };
+                lerp(plane(z), plane(z + 1), fz).to_bits()
+            });
+        }
+    }
+    profile
+}
+
+#[test]
+fn glass_profile_matches_trilinear_lookup() {
+    let table = glass();
+    let grid = |v: f64| {
+        let p = v.clamp(0., 1.) * 12.;
+        let i = (p as usize).min(11);
+        (i, p - i as f64)
+    };
+    let lerp = |a: f64, b: f64, f: f64| a + (b - a) * f;
+    for roughness in [0.001_f32, 0.2, 0.47, 0.91, 1.] {
+        let (j, fy) = grid(f64::from(roughness).max(0.001_f64.sqrt()));
+        for ior in [1.01_f32, 1.33, 1.5, 2.4, 5.] {
+            let profile = glass_profile(roughness, ior);
+            for (side, eta) in [ior.recip(), ior].into_iter().enumerate() {
+                let (k, fz) = grid(0.5 * f64::from(eta).log2().abs());
+                for t in 0..=256 {
+                    let (i, fx) = grid(f64::from(t) / 256.);
+                    for c in 0..4 {
+                        let edge = |y: usize, z: usize| {
+                            let a = i + SIDE * (y + SIDE * z);
+                            lerp(
+                                f64::from(f32::from_bits(table[a][c])),
+                                f64::from(f32::from_bits(table[a + 1][c])),
+                                fx,
+                            )
+                        };
+                        let plane = |z| lerp(edge(j, z), edge(j + 1, z), fy);
+                        let expected = lerp(plane(k), plane(k + 1), fz);
+                        let a = i + side * SIDE;
+                        let actual = lerp(
+                            f64::from(f32::from_bits(profile[a][c])),
+                            f64::from(f32::from_bits(profile[a + 1][c])),
+                            fx,
+                        );
+                        assert!(
+                            (actual - expected).abs() < 1e-6,
+                            "{roughness} {eta} {t} {c}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn dielectric_furnace() {
     assert_eq!(loss(0.2, 0.9, 1.), 0.);

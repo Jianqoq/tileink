@@ -3,6 +3,8 @@
 pub(super) mod frame_cache;
 mod nee_at;
 pub(super) mod nrc;
+#[cfg(feature = "dx12")]
+mod sealed_receiver;
 mod window;
 pub(in crate::native::scene3d) use window::ReferenceWindow;
 
@@ -10,6 +12,48 @@ use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::{GpuLights, GpuVisibility, Layout, QueryView, Result, SamplingDevice, invalid};
 use crate::native::runtime::{adapter::Adapter, compute::PrivateScratch};
 use crate::{NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline};
+
+pub(super) fn vertex_sample_keys(seed: u32, bounce: u32) -> [u32; 4] {
+    use super::super::sequence::address_key;
+    [
+        Domain::LightChoice,
+        Domain::LightSurface,
+        Domain::ScatterChoice,
+        Domain::ScatterDirection,
+    ]
+    .map(|domain| address_key(seed, domain, bounce, 0))
+}
+
+// Keep the fields used by the untextured standard path in five float4 loads.
+// The evaluated material still uses the normal metallic-roughness or
+// specular-glossiness workflow. Match the layout in evaluate.hlsli.
+const fn pack_path_material(material: &[[u32; 4]; 12], profile: u32) -> [[u32; 4]; 5] {
+    let [metallic, roughness, cutoff, flags] = material[1];
+    let [_, _, transmission, thickness] = material[8];
+    [
+        material[0],
+        [metallic, roughness, flags, material[3][2]],
+        material[2],
+        material[4],
+        [transmission, thickness, profile, cutoff],
+    ]
+}
+
+#[test]
+fn compact_path_material_preserves_shading_factors() {
+    let material =
+        std::array::from_fn(|row| std::array::from_fn(|channel| (4 * row + channel) as u32));
+    assert_eq!(
+        pack_path_material(&material, 123),
+        [
+            [0, 1, 2, 3],
+            [4, 5, 7, 14],
+            [8, 9, 10, 11],
+            [16, 17, 18, 19],
+            [34, 35, 123, 6],
+        ]
+    );
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ReferenceSettings {
@@ -66,6 +110,7 @@ pub struct GpuReferenceTracer {
     device: SamplingDevice,
     size: [u32; 2],
     kernel: Option<(Layout, Features, ShaderPipeline)>,
+    translation_only: Option<(std::rc::Weak<()>, bool)>,
     pub(super) split: bool,
     pub(super) rtxpt: bool,
     pub(super) rtxpt_atlas: Option<NativeTexture>,
@@ -79,6 +124,35 @@ pub struct GpuReferenceTracer {
     predecessor: Option<(std::rc::Weak<()>, u64)>,
     pub(super) images: Vec<NativeTexture>,
     published: Option<usize>,
+}
+
+fn is_translation_only(model: glam::Mat4) -> bool {
+    model.x_axis == glam::Vec4::X
+        && model.y_axis == glam::Vec4::Y
+        && model.z_axis == glam::Vec4::Z
+        && model.w_axis.is_finite()
+        && model.w_axis.w == 1.0
+}
+
+#[cfg(test)]
+#[test]
+fn translation_only_requires_identity_linear_transform() {
+    use glam::{Mat4, Vec3};
+
+    assert!(is_translation_only(Mat4::IDENTITY));
+    assert!(is_translation_only(Mat4::from_translation(Vec3::new(
+        1.0, -2.0, 0.5
+    ))));
+    assert!(!is_translation_only(Mat4::from_rotation_y(0.25)));
+    assert!(!is_translation_only(Mat4::from_scale(Vec3::new(
+        -1.0, 1.0, 1.0
+    ))));
+    assert!(!is_translation_only(Mat4::from_scale(Vec3::new(
+        1.0, 0.75, 1.0
+    ))));
+    assert!(!is_translation_only(Mat4::from_translation(Vec3::splat(
+        f32::NAN
+    ))));
 }
 // Reusing one low-dimensional Sobol construction at every path decision
 // correlates emitter choice, BSDF and roulette. Keep it for film coverage
@@ -225,6 +299,7 @@ impl GpuReferenceTracer {
             device: device.clone(),
             size,
             kernel: None,
+            translation_only: None,
             split: false,
             allocator: None,
             adaptive: None,
@@ -664,6 +739,12 @@ impl GpuReferenceTracer {
             volume: palette.has_solids,
             open_only,
             single_solid,
+            glass_profile: false,
+            albedo_profile: false,
+            compact_path_materials: false,
+            translation_only_geometry: false,
+            raw_vertex_keys: false,
+            sealed_receiver_faces: 0,
             standard: (specialize && palette.standard) || (linear_maps && palette.standard_linear),
             base_map_only: layout.pages > 0 && palette.base_map_only,
             linear_maps,
@@ -737,12 +818,26 @@ impl GpuReferenceTracer {
                 .path_entry
                 .resolve(|| context.adapter.supports_local_ray_generation(grid));
         }
+        #[cfg(feature = "dx12")]
+        if context.backend() == crate::NativeBackend::Dx12
+            && input.settings.mode == super::TransportMode::Path
+            && features.can_keep_raw_paths(layout, palette.no_scattering)
+            && self.queued_entry == super::PathEntry::RayGeneration
+            && context
+                .adapter
+                .supports_local_ray_generation(size.map(|n| n.div_ceil(8) * 8))
+        {
+            features.local_rows = 0;
+            features.entry = super::PathEntry::RayGeneration;
+            features.raw_vertex_keys = sampling == super::PathSampling::Stratified;
+        }
         // Each Local dispatch owns a single sample. Separate the lighting
         // of the guide owner from later draws, even in a multi-sample film.
         features.plan_camera_guides(scene.keys.len(), options.samples, sampling, self.caustics);
         features.progressive |= (local_cutout || features.prepare_guides)
             && (features.local_single || features.fused)
             && sampling == super::PathSampling::Stratified;
+        features.raw_vertex_keys &= !features.progressive;
         // Large light sets can exceed the 64-light analytic mask. Only
         // intersectable rectangle lamps need the explicit segment loop.
         if features.prepare_guides && !features.area_only {
@@ -791,6 +886,95 @@ impl GpuReferenceTracer {
             if features.hit_resume && scene.stream_slots == 0 {
                 features.vertex_fetch = scene.vertex_fetch;
             }
+        }
+        let raw_energy = dx12
+            && features.entry == super::PathEntry::RayGeneration
+            && !features.uses_local_queue()
+            && !features.fused
+            && !features.prepare_guides
+            && !features.rtxpt
+            && !features.layers
+            && !features.adaptive
+            && !features.photons
+            && features.frame_cache.is_none()
+            && features.standard
+            && !features.thin_direct
+            && layout.pages == 0
+            && !layout.opacity;
+        features.compact_path_materials = raw_energy;
+        if raw_energy && scene.motion.is_none() && scene.stream_slots == 0 {
+            // Include off-camera instances. Continuation and shadow rays can
+            // reach geometry that is absent from the camera's first hits.
+            let identity = std::rc::Rc::downgrade(&scene.identity);
+            if let Some((_, eligible)) = self
+                .translation_only
+                .as_ref()
+                .filter(|(previous, _)| previous.ptr_eq(&identity))
+            {
+                features.translation_only_geometry = *eligible;
+            } else {
+                let eligible = scene.keys.iter().all(|key| is_translation_only(key.model));
+                self.translation_only = Some((identity, eligible));
+                features.translation_only_geometry = eligible;
+            }
+        }
+        let albedo_profiles = if raw_energy {
+            palette.path_albedo_profiles()
+        } else {
+            None
+        };
+        features.albedo_profile = albedo_profiles.is_some();
+        let glass_profile = if raw_energy
+            && features.single_solid
+            && !palette.has_dispersion
+            && options.exterior_ior == 1.
+        {
+            // single_solid counted the only active thickness-bearing mesh.
+            // Other materials cannot set the medium IOR or use this LUT.
+            scene.keys.iter().find_map(|key| {
+                if !palette
+                    .solid_rows
+                    .get(key.material)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    return None;
+                }
+                let row = palette
+                    .path_constants()
+                    .as_chunks::<12>()
+                    .0
+                    .get(key.material)?;
+                let roughness = f32::from_bits(row[1][1]);
+                let ior = f32::from_bits(row[3][2]);
+                (f32::from_bits(row[8][2]) > 0.
+                    && roughness.is_finite()
+                    && roughness > 0.
+                    && ior.is_finite()
+                    && ior > 1.)
+                    .then_some((roughness, ior))
+            })
+        } else {
+            None
+        };
+        features.glass_profile = glass_profile.is_some();
+        #[cfg(feature = "dx12")]
+        let sealed_receiver = if features.translation_only_geometry
+            && features.single_solid
+            && !palette.has_dispersion
+            && !layout.clustered
+            && !layout.grouped
+            && !layout.nee_exclusions
+            && !layout.software
+            && lights.extra.environment.is_none()
+        {
+            sealed_receiver::prepare(scene, palette, &set, layout)
+        } else {
+            None
+        };
+        #[cfg(feature = "dx12")]
+        if let Some(receiver) = &sealed_receiver {
+            features.sealed_receiver_faces = receiver.faces();
         }
         // Only external consumers of separated lighting need this atlas.
         let guide_height = if self.split {
@@ -916,18 +1100,10 @@ impl GpuReferenceTracer {
         if features.rtxpt && features.hit_resume && features.progressive {
             // Share frame shifts and domain keys. Each draw still applies
             // its own progressive index and per-pixel scramble.
-            use super::super::sequence::{address_key, pascal};
+            use super::super::sequence::pascal;
             raw.push([pascal(frame.reverse_bits()), 0, 0, 0]);
-            let domains = [
-                Domain::LightChoice,
-                Domain::LightSurface,
-                Domain::ScatterChoice,
-                Domain::ScatterDirection,
-            ];
             raw.extend(
-                (0..=options.max_bounces).map(|bounce| {
-                    domains.map(|domain| address_key(sampler.seed, domain, bounce, 0))
-                }),
+                (0..=options.max_bounces).map(|bounce| vertex_sample_keys(sampler.seed, bounce)),
             );
         }
         let mut cache_stamp = None;
@@ -1071,14 +1247,59 @@ impl GpuReferenceTracer {
         raw[6] = primary.cone()?;
         raw[7..12].copy_from_slice(&primary.ray_frame()?);
         raw[1][1] = raw.len() as u32;
-        raw.extend_from_slice(super::energy::table());
+        if let Some(profiles) = albedo_profiles {
+            raw.extend_from_slice(&profiles.values);
+        } else {
+            raw.extend_from_slice(super::energy::table());
+        }
         if palette.has_solids {
             raw[12][3] = raw.len() as u32;
-            raw.extend_from_slice(super::energy::glass());
+            if let Some((roughness, ior)) = glass_profile {
+                raw.extend_from_slice(&super::energy::glass_profile(roughness, ior));
+            } else {
+                raw.extend_from_slice(super::energy::glass());
+            }
         }
-        raw[1][2] = raw.len() as u32;
-        raw[1][3] = set.mesh_pages;
-        raw.extend_from_slice(&set.mesh_ranges);
+        let one_raygen = features.entry == super::PathEntry::RayGeneration
+            && !features.uses_local_queue()
+            && !features.fused;
+        if features.raw_vertex_keys {
+            use super::super::sequence::pascal;
+            raw[22][0] = raw.len() as u32;
+            raw[22][1] = pascal(frame.reverse_bits());
+            // The terminal hit still runs the vertex prologue before it
+            // checks the bounce budget and accumulates emission.
+            raw.extend(
+                (0..=options.max_bounces + 1)
+                    .map(|bounce| vertex_sample_keys(sampler.seed, bounce)),
+            );
+        }
+        if one_raygen && let Some(index) = set.inline_mesh_hit_index() {
+            raw[1][2..].copy_from_slice(&index);
+        } else {
+            raw[1][2] = raw.len() as u32;
+            raw[1][3] = set.mesh_pages;
+            raw.extend_from_slice(&set.mesh_ranges);
+        }
+        if one_raygen && layout.pages == 0 && features.standard {
+            raw[5][2] = raw.len() as u32;
+            if features.compact_path_materials {
+                let base = raw[1][1];
+                for (index, material) in palette
+                    .path_constants()
+                    .as_chunks::<12>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
+                    let profile = albedo_profiles
+                        .map_or(material[11][0], |profiles| base + profiles.offsets[index]);
+                    raw.extend_from_slice(&pack_path_material(material, profile));
+                }
+            } else {
+                raw.extend_from_slice(palette.path_constants());
+            }
+        }
         raw[3][0] = Domain::User as u32;
         raw[3][1] = raw.len() as u32;
         for (i, lamp) in lights
@@ -1093,6 +1314,10 @@ impl GpuReferenceTracer {
         }
         raw[3][2] = raw.len() as u32 - raw[3][1];
         lights.append_profiles(&mut raw);
+        #[cfg(feature = "dx12")]
+        if let Some(receiver) = &sealed_receiver {
+            receiver.append(&mut raw);
+        }
         let mut cfg = lights.lighting_params(size);
         // The backward containment ray is meaningful only for closed volumes.
         raw[4][2] = u32::from(palette.has_closed_volumes);

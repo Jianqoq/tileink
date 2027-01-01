@@ -165,6 +165,8 @@ DX12 和 Vulkan 默认用 `PathEntry::Compute` 发射融合的 Local 路径。�
 
 Path 独立准备 RR 相机引导并通过 Local 队列执行 NEE-AT 时，兼容设备默认用 RayGen 发射首段和续段光照。相机引导仍用 Compute。尺寸检查包含边缘补齐的区块。调用 `renderer.set_path_entry(pbr::PathEntry::Compute)` 可让两段都使用 Compute。不同入口可能有浮点舍入差异。
 
+DX12 的原始 1 SPP Path 在标准无贴图材质、无 alpha 裁切和有限面光源场景中，可以用一次 RayGen 追完整条实体玻璃路径。相机、各次反弹和 NEE-AT 沿用原采样，省去续段队列。复杂介质沿用原调度。显式选择 Compute 可以使用原有分段入口。 [粗玻璃调度实测](experiments/rough-glass-path-profile.md#单次-raygen-与-local-队列对照)
+
 全像素、分层采样的多样本 Path 也可以使用这套调度。每个样本独立确定首交和所在介质，第一条路径负责 RR 引导，后续路径只累加光照和首交自发光。每帧只执行一次 RR，样本之间复用队列和两张累加图。仅最后一个样本发布供下一帧选灯的反馈。自适应采样、焦散分支、辐射缓存和需要分离信号的插件仍走各自的兼容路径。详见 [Bistro 2 SPP 的性能和误差](experiments/bistro-multi-spp.md)。
 
 每条继续追踪的光路只入队一次。对使用独立 RR 引导、全像素、网格灯和分区天空的兼容路径，首段将待追踪的光线入队。续段 RayGen 查询交点，未命中时计算天空贡献，命中时把同一交点交给 ClosestHit。SER 使用下一次是否终止的提示。ClosestHit 负责材质求值、NEE-AT、阴影和下一条光线，后续反弹无需重新入队。采样数和反弹上限保持不变。

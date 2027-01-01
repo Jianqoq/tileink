@@ -38,6 +38,8 @@ pub(super) struct MeshLayout {
     usable_faces: usize,
     primitive_id: graphics::PrimitiveId,
     uv_pattern: u32,
+    #[cfg(feature = "dx12")]
+    closed_box_faces: Option<[u16; 6]>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) opacity_faces: Option<Box<[u8]>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -144,6 +146,8 @@ impl MeshLayout {
                 triangle_numbers(indices)
             },
             uv_pattern,
+            #[cfg(feature = "dx12")]
+            closed_box_faces: super::sealed_box::faces(vertices, indices, bounds.extents()),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             opacity_faces,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -186,6 +190,8 @@ impl MeshLayout {
             software: None,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             emitter_bounds: None,
+            #[cfg(feature = "dx12")]
+            closed_box_faces: self.closed_box_faces,
             primitive_id: self.primitive_id,
             uv_pattern: self.uv_pattern,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]

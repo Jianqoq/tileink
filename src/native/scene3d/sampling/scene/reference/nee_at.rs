@@ -68,6 +68,41 @@ fn bank_bytes([w, h]: [u32; 2], lights: u32, limit: u32) -> Result<u32> {
 }
 
 fn kernel(size: [u32; 2], entry: &'static str) -> Result<ShaderPipeline> {
+    feedback_kernel(size, entry, false, false)
+}
+
+const VOTE_STRIPES: u32 = 32;
+
+const fn striped_votes([w, h]: [u32; 2], lights: u32) -> bool {
+    // Each light and the total get a row of 32 counters. The neighborhood
+    // dispatch clears them using its first 16 columns on that row.
+    lights <= 128 && w >= VOTE_STRIPES && h.div_ceil(2) > lights
+}
+
+fn neighborhood_kernel(size: [u32; 2], lights: u32) -> Result<ShaderPipeline> {
+    feedback_kernel(
+        size.map(|d| d.div_ceil(2)),
+        "nee_neighborhood",
+        false,
+        striped_votes(size, lights),
+    )
+}
+
+fn reduce_kernel(size: [u32; 2], lights: u32) -> Result<ShaderPipeline> {
+    feedback_kernel(
+        size.map(|d| d + 7),
+        "nee_reduce",
+        lights <= 128,
+        striped_votes(size, lights),
+    )
+}
+
+fn feedback_kernel(
+    size: [u32; 2],
+    entry: &'static str,
+    indexed_tile_mass: bool,
+    striped_votes: bool,
+) -> Result<ShaderPipeline> {
     let mut kinds = vec![R::Buffer, R::Buffer];
     let mut bindings = vec![
         (0, "limits", B::Uniform(48)),
@@ -107,10 +142,15 @@ cbuffer limits:register(b0) {{
 }};
 #define AT_SIZE extent
 #define AT_LIGHTS lights
+#define TI_AT_INDEXED_REDUCTION {}
+#define TI_AT_STRIPED_VOTES {}
+#define TI_AT_VOTE_STRIPES {VOTE_STRIPES}u
 {layout}
 {address}
 {body}
-"
+",
+        u32::from(indexed_tile_mass),
+        u32::from(striped_votes)
     );
     super::super::super::gpu::program(
         ShaderSources {
@@ -217,11 +257,16 @@ impl History {
                 [1024, (lights * 4).min(262_144).div_ceil(1024)],
                 "nee_clear",
             )?,
-            counts: kernel([1024, lights.div_ceil(1024)], "nee_counts")?,
+            counts: feedback_kernel(
+                [1024, lights.div_ceil(1024)],
+                "nee_counts",
+                false,
+                striped_votes(size, lights),
+            )?,
             offsets: kernel([1, 1], "nee_offsets")?,
             fill: kernel([1024, lights.div_ceil(1024)], "nee_fill")?,
-            neighborhood: kernel(size.map(|d| d.div_ceil(2)), "nee_neighborhood")?,
-            reduce: kernel(size.map(|d| d + 7), "nee_reduce")?,
+            neighborhood: neighborhood_kernel(size, lights)?,
+            reduce: reduce_kernel(size, lights)?,
             banks: [allocate()?, allocate()?],
             last: None,
             index,
@@ -356,26 +401,30 @@ fn nee_at_rekey_preserves_only_surviving_votes_across_table_sizes() -> Result<()
     if !super::SamplingDevice::new(&ctx).supports_ray_queries() {
         return Ok(());
     }
-    // Keep a two-triangle lamp, remove 63 triangles before it, add a new lamp.
-    // Global-only votes stay global. The sky suffix changes absolute offsets.
+    // Keep a two-triangle lamp when the light list crosses into the indexed
+    // tile layout. Global-only votes stay global and the sky suffix moves.
     let old = EmitterKeys {
         analytic: 1,
-        meshes: vec![(11, 1..64), (12, 64..66)],
+        meshes: vec![(11, 1..126), (12, 126..128)],
     };
     let new = EmitterKeys {
         analytic: 1,
         meshes: vec![(12, 1..3), (13, 3..4)],
     };
-    let map = key_map(&old, 67, &new, 5);
+    const BEFORE: u32 = 129;
+    let map = key_map(&old, BEFORE, &new, 5);
     let size = [3, 2];
-    let mut before = vec![0u32; bank_bytes(size, 67, u32::MAX)? as usize / 4];
+    let mut before = vec![0u32; bank_bytes(size, BEFORE, u32::MAX)? as usize / 4];
     let bins = 6 * 6 + 2 * 2 * 128;
-    let old_tags = bins + 3 * 67 + 2 + 2;
+    let old_tags = bins + (3 * BEFORE + 2 + BEFORE.div_ceil(64)) as usize;
     const FAR: u32 = 1 << 31;
-    for (i, key) in [65u32, 1, 15, FAR | 66, 67, 0].into_iter().enumerate() {
+    for (i, key) in [127u32, 1, 15, FAR | 128, BEFORE, 0]
+        .into_iter()
+        .enumerate()
+    {
         before[6 * i..6 * i + 4].copy_from_slice(&[37, 123, key, 1f32.to_bits()]);
     }
-    for i in 0..67 {
+    for i in 0..BEFORE as usize {
         before[old_tags + i] = 1000 + i as u32;
     }
     let mut batch = NativeShaderBatch::new(&ctx);
@@ -386,7 +435,7 @@ fn nee_at_rekey_preserves_only_surviving_votes_across_table_sizes() -> Result<()
         batch.buffer(bytemuck::cast_slice(&[3u32, 2, 5, 2, 8, 1, 0, 1, 0, 0, 0, 0]).to_vec())?;
     batch.record(&kernel(size, "nee_remap")?, &[params, out, prior, mapping])?;
     batch.record(&kernel([2, 1], "nee_neighborhood")?, &[params, out])?;
-    batch.record(&kernel([10, 9], "nee_reduce")?, &[params, out])?;
+    batch.record(&reduce_kernel(size, 5)?, &[params, out])?;
     batch
         .batch
         .readback(out.0)
@@ -399,13 +448,14 @@ fn nee_at_rekey_preserves_only_surviving_votes_across_table_sizes() -> Result<()
     }
     assert_eq!(&words[bins..bins + 6], &[4, 1, 1, 1, 0, 1]);
     let tags = bins + 3 * 5 + 2 + 1;
-    assert_eq!(&words[tags..tags + 5], &[1000, 1064, 1065, 0, 1066]);
+    assert_eq!(&words[tags..tags + 5], &[1000, 1126, 1127, 0, 1128]);
     for tile in words[36..bins].chunks_exact(128) {
-        assert!(tile.is_sorted());
-        for group in tile.chunk_by(|x, y| x >> 8 == y >> 8) {
-            assert!(matches!(group[0] >> 8, 1 | 3 | 5 | 7 | 9));
+        assert!(tile.iter().map(|&x| x as u16).is_sorted());
+        for group in tile.chunk_by(|x, y| x & 0xff00 == y & 0xff00) {
+            assert!(matches!((group[0] >> 8) & 255, 1 | 3 | 5 | 7 | 9));
             assert!(group.iter().all(|&x| (x & 255) as usize == group.len()));
         }
+        assert_eq!(tile[..5].iter().map(|&x| x >> 16).sum::<u32>(), 16384);
     }
     Ok(())
 }
@@ -549,26 +599,45 @@ fn nee_at_vote_reduction_counts_colliding_ids_once_across_shifted_edges() -> Res
     if !super::SamplingDevice::new(&ctx).supports_ray_queries() {
         return Ok(());
     }
-    // Odd dimensions put the same set of lights above and below the
-    // capacity of the half-resolution clear. Exercise both storage paths.
-    for size in [[19u32, 11], [33, 15]] {
-        const LIGHTS: u32 = 129;
+    // Cover the packed counters, shape reuse, and the first extent that
+    // fits the striped counters. Include each adjacent fallback boundary.
+    for (size, lights, striped) in [
+        ([19u32, 11], 129, false),
+        ([33, 15], 129, false),
+        ([32, 257], 128, true),
+        ([31, 257], 128, false),
+        ([32, 256], 128, false),
+        ([32, 259], 129, false),
+    ] {
+        assert_eq!(striped_votes(size, lights), striped);
         let pixels = (size[0] * size[1]) as usize;
         let tiles = size
             .map(|d| (d as usize + 14) / 8)
             .into_iter()
             .product::<usize>();
         let bins = 6 * pixels + 128 * tiles;
-        let mut bank = vec![0u32; bank_bytes(size, LIGHTS, u32::MAX)? as usize / 4];
-        let shapes = bins + 4 * LIGHTS as usize + 2 + LIGHTS.div_ceil(64) as usize;
-        let spread = size[0].div_ceil(2) * size[1].div_ceil(2) >= LIGHTS;
+        let mut bank = vec![0u32; bank_bytes(size, lights, u32::MAX)? as usize / 4];
+        let shapes = bins + 4 * lights as usize + 2 + lights.div_ceil(64) as usize;
+        let spread = size[0].div_ceil(2) * size[1].div_ceil(2) >= lights;
+        let stripe_word = |id: usize, stripe: u32| {
+            let x = (stripe & !1) as usize + 1;
+            (id * size[0] as usize + x) * 6 + 4 + (stripe & 1) as usize
+        };
         // Lighting populated the shape array. No stale data may survive
         // in a reused counter, including the very last light.
-        bank[shapes..shapes + 4 * LIGHTS as usize].fill(0x3f800000);
-        let mut expected = vec![0u32; LIGHTS as usize + 1];
+        bank[shapes..shapes + 4 * lights as usize].fill(0x3f800000);
+        if striped {
+            for id in 0..=lights as usize {
+                for stripe in 0..VOTE_STRIPES {
+                    bank[stripe_word(id, stripe)] = 0x3f800000;
+                }
+            }
+        }
+        let mut expected = vec![0u32; lights as usize + 1];
         for i in 0..pixels {
-            // IDs 1, 65 and 129 share a slot. Include global-only and absent votes.
-            let id = [1u32, 65, 129, 1, 0, 64, 128, 1, 65, 2][i % 10];
+            // IDs 1 and 65 share a slot in both layouts. Include the last
+            // light as well as global-only and absent votes.
+            let id = [1u32, 65, lights, 1, 0, 64, 128, 1, 65, 2][i % 10];
             if id != 0 {
                 expected[0] += 1;
                 expected[id as usize] += 1;
@@ -576,11 +645,11 @@ fn nee_at_vote_reduction_counts_colliding_ids_once_across_shifted_edges() -> Res
                 bank[6 * i + 3] = 1f32.to_bits();
             }
         }
-        let neighborhood = kernel(size.map(|d| d.div_ceil(2)), "nee_neighborhood")?;
-        let reduce = kernel(size.map(|d| d + 7), "nee_reduce")?;
+        let neighborhood = neighborhood_kernel(size, lights)?;
+        let reduce = reduce_kernel(size, lights)?;
         let mut batch = NativeShaderBatch::new(&ctx);
         for frame in 0..8 {
-            let args = [size[0], size[1], LIGHTS, frame, LIGHTS, 0, 0, 1, 0, 0, 0, 0];
+            let args = [size[0], size[1], lights, frame, lights, 0, 0, 1, 0, 0, 0, 0];
             let params = batch.buffer(bytemuck::cast_slice(&args).to_vec())?;
             let out = batch.buffer(bytemuck::cast_slice(&bank).to_vec())?;
             batch.record(&neighborhood, &[params, out])?;
@@ -594,14 +663,17 @@ fn nee_at_vote_reduction_counts_colliding_ids_once_across_shifted_edges() -> Res
         assert_eq!(data.len(), 8);
         for (frame, buf) in data.iter().enumerate() {
             let words: &[u32] = bytemuck::cast_slice(buf);
-            assert_eq!(words[bins], expected[0], "total at {size:?}, frame {frame}");
-            for (i, &count) in expected.iter().enumerate().skip(1) {
-                let slot = if spread {
-                    shapes + 4 * (i - 1)
+            for (i, &count) in expected.iter().enumerate() {
+                let actual = if striped {
+                    (0..VOTE_STRIPES)
+                        .map(|stripe| words[stripe_word(i, stripe)])
+                        .sum()
+                } else if spread && i != 0 {
+                    words[shapes + 4 * (i - 1)]
                 } else {
-                    bins + i
+                    words[bins + i]
                 };
-                assert_eq!(words[slot], count, "light {i} at {size:?}, frame {frame}");
+                assert_eq!(actual, count, "counter {i} at {size:?}, frame {frame}");
             }
         }
     }
@@ -645,9 +717,10 @@ fn nee_at_local_votes_keep_facing_patches_and_exact_multiplicities() -> Result<(
         &kernel([8, 8], "nee_counts")?,
         &[config, next, prior, dist, src],
     )?;
-    for entry in ["nee_offsets", "nee_fill", "nee_neighborhood", "nee_reduce"] {
+    for entry in ["nee_offsets", "nee_fill", "nee_neighborhood"] {
         batch.record(&kernel([8, 8], entry)?, &[config, next])?;
     }
+    batch.record(&reduce_kernel([8, 8], 4)?, &[config, next])?;
     batch
         .batch
         .readback(next.0)
@@ -667,9 +740,9 @@ fn nee_at_local_votes_keep_facing_patches_and_exact_multiplicities() -> Result<(
         [1, 1, 0, 0]
     );
     let list = &words[tiles..tiles + 128];
-    assert!(list.is_sorted());
+    assert!(list.iter().map(|&x| x as u16).is_sorted());
     let light = |entry: u32| {
-        let code = entry >> 8;
+        let code = (entry >> 8) & 255;
         assert_ne!(code, 0);
         let width = code & code.wrapping_neg();
         let leader = (code - width) / 2;
@@ -680,7 +753,7 @@ fn nee_at_local_votes_keep_facing_patches_and_exact_multiplicities() -> Result<(
     for key in [1, 3, 4] {
         assert!(list.iter().any(|&entry| light(entry) == key));
     }
-    for group in list.chunk_by(|a, b| a >> 8 == b >> 8) {
+    for group in list.chunk_by(|a, b| a & 0xff00 == b & 0xff00) {
         assert!(matches!(light(group[0]), 1 | 3 | 4));
         assert!(
             group
@@ -688,5 +761,15 @@ fn nee_at_local_votes_keep_facing_patches_and_exact_multiplicities() -> Result<(
                 .all(|entry| (entry & 255) as usize == group.len())
         );
     }
+    for (key, &rec) in runs.iter().enumerate() {
+        let width = 1 << (rec >> 24);
+        let run = 2 * (key & !(width - 1)) + width;
+        let repeats = list
+            .iter()
+            .filter(|&&x| ((x >> 8) & 255) as usize == run)
+            .count();
+        assert_eq!(list[key] >> 16, (128 * repeats / width) as u32);
+    }
+    assert_eq!(list[..4].iter().map(|&x| x >> 16).sum::<u32>(), 16384);
     Ok(())
 }

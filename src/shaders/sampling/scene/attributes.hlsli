@@ -15,9 +15,22 @@ void ti_attributes(inout TiHit hit,bool rebuild,float3 view,float diameter,inout
 void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out float4 result[9]){
 #endif
     [unroll]for(uint k=0;k<9;k++)result[k]=0;
-    uint addr=16+80*uint(id.x);
+#if defined(TI_PATH_SURFACE) && TI_ANCHOR_IN_SHADING
+    // The material fetch also owns the geometric hit in this path. Retain
+    // integer identities, including primitive indices above the FP32 limit.
+    uint object_index=hit.obj,primitive_index=hit.prim;
+#else
+    uint object_index=uint(id.x),primitive_index=uint(id.y);
+#endif
+    uint addr=16+80*object_index;
     float4 info=asfloat(objects.Load4(addr));
+#if TI_TRANSLATION_ONLY_GEOMETRY && defined(TI_PATH_SURFACE)
+    // The host has verified the linear part of every instance transform.
+    // Local edges and normals already have the correct world orientation.
+    const float3x3 m=float3x3(1,0,0,0,1,0,0,0,1);
+#else
     float3x3 m=float3x3(asfloat(objects.Load3(addr+16)),asfloat(objects.Load3(addr+32)),asfloat(objects.Load3(addr+48)));
+#endif
     float3 t=float3(asfloat(objects.Load(addr+28)),asfloat(objects.Load(addr+44)),asfloat(objects.Load(addr+60)));
     uint slot=uint(info.x)*3;
 #ifdef TI_BASIC_VERTEX
@@ -30,7 +43,7 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     if(!rebuild)tri=hit.vertices;
     else
 #endif
-    tri=TI_MESH(slot+1).Load3(12*uint(id.y));
+    tri=TI_MESH(slot+1).Load3(12*primitive_index);
     uint stream=info.w<0?slot+2:slot;
     // Negative layouts carry the bind stride and an optional tangent bit.
 #if TI_UNIFORM_POSE_STRIDE
@@ -84,6 +97,8 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #if TI_REUSE_EDGES
     float3 e=hit.edge0,f=hit.edge1;
     if(rebuild){e=mul(m,x[1]-x[0]);f=mul(m,x[2]-x[0]);}
+#elif TI_TRANSLATION_ONLY_GEOMETRY && defined(TI_PATH_SURFACE)
+    float3 e=x[1]-x[0],f=x[2]-x[0];
 #elif TI_ORDERED_MATH
     float3 e=ti_rg_mul(m,x[1]-x[0]),f=ti_rg_mul(m,x[2]-x[0]);
 #else
@@ -95,6 +110,8 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     // the anchored hit and the departure plane used by self-hit rejection.
 #if TI_ORDERED_MATH
     if(rebuild)ti_resolve_edges(hit,-view,true,ti_rg_mul(m,x[0])+t,e,f);
+#elif TI_TRANSLATION_ONLY_GEOMETRY
+    if(rebuild)ti_resolve_edges(hit,-view,true,x[0]+t,e,f);
 #else
     float3x4 world=float3x4(float4(m[0],t.x),float4(m[1],t.y),float4(m[2],t.z));
     if(rebuild)ti_resolve_edges(hit,-view,true,mul(world,float4(x[0],1)),e,f);
@@ -112,6 +129,10 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
     float3 axis_x=safe_unit(cross(g,view),normalize(cross(abs(view.z)<0.9?float3(0,0,1):float3(0,1,0),view)));
     float3 axis_y=cross(view,axis_x);
 #endif
+#if TI_TRANSLATION_ONLY_GEOMETRY && defined(TI_PATH_SURFACE)
+    const float orientation=1;
+    float3 raw_n=n;
+#else
     float orientation=determinant(m)<0?-1:1;
     float3x3 cofactor=float3x3(cross(m[1],m[2]),cross(m[2],m[0]),cross(m[0],m[1]));
 #if TI_ORDERED_MATH
@@ -119,9 +140,13 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #else
     float3 raw_n=mul(cofactor,n)*orientation;
 #endif
+#endif
     n=safe_unit(raw_n,g);
     float3 plane=cross(e,f);
 #ifdef TI_PATH_SURFACE
+#if TI_SOLID_LAUNCH_BOUND
+    hit.launch_interior=ti_solid_launch_interior(hit.position,w,e,f,plane);
+#endif
 #if TI_SURFACE_OFFSET
     // Project transform and world-space roundoff onto the geometric
     // normal. A large tangential coordinate alone need not move the ray.
@@ -174,7 +199,11 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
         float2 b=float2(dot(cross(projected,f),plane),dot(cross(e,projected),plane))/max(dot(plane,plane),1e-30f);
         if(!all(isfinite(b)))b=0;
         float3 diff=(vertex_n[1]-vertex_n[0])*b.x+(vertex_n[2]-vertex_n[0])*b.y;
+#if TI_TRANSLATION_ONLY_GEOMETRY
+        diff*=flip;
+#else
         diff=mul(cofactor,diff)*(orientation*flip);
+#endif
         dn[j]=(diff-n*dot(diff,n))/max(1e-12f,length(raw_n));
 #else
         float2 b=weights_at(float2(p)+0.5+(j?float2(0,1):float2(1,0)),t,mul(m,x[0]),e,f,id.zw)-id.zw;

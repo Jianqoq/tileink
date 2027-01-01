@@ -235,6 +235,8 @@ pub(super) fn compile<'a>(
                 local_bounds: mesh.bounds.extents().map(glam::Vec3::from),
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 emitter_bounds: mesh.emitter_bounds.clone(),
+                #[cfg(feature = "dx12")]
+                closed_box_faces: mesh.closed_box_faces,
                 #[cfg(any(feature = "dx12", feature = "vulkan"))]
                 cutout,
                 geometry: Rc::clone(&geometry),

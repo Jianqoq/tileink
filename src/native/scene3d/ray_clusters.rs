@@ -124,6 +124,8 @@ impl Mesh {
             lod: self.lod.clone(),
             pose_levels: self.pose_levels.clone(),
             emitter_bounds: self.emitter_bounds.clone(),
+            #[cfg(feature = "dx12")]
+            closed_box_faces: None,
             software: self
                 .software
                 .as_ref()

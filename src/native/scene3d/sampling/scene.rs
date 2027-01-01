@@ -154,6 +154,8 @@ pub(super) const QUERY: &str = concat!(
     "\n#undef TI_ALPHA_PAGE\n#endif\n",
     include_str!("../../../shaders/sampling/scene/query.hlsli"),
     "\n",
+    include_str!("../../../shaders/sampling/scene/launch_offset.hlsli"),
+    "\n",
     include_str!("../../../shaders/hybrid/software.hlsli")
 );
 pub(in crate::native::scene3d) const EXACT: usize = 1 << 24;

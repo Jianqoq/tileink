@@ -12,6 +12,8 @@ mod mesh_layout;
 use mesh_layout::{CutoutSupport, MeshLayout};
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(super) mod mega;
+#[cfg(feature = "dx12")]
+mod sealed_box;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub use mega::{MegaGeometrySettings, MegaGeometryUsage};
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -82,6 +84,8 @@ pub struct Mesh {
     software: Option<Rc<hybrid::Source>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     emitter_bounds: Option<Rc<[[Vec3; 2]]>>,
+    #[cfg(feature = "dx12")]
+    closed_box_faces: Option<[u16; 6]>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pages: Option<pbr::virtual_geometry::Tree>,
     geometry: Geometry,
