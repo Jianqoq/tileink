@@ -458,6 +458,10 @@ Lumenfold 的 NRC 导入、RTXDI 模式回退、REBLUR 信号及 ORCA + SHaRC �
 
 [混合光追自适应画质](experiments/adaptive-render-quality.md#控制与光路)记录 Epic Games（UE 5.9）、Unity Technologies（6000.5）、Funkhouser 与 Séquin（1993）的多项画质预算参考，以及 PBRT 4e、Ouyang 等（2021）和 NVIDIA RTXDI 团队的续追抽样与储样边界。控制器和渲染器接入为独立实现。
 
+[灯桥镇窗后漫射光路复用](experiments/rear-transmission-gi-reuse.md#资料与实现边界)记录 Panteleev（NVIDIA，2020）的透射主表面替换、Ouyang 等（2021）和 NVIDIA RTXDI 团队的重连与储样资料，以及 NVIDIA SHaRC 的稀疏更新与查询职责。候选分档和实测结果由 Tileink 独立完成。同一份报告记录 NVIDIA GameWorks Falcor 9.0 全路径与 RTXDI 示例的透射覆盖范围，以及依据 Falcor 和 NVIDIA SER 资料开展的选灯、材质、payload 和调度消融。
+
+[纯三角形发光体的候选求值](experiments/bistro-nee-at.md#纯三角形发光体的候选求值)使用 NVIDIA RTX 团队的实时路径追踪白皮书（2026）及 RTXPT `LightSampler` 核对 NEE-AT 候选与可见性的边界。Pharr、Jakob、Humphreys（2023）的 PBRT 用于核对光源与 BSDF PDF 的配合，Moreau、Pharr、Clarberg（2019）用于评估更换光源分布的方案。Tileink 独立特化已有几何求值，使用原采样器。
+
 [灯桥镇长距离移动](experiments/lumenfold-hybrid-noise.md#灯桥镇长距离移动与-nrc-流送范围)列出 NVIDIA RTX 团队的 RTXGI 2.9／NRC 0.16 文档、Müller 等（2021）、Juha Sjoholm（2022）和 Khronos 规范对缓存范围、生命周期及提交停顿排查的具体依据。
 
 [混合光追实验](experiments/bistro-hybrid-transport.md)与[测量表](experiments/bistro-hybrid-transport.csv)记录具体机位、参考、采样预算、失败项和取舍。Bistro 的遮挡率、帧时间和玻璃残差均为本地实测，不归于上述文献作者。镜面和窗口的早期对照分别见[立镜运动](bistro-mirror-motion.md)及[窗户运动](experiments/bistro-window-motion.md)。

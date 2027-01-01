@@ -707,6 +707,10 @@ impl GpuReferenceTracer {
                     && lights.profiles.is_empty()
                     && (lights.base.active == 0
                         || (guided_output && count_lamps == lights.base.active)),
+            mesh_lights_only: local_path
+                && set.keys.analytic == 0
+                && lights.extra.environment.is_none()
+                && !set.keys.meshes.is_empty(),
         };
         let local_cutout =
             local && features.local_cone() && features.masks == MaskSampling::SingleCutout;

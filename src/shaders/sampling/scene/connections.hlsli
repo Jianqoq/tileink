@@ -323,6 +323,15 @@ TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,ui
 #if TI_CONNECTION_PROFILE
     c.id=kind==6u?0u:uint(TI_LOAD(emitters,ti_emitter_at(key,4)).x);
 #endif
+#if TI_MESH_LIGHTS_ONLY
+    // The host proved that the emitter table has no analytic lights or sky.
+    // Keep each triangle's sidedness, area PDF and deferred endpoint evaluation.
+#if TI_NEE_FEEDBACK
+    c.ray=ti_light_ray(key,kind,h.position,uv-0.5f,true,true,true);
+#else
+    c.ray=ti_light_ray(key,kind,h.position,uv-0.5f,true,false,true);
+#endif
+#else
 #if !TI_CDF_TREE
 #if TI_SKY_SUFFIX
     // Use the same contiguous suffix as ti_sky_patch. The branch can
@@ -338,6 +347,7 @@ TiConnection ti_light_candidate(TiHit h,bool volume,bool transmit,float3 axis,ui
         c.ray=ti_light_ray(key,kind,h.position,uv-0.5f,true,true);
 #else
         c.ray=ti_light_ray(key,kind,h.position,uv-0.5f);
+#endif
 #endif
 #if TI_POINT_PROGRAM
     // Use the same radiance for NEE and BSDF misses. The original sky

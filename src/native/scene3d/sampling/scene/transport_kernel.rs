@@ -144,6 +144,7 @@ pub(super) struct Features {
     pub terminal_visibility: bool,
     pub masks: MaskSampling,
     pub area_only: bool,
+    pub mesh_lights_only: bool,
     pub ies_profiles: bool,
     pub cdf_tree: bool,
     pub lights: LightSelection,
@@ -646,6 +647,7 @@ pub(super) fn kernel(
         terminal_visibility,
         masks,
         area_only,
+        mesh_lights_only,
         ies_profiles,
         cdf_tree,
         lights,
@@ -924,6 +926,9 @@ pub(super) fn kernel(
     }
     if standard {
         specialization.push_str("#define TI_STANDARD 1\n");
+    }
+    if mesh_lights_only {
+        specialization.push_str("#define TI_MESH_LIGHTS_ONLY 1\n");
     }
     if open_only {
         specialization.push_str("#define TI_OPEN_ONLY 1\n");
@@ -1273,6 +1278,7 @@ mod tests {
             terminal_visibility: false,
             masks: MaskSampling::General,
             area_only: false,
+            mesh_lights_only: false,
             ies_profiles: false,
             cdf_tree: false,
             lights: LightSelection::NeeAt,

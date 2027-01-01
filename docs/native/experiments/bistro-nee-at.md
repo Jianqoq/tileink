@@ -261,3 +261,22 @@ RTX 4090，621.47，Bistro Outside 同一导出机位，普通 TLAS、原始几�
 GPU 整帧为同一帧内的各阶段之和，不含窗口呈现。显存是设备读数，未采集进程独占值或峰值。每端两次 2 候选运行都比两次 5 候选运行慢。差异主要出现在追踪阶段，仅凭这些计时无法判定该阶段内部的耗时变化机制。
 
 每次运行的最后一帧按同一显示流程保存。首轮 5 与首轮 2 的 8 位显示 RGB MAE，DX12 和 Vulkan 分别为 2.91、3.04。重复运行 5 的 MAE 分别为 1.29、0.92。这组只衡量实时输出差异，未与 Cycles 或运动序列比较。原始报告和 PNG 位于本地 `artifact/path-quality-options/`。保留 5 为默认，2–8 作为手动预算。若要判断另一场景是否受益，需按该场景的灯光分布复测。
+
+## 纯三角形发光体的候选求值
+
+前面的[同机位 Falcor 对照](rear-transmission-gi-reuse.md#falcor-全路径耗时差距的拆分)发现，低面数小房间主要耗在路径着色，减少 NEE-AT 候选会改变采样方差，而 Bistro 的同类试验反而更慢。本次保留候选、概率、BSDF 权重和阴影验证，只为活跃光源表全部由网格三角形组成的实时 Path 选择编译变体。网格数量、三角形数量、材质或场景名称均不参与判断。候选阶段直接计算三角形的面积采样和单双面条件，赢家仍走原有端点求值。光源表新增解析灯或环境光时，由现有变体选择恢复通用求值。实现沿用 Tileink 的三角形计算。
+
+基线 `fb332c28c`，同一隔离工具链，RTX 4090 / 621.47、原生 1920 × 1080、1 SPP、6 次反弹、5 个候选，无轮盘和重建。场景为同机位 Falcor 对照的小房间，使用无玻璃和粗糙度 0.20 的封闭玻璃。DX12 日志确认实际加载 Agility 620，常规路径使用 DXC 1.8.2502.8。每个实例预热 60 帧后采 120 帧。粗玻璃使用候选、原版、原版、候选的顺序，合并同一档的 240 帧。整帧 GPU 时间汇总渲染提交与显示变换，不计回读和窗口呈现。原始 HLSL 与编译变体用独立的可执行文件交错比较，着色器中的采样候选、完整路径上限和每次选灯的阴影查询上限相同。
+
+| 场景 | 后端 | GPU 均值，原版 → 候选 ms | GPU P95，原版 → 候选 ms | GPU 等效 FPS |
+| --- | --- | ---: | ---: | ---: |
+| 空窗 | DX12 | 5.033 → 4.596 | 5.381 → 4.931 | 198.69 → 217.60 |
+| 0.20 粗玻璃 | DX12 | 6.765 → 6.428 | 7.058 → 6.661 | 147.82 → 155.57 |
+| 空窗 | Vulkan | 4.221 → 3.900 | 4.504 → 4.171 | 236.90 → 256.39 |
+| 0.20 粗玻璃 | Vulkan | 5.820 → 5.464 | 6.060 → 5.773 | 171.82 → 183.02 |
+
+同一后端四组最终原始输出均逐字节匹配。首轮 DX12 还试了理想玻璃，6.011 → 5.645 ms，同样匹配。定版复测使用更窄的实时 Path 判定和原始着色器基线，首轮结果与最终表分开。没有用本试验数据推算带天空和解析灯的场景。逐帧 CSV、截图和运行脚本位于 `artifact/rear-gi/falcor/mesh-nee-stock-*`。首次从仓库根目录运行 Cargo 时，构建脚本的目录扫描遇到访问受限路径。改在已存在的隔离源码目录构建，GPU 计时用同目录下的自动工具链选择。
+
+DX12 和 Vulkan 的 Release 单线程快照均通过。`merged` 覆盖无环境光且包含多个发光面片的特化，`near_mesh_light_occlusion`、`textured_mesh_light` 和 `vitrine_clear` 覆盖带环境光的通用分支。两端各组的 1 SPP 与 4 SPP 共 16 张 PNG 在优化开关前后逐字节匹配。复用固定 Cycles 8192 SPP 参考，未更新跟踪中的 PNG。DX12 快照和计时的最终对照均确认实际加载 SDK 620。`cargo fmt --all --check` 通过，隔离源码的 `cargo clippy --release` 完成并报告了现有警告。
+
+研究参考 NVIDIA RTX 团队 2026 年的《Real-Time Path Tracing in Games: Best Practices for Performance and Scalability》和 RTXPT 的 `LightSampler`，核对多候选与最后一次阴影查询的分工。Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的 PBRT 第四版用于核对选灯 PDF 与 BSDF 的 MIS。Pierre Moreau、Matt Pharr、Petrik Clarberg（2019）关于实时动态多灯采样的工作用于评估分层光源树。本次保留现有光源分布，优化候选的几何求值。 [NVIDIA 白皮书](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/README.md) · [RTXPT LightSampler](https://github.com/NVIDIA-RTX/RTXPT/blob/main/Rtxpt/Shaders/PathTracer/Lighting/LightSampler.hlsli) · [PBRT 第四版](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [动态多灯采样](https://research.nvidia.com/labs/rtr/publication/moreau2019manylight/)

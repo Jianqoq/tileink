@@ -19,7 +19,8 @@ void ti_mesh_endpoint(uint key,float2 bary,inout TiEmitterRay r){
 #if TI_HIT_QUEUE && TI_SKY_QUADS && !TI_CDF_TREE && defined(__spirv__)
 #define TI_SKY_SUFFIX 1
 #endif
-TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool evaluate=true,bool estimate=false){
+TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool evaluate=true,bool estimate=false,
+                          bool triangle_only=false){
     TiEmitterRay r=(TiEmitterRay)0;
     r.endpoint=uint2(~0u,~0u);
     r.emission=TI_LOAD(emitters,ti_emitter_at(key,0)).xyz;
@@ -27,7 +28,7 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
     // The hit queue always routes the sky patch suffix through
     // ti_environment_draw. Its rays never use the panorama CDF here.
 #if !TI_SKY_SUFFIX
-    if(kind==6u){
+    if(!triangle_only && kind==6u){
         ti_sky_sample(uv+0.5f,r.direction,r.emission,r.density);
         r.distance_to_light=3.402823466e38f;
         r.cone=1.0f;
@@ -35,7 +36,7 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
     }
 #endif
 #if !TI_DISTANT
-    if(kind==0u)
+    if(!triangle_only && kind==0u)
 #endif
     {
         r.direction=-a.xyz;
@@ -47,10 +48,11 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
     float4 b=TI_LOAD(emitters,ti_emitter_at(key,2));
     float3 delta=a.xyz-position;
     float3 area_vector=0;
-    if(kind>=3u){
-        float3 edge_v=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
+    if(triangle_only || kind>=3u){
+        float4 edge=TI_LOAD(emitters,ti_emitter_at(key,3));
+        float3 edge_v=edge.xyz;
         area_vector=cross(b.xyz,edge_v);
-        if(kind==3u)delta+=b.xyz*uv.x+edge_v*uv.y;
+        if(!triangle_only && kind==3u)delta+=b.xyz*uv.x+edge_v*uv.y;
         else{
             float2 unit=uv+0.5f;
             float t=sqrt(unit.x);
@@ -61,7 +63,7 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
                 // Before selection these two lanes hold barycentrics. Resolve
                 // the real endpoint before exposing the ray to visibility.
                 r.endpoint=asuint(bary);
-                r.emission*=max(0.015625f,TI_LOAD(emitters,ti_emitter_at(key,3)).w);
+                r.emission*=max(0.015625f,edge.w);
             }else if(evaluate)ti_mesh_endpoint(key,bary,r);
         }
     }
@@ -72,7 +74,7 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
     r.cone=1.0f;
 #if !TI_DIRECTIONAL_ANALYTICS
     float3 shape=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
-    if(kind==1u || kind==2u){
+    if(!triangle_only && (kind==1u || kind==2u)){
         float radius=shape.x;
         if(radius>0){
             // Sample the visible spherical cap in solid angle. Evaluate the
@@ -100,13 +102,13 @@ TiEmitterRay ti_light_ray(uint key,uint kind,float3 position,float2 uv,bool eval
             if(!isfinite(r.density))r.distance_to_light=0;
         }
     }
-    if(kind==2u){
+    if(!triangle_only && kind==2u){
         float x=dot(-r.direction,b.xyz)-b.w;
         float ramp=saturate(x/(shape.y>0?shape.y:a.w-b.w));
         r.cone=shape.y>0?max(shape.z,ramp*ramp*(3-2*ramp)):ramp*ramp;
     }else
 #endif
-    if(kind>=3u){
+    if(triangle_only || kind>=3u){
         float projected=dot(area_vector,-r.direction);
         if(kind==5u)projected=abs(projected);
         r.density=projected>0.0f ? r2/projected : 0.0f;
