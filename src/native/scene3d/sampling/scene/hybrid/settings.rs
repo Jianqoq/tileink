@@ -123,26 +123,6 @@ impl Default for Occlusion {
     }
 }
 
-/// World-space diffuse irradiance collected in disjoint distance intervals.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cascades {
-    /// Zero disables indirect light.
-    pub levels: u32,
-    pub spacing: f32,
-    pub directions: u32,
-    pub capacity: u32,
-}
-impl Default for Cascades {
-    fn default() -> Self {
-        Self {
-            levels: 3,
-            spacing: 0.5,
-            directions: 8,
-            capacity: 16_384,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Reflections {
     /// Set to zero to trace every eligible ray against the scene.
@@ -267,20 +247,15 @@ impl Default for NrcGi {
 pub struct Settings {
     pub intersection: Intersection,
     pub direct: Direct,
-    pub indirect: Cascades,
-    /// When present, selects RTXDI `ReSTIR` GI in place of the cascade solve.
+    /// When present, selects RTXDI `ReSTIR` GI for diffuse indirect light.
     pub restir_gi: Option<RestirGi>,
-    /// When present, selects the joint cache in place of the cascade solve.
+    /// When present, selects the joint cache for diffuse indirect light.
     pub orca_sharc: Option<OrcaSharc>,
-    /// When available, selects the NVIDIA neural cache in place of the cascade solve.
+    /// When available, selects the NVIDIA neural cache for diffuse indirect light.
     pub nrc: Option<NrcGi>,
     /// Optional guaranteed streaming region, [min, max] in scene coordinates.
     /// Reserve it at NRC startup while retaining the live scene's feature scale.
     pub nrc_streaming_bounds: Option<[[f32; 3]; 2]>,
-    /// Opt in to experimental adaptive screen probes for indirect diffuse
-    /// lighting with diffuse NRD. Skipping compatible receivers can save
-    /// tracing work, but rare bright paths can spread into a visible patch.
-    pub adaptive_screen_probes: bool,
     /// Reduce diffuse continuation behind thin sheets and open interfaces
     /// in guided per-pixel GI.
     /// The caller may adapt this between frames without resetting history.
@@ -315,12 +290,10 @@ impl Default for Settings {
         Self {
             intersection: Intersection::Auto,
             direct: Direct::default(),
-            indirect: Cascades::default(),
             restir_gi: None,
             orca_sharc: None,
             nrc: None,
             nrc_streaming_bounds: None,
-            adaptive_screen_probes: false,
             glass_diffuse_reduction: None,
             reflections: Some(Reflections::default()),
             occlusion: Occlusion::default(),
@@ -393,7 +366,6 @@ impl Settings {
             ));
         }
         let d = self.direct;
-        let g = self.indirect;
         let a = self.occlusion;
         let positive = |v: f32| v > 0. && v.is_normal();
         let nonnegative = |v: f32| v == 0. || positive(v);
@@ -412,7 +384,6 @@ impl Settings {
             || !(0.5..=1.0).contains(&self.tsr_scale)
             || !(-20.0..=20.0).contains(&self.exposure)
             || !self.environment.into_iter().all(nonnegative)
-            || g.levels > 6
             || self.nrc.is_some_and(|gi| {
                 self.restir_gi.is_some()
                     || self.orca_sharc.is_some()
@@ -438,11 +409,6 @@ impl Settings {
                     || !(0.0..=256.).contains(&gi.spatial_radius)
                     || !(1..=4).contains(&gi.bounces)
             })
-            || (g.levels > 0
-                && (!positive(g.spacing)
-                    || !(1..=64).contains(&g.directions)
-                    || !g.capacity.is_power_of_two()
-                    || !(64..=1_048_576).contains(&g.capacity)))
             || self.reflections.is_some_and(|r| {
                 r.screen_steps > 256
                     || !positive(r.thickness)
@@ -544,9 +510,10 @@ mod tests {
         s.direct.candidates = 0;
         assert!(s.validate().is_err());
         s.direct.candidates = 1;
-        s.indirect.capacity = 123;
+        s.restir_gi = Some(RestirGi::default());
+        s.orca_sharc = Some(OrcaSharc::default());
         assert!(s.validate().is_err());
-        s.indirect.levels = 0;
+        s.orca_sharc = None;
         s.validate().unwrap();
         s.occlusion.thickness = f32::NAN;
         assert!(s.validate().is_err());

@@ -173,7 +173,7 @@
   const $ = selector => document.querySelector(selector);
   const dialog = $("dialog"), stage = $(".stage"), slider = $("input");
   const category = $("#category"), variant = $("#variant"), scope = $("#scope"), compare = $("#compare");
-  const modes = { hybrid: "混合光追 DLAA", "hybrid-restir-gi": "混合光追 · ReSTIR GI", "hybrid-orca-sharc": "混合光追 · ORCA + SHaRC", "hybrid-nrc": "混合光追 · NRC", "hybrid-alpha": "常规 Alpha 裁切", atmosphere: "PBR 仅天空背景", "path-1": "全路径 1 SPP", "path-4": "全路径 4 SPP" };
+  const modes = { hybrid: "混合光追 · 历史快照", "hybrid-direct": "混合光追 · 关闭漫射 GI", "hybrid-restir-gi": "混合光追 · ReSTIR GI", "hybrid-orca-sharc": "混合光追 · ORCA + SHaRC", "hybrid-nrc": "混合光追 · NRC", "hybrid-alpha": "常规 Alpha 裁切", atmosphere: "PBR 仅天空背景", "path-1": "全路径 1 SPP", "path-4": "全路径 4 SPP" };
   const lodStages = { before: "切换前", switch: "切换当帧", after: "切换后" };
   const lodSuffix = /-(before|switch|after)(?=\.png$)/;
   const order = Object.keys(descriptions);

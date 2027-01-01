@@ -24,9 +24,9 @@ mod frame;
 mod graph;
 mod nrc;
 mod orca_sharc;
-mod probes;
 mod reconstruction;
 mod restir_gi;
+mod work;
 
 /// What actually ran. A surface that cannot be rasterized with exact primitive
 /// ownership can use a camera query while retaining hybrid lighting.
@@ -48,8 +48,6 @@ pub struct Report {
     pub specular: Denoiser,
     /// Active filter for reservoir-sampled diffuse lighting.
     pub diffuse: Denoiser,
-    /// Whether this frame used adaptive screen probe shaders.
-    pub adaptive_screen_probes: bool,
     /// The selected diffuse GI signal was generated with the RTXDI GI SDK.
     pub restir_gi: bool,
     /// The selected diffuse GI signal uses the combined ORCA and `SHaRC` cache.
@@ -307,14 +305,8 @@ impl Renderer {
                 .is_some_and(|r| r.transmission_layers > 0);
         let replace_primary = settings.view == ViewMode::Beauty
             && settings.reflections.is_some()
-            && (if effective.pixel_gi() {
-                transmitting
-            } else {
-                settings.indirect.levels > 0
-                    && (transmitting
-                        || (material.program.is_none()
-                            && (material.may_have_mirror || material.has_closed_volumes)))
-            })
+            && effective.pixel_gi()
+            && transmitting
             && settings.diffuse.requests_nrd()
             && settings.specular.requests_nrd()
             && crate::native::runtime::reconstruction::nrd_sdk::available(
@@ -439,7 +431,6 @@ impl Renderer {
             shadows: state.render.active[0],
             specular: state.render.active[1],
             diffuse: state.render.active[2],
-            adaptive_screen_probes: state.render.adaptive_screen_probes(),
             restir_gi: effective.restir_gi.is_some(),
             orca_sharc: settings.orca_sharc.is_some(),
             nrc: effective.nrc.is_some(),

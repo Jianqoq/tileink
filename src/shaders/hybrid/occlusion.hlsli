@@ -88,7 +88,7 @@ float hy_contact(uint2 p,float3 pos,HySurface m,float len,float thickness) {
     return 1;
 }
 // A pair of rays on a sloping plane can be far apart in depth. Find
-// their support in world space, capped by both the local cascade spacing
+// their support in world space, capped by both the local reuse spacing
 // and the foreshortened pixel footprint. Reject separate parallel sheets.
 #ifndef HY_NO_SECONDARY
 bool hy_coplanar(uint2 p,HySurface m,uint2 q,HySurface other) {
@@ -102,76 +102,33 @@ bool hy_coplanar(uint2 p,HySurface m,uint2 q,HySurface other) {
         dot(delta,delta)<max(25*width*width,min(pitch*pitch,extent));
 }
 
-// The two signals have different reconstruction kernels. Keep their
-// acceptance independent, including the unfiltered world-cell fallback.
-bool2 hy_support(uint2 p,HySurface m,uint2 q,HySurface other) {
+bool hy_supports_reflection(uint2 p,HySurface m,uint2 q,HySurface other) {
     bool surface=m.row==other.row && m.slot==other.slot;
     bool coplanar=surface && hy_coplanar(p,m,q,other);
     float alignment=dot(m.n,other.n);
-    float pitch=asfloat(TI_RAW(21u).x);
-    bool diffuse=false;
-    if(TI_RAW(0u).w!=0u && any(hy_diffuse(m)>0) && any(hy_diffuse(other)>0)){
-        // Diffuse NRD expects different samples at adjacent receivers. Sharing
-        // a single draw across a quad also defeats its peak rejection.
-        if(TI_RAW(23u).w!=2u || m.depth>=HY_NRD_RANGE)
-            diffuse=all(hy_home(p,pitch)==hy_home(q,pitch));
-    }
     float4 kernel=HY_SPEC_KERNEL;
-    bool covered=surface && alignment>kernel.y && abs(other.metal-m.metal)<=kernel.w &&
+    return surface && alignment>kernel.y && abs(other.metal-m.metal)<=kernel.w &&
         abs(other.rough-m.rough)<=kernel.z && hy_spatial_donor(other) &&
         (abs(other.depth-m.depth)<=2*hy_pixel_width(m.depth) ||
          (TI_RAW(23u).y==2u && m.depth<HY_NRD_RANGE && coplanar));
-    return bool2(diffuse,covered);
 }
-#if HY_SCREEN_PROBES
-// Follow the same-plane placement principle from Wright et al., Lumen
-// (2022), p. 146. Both retained pixels also need this receiver's RC key.
-bool hy_screen_probe_donor(uint2 p,HySurface m,uint2 q,uint4 key,float pitch) {
-    HySurface other=hy_load(gbuf,q);
-    return other.depth>0 && other.depth<HY_NRD_RANGE && other.live>0 && other.back==0
-        && m.slot==other.slot && m.row==other.row && other.transmit==0
-        && any(hy_diffuse(other)>0) && dot(m.n,other.n)>=HY_DIRECT_KERNEL.y
-        && hy_coplanar(p,m,q,other) && all(hy_home(q,pitch)==key);
-}
-bool hy_can_reconstruct_intervals(uint2 p,HySurface m) {
-    if(m.transmit!=0 || m.back!=0 || m.live<=0 || m.depth<=0 || m.depth>=HY_NRD_RANGE
-        || TI_RAW(23u).w!=2u || any((p&~3u)+3u>=HY_SIZE))return false;
-    uint2 a=hy_screen_probe_origin(p,0u),b=hy_screen_probe_origin(p,1u);
-    if(all(p==a)||all(p==b))return false;
-    float pitch=asfloat(TI_RAW(21u).x);
-    uint4 key=hy_home(p,pitch);
-    return hy_screen_probe_donor(p,m,a,key,pitch) && hy_screen_probe_donor(p,m,b,key,pitch);
-}
-#endif
-uint hy_prepare(uint2 p,HySurface m) {
+void hy_prepare(uint2 p,HySurface m) {
     uint id=p.x+p.y*HY_SIZE.x;
     bool glass=m.live>0 && m.transmit>0 && TI_RAW(20u).w>0;
     bool present=hy_trace_specular(m);
-#if HY_PIXEL_GI
-    bool diffuse=false;
-#else
-    bool diffuse=TI_RAW(0u).w!=0u && any(hy_diffuse(m)>0);
-#endif
-    uint2 anchor=hy_probe_anchor(p);
-    uint share=0;
+    uint2 anchor=hy_reflection_anchor(p);
     bool covered=false;
-    if((diffuse || present) && any(p!=anchor)){
+    if(present && any(p!=anchor)){
         HySurface first=hy_load(gbuf,anchor);
-        bool2 accepts=hy_support(p,m,anchor,first);
-        share=uint(accepts.x);
-        covered=accepts.y;
-        // At an edge the other diagonal may see the second surface.
-        // Only the two side pixels can borrow it. That diagonal must
-        // have rejected the first anchor itself, so sharing cannot chain.
-        if(((diffuse && !accepts.x) || (present && !covered)) && hy_joint_filtered(m) &&
-           all((p&~1u)+1u<HY_SIZE) && any(p==anchor)){
+        covered=hy_supports_reflection(p,m,anchor,first);
+        // A side pixel may borrow the other diagonal when it has independent support.
+        if(!covered && hy_joint_filtered(m) && all((p&~1u)+1u<HY_SIZE) && any(p==anchor)){
             uint2 alt=anchor^1u;
             HySurface second=hy_load(gbuf,alt);
             if(hy_joint_filtered(second)){
-                bool2 matches=hy_support(p,m,alt,second);
-                bool2 borrowed=hy_support(alt,second,anchor,first);
-                if(share==0 && matches.x && !borrowed.x)share=2;
-                if(matches.y && !borrowed.y)covered=true;
+                bool matches=hy_supports_reflection(p,m,alt,second);
+                bool borrowed=hy_supports_reflection(alt,second,anchor,first);
+                covered=matches && !borrowed;
             }
         }
     }
@@ -181,35 +138,23 @@ uint hy_prepare(uint2 p,HySurface m) {
         seed+=2u*0x9e3779b9u;
         // A skipped ray needs an active SDK and configured hit reconstruction.
         bool sparse=TI_RAW(23u).y==2u && HY_REPAIR_HITS && m.depth<HY_NRD_RANGE;
-        float rate=lerp(1,asfloat(TI_RAW(20u).z),smoothstep(0.08f,sqrt(0.08f),m.rough));
+        float minimum=asfloat(TI_RAW(20u).z);
+        float rate=lerp(1,minimum,smoothstep(0.08f,sqrt(0.08f),m.rough));
         spec=!sparse || !covered || glass || hy_next(seed)<saturate((rate*4-1)/3);
     }
-#if HY_PIXEL_GI
-    bool joint=false;
-#else
-    bool joint=spec && hy_joint(m);
-#endif
-#if HY_SCREEN_PROBES
-    if(diffuse && share==0u && !joint && hy_can_reconstruct_intervals(p,m))
-        share=HY_INTERVAL_ONLY_TAG-1u;
-#endif
-    if(hy_rear_candidate(m))hy_enqueue_probe(id,false);
-    else if(diffuse && (share==0 || joint))
-        hy_enqueue_probe(joint?id|HY_JOINT:id,true);
-    if(TI_RAW(21u).w!=0u && !joint){
+    if(hy_rear_candidate(m))hy_enqueue_transmission_receiver(id);
+    if(TI_RAW(21u).w!=0u){
         if(spec || glass)hy_enqueue_optics(id|(glass?HY_GLASS:0u)|(spec?HY_SPEC:0u));
         else feedback_out[p]=float4(0,0,0,present?-1:0);
     }
-    return share;
 }
+
 #endif
 void hy_ambient(uint2 p){
     HySurface m=hy_load(gbuf,p);
-#ifdef HY_NO_SECONDARY
-    uint share=0;
-#else
+#ifndef HY_NO_SECONDARY
     hy_clear_irradiance(p);
-    uint share=hy_prepare(p,m);
+    hy_prepare(p,m);
 #endif
 #if HY_PACK_SIGNAL
     hy_diff_signal(p,TI_LOAD(sunlight,hy_plane(p,2u)),m.depth);
@@ -228,6 +173,5 @@ void hy_ambient(uint2 p){
             vis=saturate(filtered*filtered)*(vis>0 ? vis : 1);
 #endif
     }
-    // Reuse this exact decision if the oriented cell is absent or full.
-    TI_STORE(p,float4(ao,contact,min(vis,contact),any(hy_diffuse(m)>0)?(share+1u):0));
+    TI_STORE(p,float4(ao,contact,min(vis,contact),any(hy_diffuse(m)>0)?1:0));
 }

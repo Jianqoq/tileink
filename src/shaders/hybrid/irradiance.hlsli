@@ -11,7 +11,7 @@ void hy_clear_irradiance(uint2 p) {
 }
 #endif
 
-#if HY_PROBE || HY_OPTICS
+#if HY_REAR_TRANSMISSION || HY_OPTICS
 // Every key word is nonzero. Claim each in order, keeping the actual cell,
 // orientation, local plane, instance and material. A hash collision takes
 // the unshared path. No spinlock or inter-wave wait is needed.

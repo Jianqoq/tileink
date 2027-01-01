@@ -65,7 +65,7 @@ struct HyTrace {
 };
 // A visibility query keeps cumulative coverage independent of the closest
 // blocker. A camera/reflection query instead contracts the working interval.
-#if HY_SHEET_GUIDES
+#if HY_REAR_TRANSMISSION
 HyTrace hy_walk_sheet(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2 target,
                       uint enclosing,float3 departure,bool shadow,bool scattering,bool nearest,
                       inout TiShadowSheet sheet) {
@@ -117,7 +117,7 @@ HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2
                     float alpha=saturate(ti_coverage(obj,id.y,uv,!shadow||scattering));
                     if(alpha<=0)continue;
                     if(shadow){
-#if HY_SHEET_GUIDES
+#if HY_REAR_TRANSMISSION
                         if(sheet.enabled){
                             sheet.tint*=ti_shadow_sheet_filter(id,uv,o+t*d,d,t);
                             if(!any(sheet.tint>0) && !nearest){q.tr=0;return q;}
@@ -140,7 +140,7 @@ HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2
     }
     return q;
 }
-#if HY_SHEET_GUIDES
+#if HY_REAR_TRANSMISSION
 HyTrace hy_walk(float3 o,float3 d,float lo,float hi,uint mask,uint2 source,uint2 target,
                 uint enclosing,float3 departure,bool shadow,bool scattering,bool nearest) {
     TiShadowSheet sheet=ti_shadow_sheet(false);

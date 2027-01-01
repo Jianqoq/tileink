@@ -10,11 +10,11 @@ title: 独立采样
 
 ## 混合光追
 
-硬件支持当前派发尺寸时，探针和光学阶段优先使用 RayGen。独立的前侧探针派发把普通漫反射和联合反射任务分组。显存充足时分开执行首次求交和着色，使用同一帧的全精度交点与方向。采样预算由原设置决定。其他设备和软件求交使用 Compute。
+设备支持当前派发尺寸时，光学阶段和部分间接光阶段优先使用 RayGen。其他设备和软件求交使用 Compute。
 
 在 DX12 和 Vulkan 中，每个相机维护一个 `scene3d::hybrid::Renderer`。将 PBR 场景、输出纹理、视图、`hybrid::Settings` 和光源传给 `render`。从返回帧的 `linear()` 读取显示变换前的 HDR，用 `report()` 查看实际求交方式、OMM 三角形数、降噪器、抗锯齿、内部与输出尺寸。切镜时调用 `reset()` 或递增 `generation`。
 
-首交优先光栅化，缺少相应能力时用主光线。ReSTIR DI 复用直接光候选，主光单独追踪阴影。间接光由分段辐射级联与 GTAO 提供。反射可复用本帧匹配的屏幕命中，遮挡或离屏时查询场景。设 `Reflections::screen_steps` 为 0 可关闭屏幕复用。支持硬件光追时优先使用硬件，静态与刚体网格也可走软件 BVH。软件路径需保留源网格，暂不支持纯 GPU 变形。
+首交优先光栅化，缺少相应能力时用主光线。ReSTIR DI 复用直接光候选，主光单独追踪阴影。漫射间接光可选 ReSTIR GI、ORCA + SHaRC 或 NVIDIA NRC。反射可复用本帧匹配的屏幕命中，遮挡或离屏时查询场景。设 `Reflections::screen_steps` 为 0 可关闭屏幕复用。支持硬件光追时优先使用硬件，静态与刚体网格也可走软件 BVH。软件路径需保留源网格，暂不支持纯 GPU 变形。
 
 混合光追支持闭合介质的 RGB 折射色散。`Material::dispersion` 指定中心折射率到红、蓝两端的偏移量。设置物理色散时，改用 `Material::abbe_number` 传入有效阿贝数，保留 `dispersion = 0`。全路径和渐进参考使用中心折射率。
 
@@ -56,17 +56,16 @@ title: 独立采样
 
 合成视图同时启用间接光和两路 NRD 光照降噪时，完全透光的清晰薄玻璃可以借用后方不透明漫射面的深度、法线和运动来引导漫射 REBLUR。运行镜面 REBLUR 前会恢复玻璃的引导信息。两层仍使用已有的降噪器。多层玻璃、高光占优的接收面和不支持的运动使用原有光学路径。移动时窄高光仍可能有噪点。
 
-启用漫反射 NRD 时，间接光会依据探针的投影范围与样本覆盖率混合本地样本。Tileink TSR 会在静止表面逐帧提高历史权重，用当前邻域限制色差，并在镜头移动时降低历史权重。重置历史后从当前帧开始重新积累。
+启用漫反射 NRD 时可同时过滤漫射直接光与间接光。Tileink TSR 会在静止表面逐帧提高历史权重，用当前邻域限制色差，并在镜头移动时降低历史权重。重置历史后从当前帧开始重新积累。
 
-可通过 `hybrid::Settings::adaptive_screen_probes` 选择实验性的自适应屏幕探针，默认关闭。Beauty 视图同时启用 Split RC 和漫射 NRD 时才生效。符合几何与采样条件的部分像素从区间重建漫射间接光，缺少区间数据时取两个真实探针的平均。稀有的强光样本可能在运动中形成局部亮斑。用 `report().adaptive_screen_probes` 确认当前帧是否启用，切换时会重新累积时域历史。
 
 启用逐像素 GI 和玻璃后接收面的 REBLUR 引导时，宿主可用 `hybrid::Settings::glass_diffuse_reduction` 缩短薄片或开放折射界面后的漫射续追。默认关闭。玻璃覆盖较大时可减少窗后的间接填光，直接阴影和反射继续按常规处理。玻璃覆盖下降后恢复完整续追。Lumenfold 会根据已完成帧的 GPU 时间调节该参数。
 
 用 `ViewMode::AmbientOcclusion` 查看局部遮蔽。GTAO 默认在 5×5 邻域交错采样，只合并法线与平面相符的遮蔽值。将 `filters.ao.radius` 设为 0 可查看原始遮蔽，将 `occlusion.radius` 设为 0 可关闭 GTAO。用 `ViewMode::Indirect` 检查按接收面插值的间接光。
 
-`restir_gi` 可选用本机 RTXDI SDK 的 ReSTIR GI 预览替代漫反射级联。默认使用 Split RC。启用时需要将 `TILEINK_RTXDI_INCLUDE` 指向外部 SDK 的 Include 目录，并可设置反弹、历史与邻域预算。可启用 `RestirGi::continuation_roulette`，减少多段候选的续追射线。更少的续追样本可能增加间接光的方差，此选项默认关闭。
+`restir_gi` 使用本机 RTXDI SDK 的 ReSTIR GI。Rust 默认关闭漫射间接光。启用时需要将 `TILEINK_RTXDI_INCLUDE` 指向外部 SDK 的 Include 目录，并可设置反弹、历史与邻域预算。可启用 `RestirGi::continuation_roulette`，减少多段候选的续追射线。更少的续追样本可能增加间接光的方差，此选项默认关闭。
 
-`orca_sharc` 共用一批种子更新当帧 ORCA 和跨帧 SHaRC。`nrc` 使用可选的 NVIDIA RTXGI NRC SDK，SDK 不可用时回到 Split RC。缺少 RTXDI 头文件或硬件求交时，ReSTIR GI 也回到 Split RC。三个预览方案一次只选一个，实际模式见 `report()`。
+`orca_sharc` 共用一批种子更新当帧 ORCA 和跨帧 SHaRC。`nrc` 使用可选的 NVIDIA RTXGI NRC SDK，SDK 不可用时关闭漫射间接光。缺少 RTXDI 头文件或硬件求交时，ReSTIR GI 也会关闭。三个预览方案一次只选一个，实际模式见 `report()`。
 
 一次只选一种最终重建。TSR 的宽高比例可设为 50%–100%。DLSS 提供 DLAA、质量、均衡、性能。FSR 3.1.4 提供原生抗锯齿、质量、均衡、性能。`fsr_version` 报告实际运行库返回的版本，无法查询时为空。缺少相应运行库时回退至 TSR，诊断视图直接按输出尺寸绘制。
 

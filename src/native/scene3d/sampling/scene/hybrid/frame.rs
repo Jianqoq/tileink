@@ -4,7 +4,7 @@ use super::super::{
     GpuLights, GpuVisibility, Layout, Light, LightKind, Result, SamplingDevice, invalid,
 };
 use super::program::{
-    Cutouts, FrontProbes, LightingTypes, LocalLighting, OpticalPass, POOL_SIDE, Proposals, Surface,
+    Cutouts, LightingTypes, LocalLighting, OpticalPass, POOL_SIDE, Proposals, Surface,
     SurfaceLayout,
 };
 use super::{
@@ -88,11 +88,10 @@ pub(super) struct Lighting {
     previous: Images,
     direct: NativeTexture,
     ambient: NativeTexture,
-    probes: Option<super::probes::Probes>,
     restir_gi: Option<super::restir_gi::History>,
     orca_sharc: Option<super::orca_sharc::Cache>,
     nrc: Option<super::nrc::Cache>,
-    queue: Option<super::probes::Work>,
+    queue: Option<super::work::Work>,
     base: NativeTexture,
     optics: Option<[NativeTexture; 2]>,
     transmission: Option<NativeTexture>,
@@ -115,30 +114,9 @@ pub(super) struct Frame<'a> {
     lighting: [Res; 3],
     samples: Option<Res>,
     strata: Option<Res>,
-    front_queue: Option<Res>,
 }
 
 impl Frame<'_> {
-    fn trace_front_hits(
-        &mut self,
-        b: &mut NativeShaderBatch,
-        receivers: Res,
-        g: Res,
-    ) -> Result<()> {
-        let queue = self
-            .front_queue
-            .ok_or_else(|| invalid("missing front probe queue"))?;
-        let mut args = vec![self.config, self.raw, receivers, g, queue];
-        args.extend_from_slice(&self.geometry);
-        b.profile_group("Hybrid indirect / Probe first hits");
-        b.record(
-            self.programs
-                .get(Pass::ProbeFirst, self.size, self.scene, self.point)?,
-            &args,
-        )?;
-        Ok(())
-    }
-
     pub(super) fn multi(
         &mut self,
         b: &mut NativeShaderBatch,
@@ -210,12 +188,6 @@ impl Frame<'_> {
         if matches!(pass, Pass::Direct(_)) {
             args.extend(self.strata);
         }
-        if self.programs.types.for_pass(pass).front_probes.grouped() {
-            args.push(
-                self.front_queue
-                    .ok_or_else(|| invalid("missing front probe queue"))?,
-            );
-        }
         args.extend(filtered);
         if pass.lighting() {
             args.extend(self.lighting);
@@ -243,29 +215,6 @@ impl Frame<'_> {
         } else {
             self.size
         };
-        // Inlining both sides can exhaust DXC's stack on software
-        // queries or opacity-mapped geometry (D94, D108).
-        // Process the existing front first, sharing
-        // the output and all scene bindings with the rear receiver pass.
-        if pass.split_probes(self.scene) {
-            b.profile_group("Hybrid indirect / Front probes");
-            let front = Pass::Probe(false);
-            let mut ordinary = args.clone();
-            ordinary.drain(2 + front.inputs().len()..2 + inputs.len());
-            if self.programs.types.front_probes.grouped() {
-                ordinary.insert(
-                    2 + front.inputs().len(),
-                    self.front_queue
-                        .ok_or_else(|| invalid("missing front probe queue"))?,
-                );
-            }
-            b.record(
-                self.programs.get(front, extent, self.scene, self.point)?,
-                &ordinary,
-            )?;
-            args.splice(2..2 + inputs.len(), pass.rear_inputs(inputs, self.scene));
-            b.profile_group("Hybrid indirect / Rear receivers");
-        }
         b.record(
             self.programs.get(pass, extent, self.scene, self.point)?,
             &args,
@@ -292,15 +241,6 @@ impl Frame<'_> {
     }
 }
 
-enum RearGuides<'a> {
-    Off,
-    Cascades {
-        lights: &'a super::super::light::LightSet,
-        separate_glass: bool,
-    },
-    Transmission,
-}
-
 impl Input<'_> {
     fn reservoir_history(&self) -> bool {
         self.previous.is_some_and(|previous| {
@@ -317,13 +257,12 @@ impl Input<'_> {
         active: [Denoiser; 3],
         reuse_slots: u32,
         split_optics: bool,
-        rear: RearGuides<'_>,
+        guided_transmission: bool,
         local_emitters: (&[[u32; 4]], u32),
     ) -> Result<Vec<u8>> {
         let mut raw = vec![[0u32; 4]; super::filters::TABLE_START];
         raw[super::filters::FILTER_START..].copy_from_slice(&self.settings.filters.rows());
-        let sheet_guides = !matches!(rear, RearGuides::Off);
-        raw[super::filters::TABLE_START - 1][3] = u32::from(sheet_guides);
+        raw[super::filters::TABLE_START - 1][3] = u32::from(guided_transmission);
         let s = self.settings;
         let d = s.direct;
         let r = s.reflections.unwrap_or_default();
@@ -340,7 +279,7 @@ impl Input<'_> {
             u32::from(self.previous.is_some()) | (u32::from(self.reservoir_history()) << 1),
             d.spatial_radius.to_bits(),
             s.view as u32,
-            if s.pixel_gi() { 1 } else { s.indirect.levels },
+            u32::from(s.pixel_gi()),
         ];
         let eye = self.view.camera.inverse().w_axis.truncate();
         raw[1] = [
@@ -397,9 +336,10 @@ impl Input<'_> {
             r.transmission_layers,
         ];
         raw[21] = [
-            s.indirect.spacing.to_bits(),
-            s.indirect.directions,
-            s.indirect.capacity,
+            // World-space base pitch for optical reuse and support tests.
+            0.5f32.to_bits(),
+            0,
+            0,
             // 0 off, 1 unified, 2 front and back of the optical queue.
             u32::from(s.reflections.is_some()) + u32::from(split_optics),
         ];
@@ -414,15 +354,7 @@ impl Input<'_> {
         raw[23] = [
             active[0] as u32,
             active[1] as u32,
-            u32::from(s.view == super::ViewMode::Beauty)
-                | (u32::from(matches!(rear, RearGuides::Transmission)) << 1)
-                | (u32::from(matches!(
-                    rear,
-                    RearGuides::Cascades {
-                        separate_glass: true,
-                        ..
-                    }
-                )) << 2),
+            u32::from(s.view == super::ViewMode::Beauty) | (u32::from(guided_transmission) << 1),
             active[2] as u32,
         ];
         // Screen-space colors are valid only if camera and continuation
@@ -475,26 +407,9 @@ impl Input<'_> {
             ]);
             raw.extend_from_slice(local_emitters);
         }
-        // D108. Surface replacement and point programs are exclusive.
-        // Reuse a point-parameter row to index registered triangle emitters
-        // for reflected next-event estimation and the complementary BSDF hit.
-        if let RearGuides::Cascades { lights: set, .. } = rear
-            && hits.palette()?.may_have_mirror
-            && let Some((_, last)) = set.keys.meshes.last()
-        {
-            raw[25] = [
-                raw.len() as u32,
-                set.mesh_pages,
-                set.keys.analytic,
-                last.end,
-            ];
-            // Each registered instance contributes every indexed triangle.
-            // Only the page membership masks are needed at a BSDF hit.
-            raw.extend_from_slice(&set.mesh_ranges[..set.mesh_pages as usize]);
-        }
         // Row 40.w is zero when disabled, one for static or software
         // geometry, or the absolute pose-range table offset (M1, D81).
-        if sheet_guides
+        if guided_transmission
             && self.previous.is_some()
             && let super::World::Device(scene) = self.world
             && let Some((_, Some(snapshot))) = hits.prior_view()
@@ -522,7 +437,6 @@ impl Lighting {
             previous: Images::new(device, size)?,
             direct: texture(device, [w, h * 2])?,
             ambient: texture(device, size)?,
-            probes: None,
             restir_gi: None,
             orca_sharc: None,
             nrc: None,
@@ -586,8 +500,7 @@ impl Lighting {
             + bytes(&self.ambient)
             + self.samples.as_ref().map_or(0, bytes)
             + self.strata.as_ref().map_or(0, bytes)
-            + self.queue.as_ref().map_or(0, super::probes::Work::bytes)
-            + self.probes.as_ref().map_or(0, super::probes::Probes::bytes)
+            + self.queue.as_ref().map_or(0, super::work::Work::bytes)
             + self
                 .restir_gi
                 .as_ref()
@@ -617,10 +530,6 @@ impl Lighting {
     pub fn anti_aliasing(&self) -> super::AntiAliasing {
         self.aa.active()
     }
-    pub fn adaptive_screen_probes(&self) -> bool {
-        self.programs.types.adaptive_screen_probes
-    }
-
     pub const fn nrc_checkerboard(&self) -> bool {
         self.filters.checkerboard()
     }
@@ -665,9 +574,7 @@ impl Lighting {
                 .is_some_and(|gi| gi.continuation_roulette && gi.bounces > 1),
             local_lighting: LocalLighting::Off,
             direct_specular_plane: 0,
-            adaptive_screen_probes: false,
             adaptive_glass: false,
-            front_probes: FrontProbes::Ungrouped,
             proposals: if samples {
                 Proposals::Pool
             } else if lights
@@ -778,7 +685,7 @@ impl Lighting {
         let (local_emitters, primary_emitters) = if self.active[1] == Denoiser::Nrd
             && self.active[2] == Denoiser::Nrd
             && settings.view == super::ViewMode::Beauty
-            && (settings.indirect.levels > 0 || settings.pixel_gi())
+            && settings.pixel_gi()
             && settings.reflections.is_some()
             && palette.program.is_none()
             && (input.key.is_none()
@@ -824,13 +731,12 @@ impl Lighting {
             && self.active[2] == Denoiser::Nrd;
         let reuse = self.active[1] == Denoiser::Nrd
             && settings.view == super::ViewMode::Beauty
-            && (settings.indirect.levels > 0 || settings.nrc.is_some() || replace_transmission)
+            && settings.pixel_gi()
             && settings.reflections.is_some();
         let modules = Modules {
             proposals: samples || !local_emitters.is_empty(),
             reconstruction: settings.temporal()
                 && settings.anti_aliasing != super::AntiAliasing::Off,
-            indirect: settings.indirect.levels > 0 || settings.pixel_gi(),
             restir_gi: settings.restir_gi.is_some(),
             orca_sharc: settings.orca_sharc.is_some(),
             nrc: settings.nrc.is_some(),
@@ -839,17 +745,9 @@ impl Lighting {
             diffuse: self.active[2] == Denoiser::Nrd,
             specular: self.active[1] == Denoiser::Nrd,
         };
-        self.programs.types.adaptive_screen_probes = settings.adaptive_screen_probes
-            && modules.indirect
-            && !modules.pixel_gi()
-            && modules.diffuse
-            && settings.view == super::ViewMode::Beauty;
         let plan = self.graph.plan(modules)?;
         if !modules.optics {
             self.optics = None;
-        }
-        if !modules.indirect || modules.pixel_gi() {
-            self.probes = None;
         }
         if !modules.restir_gi {
             self.restir_gi = None;
@@ -887,65 +785,40 @@ impl Lighting {
         let rear_guides = reuse
             && self.active[2] == Denoiser::Nrd
             && (layout.software || input.previous.is_none() || hits.prior_view().is_some());
-        let cascade_transmission =
-            rear_guides && !settings.pixel_gi() && transmission && palette.has_glass;
-        let sheet_guides = cascade_transmission
-            || rear_guides
-                && !settings.pixel_gi()
-                && palette.program.is_none()
-                && (palette.may_have_mirror || (transmission && palette.has_closed_volumes));
         // The pane's diffuse slot is free for the rear receiver. Keep its
         // reflection on the foreground specular guides (D1, D81).
         let guided_transmission = rear_guides && replace_transmission;
         self.programs.types.adaptive_glass =
             guided_transmission && settings.glass_diffuse_reduction.is_some();
-        self.programs.types.separate_transmission = guided_transmission || cascade_transmission;
-        if (guided_transmission || cascade_transmission) && !modules.nrc {
+        self.programs.types.separate_transmission = guided_transmission;
+        if guided_transmission && !modules.nrc {
             if self.transmission.is_none() {
                 self.transmission = Some(texture(device, size)?);
             }
         } else {
             self.transmission = None;
         }
-        // Group work only when the front already has its own RayGen.
-        let group_front = self.programs.types.ray_generation
-            && sheet_guides
-            && Pass::Probe(true).split_probes(layout);
         let work = if plan.secondary {
             if self.rays.is_none() {
                 self.rays = Some(texture(device, size)?);
             }
-            Some(super::probes::Work::acquire(
+            Some(super::work::Work::acquire(
                 &mut self.queue,
                 device,
                 size,
                 reuse,
-                group_front,
             )?)
         } else {
             self.rays = None;
             self.queue = None;
             None
         };
-        self.programs.types.front_probes =
-            work.map_or(FrontProbes::Ungrouped, super::probes::Work::front_probes);
         let raw = b.buffer(input.uniforms(
             hits,
             self.active,
             work.map_or(0, |work| work.slots),
             split_optics,
-            if guided_transmission || (cascade_transmission && palette.program.is_some()) {
-                // Point programs own the parameter row used by cascade mirror
-                // replacement. Preserve their data and replace glass only.
-                RearGuides::Transmission
-            } else if sheet_guides {
-                RearGuides::Cascades {
-                    lights: &set,
-                    separate_glass: cascade_transmission,
-                }
-            } else {
-                RearGuides::Off
-            },
+            guided_transmission,
             (local_emitters, primary_emitters),
         )?)?;
         let mut geometry = scene.bind(&mut b)?;
@@ -971,7 +844,6 @@ impl Lighting {
             lighting: [emitters, distribution, sky],
             samples: None,
             strata: None,
-            front_queue: None,
         };
         let guides = self.filters.begin(&mut b, input)?;
         let (old_g, old_r) = if input.previous.is_some() {
@@ -995,7 +867,6 @@ impl Lighting {
         let mut direct = None;
         let mut shadow = None;
         let mut ambient = None;
-        let mut grid = None;
         let mut bounce_ray = None;
         let mut nrc_distance = None;
         let mut pixel_gi_output = None;
@@ -1064,9 +935,7 @@ impl Lighting {
                     let target = b.overwrite_texture(&self.current.reservoirs)?;
                     initial = Some(target);
                     if let Some(work) = work {
-                        let (main, front) = work.reset(&mut b)?;
-                        queue = Some(main);
-                        frame.front_queue = front;
+                        queue = Some(work.reset(&mut b)?);
                     }
                     let mut attrs = vec![receivers, old_g, old_r, target];
                     if let Some(t) = &guides {
@@ -1107,9 +976,7 @@ impl Lighting {
                     let mut ao = vec![receivers, ready(g)?, ready(direct)?];
                     ao.extend(queue);
                     ao.extend(reflect);
-                    // With cascades, pack direct and indirect diffuse together
-                    // after the indirect solve for a single REBLUR pass.
-                    let packed = if modules.indirect { None } else { signal(2) };
+                    let packed = if modules.pixel_gi() { None } else { signal(2) };
                     ao.extend(packed);
                     ambient = Some(frame.run_with_filter(
                         &mut b,
@@ -1118,47 +985,6 @@ impl Lighting {
                         shadow,
                         &self.ambient,
                     )?);
-                }
-                Stage::Indirect => {
-                    let probes = super::probes::Probes::acquire(
-                        &mut self.probes,
-                        device,
-                        size,
-                        settings.indirect,
-                    )?;
-                    let table = probes.reset(&mut b)?;
-                    let g = ready(g)?;
-                    let mut args = vec![receivers, g, table, ready(queue)?, ready(reflect)?];
-                    if sheet_guides {
-                        let pose = if !layout.software
-                            && input.previous.is_some()
-                            && let Some((_, Some(snapshot))) = hits.prior_view()
-                        {
-                            b.import_texture(&snapshot.texture)?
-                        } else {
-                            receivers
-                        };
-                        args.extend([pose, ready(direct)?]);
-                        args.extend(
-                            guides
-                                .as_ref()
-                                .ok_or_else(|| invalid("missing diffuse guides"))?
-                                .guides,
-                        );
-                    }
-                    if frame.programs.types.front_probes == FrontProbes::SplitFirstHit {
-                        frame.trace_front_hits(&mut b, receivers, g)?;
-                    }
-                    b.profile_group("Hybrid indirect / Probe trace");
-                    let ray = frame.run(&mut b, Pass::Probe(sheet_guides), &args, &probes.ray)?;
-                    b.profile_group("Hybrid indirect / Merge intervals");
-                    for level in (0..settings.indirect.levels).rev() {
-                        let params = b.buffer(bytemuck::bytes_of(&[level, 0, 0, 0]).to_vec())?;
-                        let merge = frame.programs.get(Pass::Merge, size, layout, None)?;
-                        b.record(merge, &[config, raw, receivers, g, table, params])?;
-                    }
-                    grid = Some(table);
-                    bounce_ray = Some(ray);
                 }
                 Stage::RestirGi => {
                     let settings = settings
@@ -1329,12 +1155,8 @@ impl Lighting {
                             .ok_or_else(|| invalid("missing hybrid diffuse guides"))?;
                         let depth = images.guides[2];
                         let signal = images.input;
-                        let args: &[_] = if let Some(table) = grid {
-                            &[g, d, ao, receivers, table, ray, guide, depth, signal]
-                        } else {
-                            &[g, d, ao, receivers, ray, guide, depth, signal]
-                        };
-                        frame.multi(&mut b, Pass::DiffuseSignal, args)?;
+                        let args = [g, d, ao, receivers, ray, guide, depth, signal];
+                        frame.multi(&mut b, Pass::DiffuseSignal, &args)?;
                     }
                     // Ambient has consumed SIGMA's transient output.
                     b.profile_group("Hybrid diffuse denoise / Filter");
@@ -1344,7 +1166,6 @@ impl Lighting {
                 }
                 Stage::Base => {
                     let mut args = vec![ready(g)?, ready(direct)?, ready(ambient)?, receivers];
-                    args.extend(grid);
                     args.extend(bounce_ray);
                     base = Some(frame.run_with_filter(
                         &mut b,
@@ -1358,15 +1179,6 @@ impl Lighting {
                     )?);
                 }
                 Stage::Optics => {
-                    if cascade_transmission {
-                        // Cascades already wrote rear lighting and its guides in the probe
-                        // dispatch. Only unfiltered optical residuals need this image.
-                        let residual = self
-                            .transmission
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing transmission residual texture"))?;
-                        transmission = Some(b.overwrite_texture(residual)?);
-                    }
                     if self.optics.is_none() {
                         self.optics = Some([texture(device, size)?, texture(device, size)?]);
                     }
@@ -1436,7 +1248,7 @@ impl Lighting {
                     if let Some(targets) = packed_guides {
                         let virtual_image = guides
                             .as_ref()
-                            .filter(|_| sheet_guides)
+                            .filter(|_| guided_transmission)
                             .map(|t| [t.guides[0], t.guides[2]]);
                         let mut args = vec![receivers, g, base, records, reflection];
                         args.extend(virtual_image.into_iter().flatten());
@@ -1477,7 +1289,7 @@ impl Lighting {
                             images: [receivers, ready(g)?, ready(hdr)?, old_g],
                             virtual_guides: guides
                                 .as_ref()
-                                .filter(|_| sheet_guides)
+                                .filter(|_| guided_transmission)
                                 .map(|t| [t.guides[0], t.guides[2]]),
                         }
                     };

@@ -43,7 +43,7 @@ cargo test --release --no-default-features --features vulkan,quality-hybrid,qual
 
 用 `TILEINK_QUALITY_GROUP` 选择分类。可选 `lighting`（直接光和阴影）、`glass`（玻璃和水）、`mirrors`（镜面和运动）、`indirect`（间接光和网格灯）、`materials`（材质和贴图）、`foliage`（叶片透光）、`omm`（裁切微图）、`atmosphere`（大气）和 `volume`（体积散射）。`all` 或省略该变量时循环整个列表。还可以用 `TILEINK_QUALITY_CASES` 指定分类里的部分场景，多个名称用逗号分隔。
 
-开启 `quality-hybrid` 时，`TILEINK_QUALITY_GI` 可选 `split-rc`（默认）、`restir-gi`、`orca-sharc` 或 `nrc`。不同方案写出独立 PNG，复用同一 Cycles 参考。ReSTIR GI 需要 `TILEINK_RTXDI_INCLUDE`，NRC 需要 `TILEINK_NRC`。所选方案初始化失败时，测试报告错误。
+开启 `quality-hybrid` 时，`TILEINK_QUALITY_GI` 可选 `orca-sharc`（默认）、`restir-gi`、`nrc` 或 `off`（关闭漫射间接光）。不同方案写出独立 PNG，复用同一 Cycles 参考。ReSTIR GI 需要 `TILEINK_RTXDI_INCLUDE`，NRC 需要 `TILEINK_NRC`。所选方案初始化失败时，测试报告错误。
 
 混合模式设置 `TILEINK_QUALITY_STILL_FRAMES` 可在常规快照后保持最后一个机位、场景姿态和时域历史，额外保存指定数量的连续 PNG。路径由测试输出，位于 `artifact/transport-still-*`。例如选择 `TILEINK_QUALITY_CASES=near_mesh_light_occlusion`、`TILEINK_QUALITY_GI=restir-gi`、`TILEINK_QUALITY_STILL_FRAMES=48`，即可离屏检查固定机位的灯旁闪斑。
 

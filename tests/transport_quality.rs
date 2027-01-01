@@ -585,9 +585,9 @@ fn capture(
             anti_aliasing: hybrid::AntiAliasing::SuperResolution(SuperResolution::Dlaa),
             ..Default::default()
         };
-        let gi = std::env::var("TILEINK_QUALITY_GI").unwrap_or_else(|_| "split-rc".into());
+        let gi = std::env::var("TILEINK_QUALITY_GI").unwrap_or_else(|_| "orca-sharc".into());
         let output = match gi.as_str() {
-            "split-rc" => "hybrid",
+            "off" => "hybrid-direct",
             "restir-gi" => {
                 cfg.restir_gi = Some(hybrid::RestirGi::default());
                 "hybrid-restir-gi"

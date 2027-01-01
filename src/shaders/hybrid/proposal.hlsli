@@ -1,7 +1,7 @@
 // Visible GGX normals after Heitz (S3 in docs/native/research-credits.md).
 // Thin transparent layers, nested media and reflected paths share the
 // same interface and visible-normal sampling code as full path tracing.
-#if HY_OPTICS || HY_ENCLOSED || HY_TRANSMISSION_REAR
+#if HY_OPTICS || HY_ENCLOSED || HY_REAR_TRANSMISSION
 TiInterface hy_boundary(TiMedia media,uint obj,HySurface m) {
     bool volume=(m.boundary&2u)!=0u;
     float flags=volume?read_image(0,int2(1,uint(m.row))).w:0;
@@ -46,7 +46,7 @@ bool hy_connect_glossy(HySurface m) {
 #define HY_SPECULAR_LIGHT 5u
 #define HY_REFLECTED_MIXED 6u
 
-#if HY_PROBE && !TI_DISTANT
+#if HY_REAR_TRANSMISSION && !TI_DISTANT
 // D108. The unfolded segment is valid only for a flat perfect mirror.
 // Test the actual first hit on both estimators, including finite extent.
 bool hy_plane_mirror(TiHit h,HySurface m,float4 plane) {
@@ -108,7 +108,7 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
     sampledDiffuse=false;
     irradiance=0;
     float3 throughput=1,sum=0;
-#if HY_PROBE && !TI_DISTANT
+#if HY_REAR_TRANSMISSION && !TI_DISTANT
     bool replaceLight=false;
     // D112. A front probe already chose the direction to h. A rear
     // probe starts here and will sample that edge inside this function.
@@ -199,7 +199,7 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
         if(j==0u)firstT=next.t;
         v=-direction;
         m=hy_decode(next,v,false,ti_camera_cone(h.position).x);
-#if HY_PROBE && !TI_DISTANT
+#if HY_REAR_TRANSMISSION && !TI_DISTANT
         if(j==0u && planar)replaceLight=hy_plane_mirror(next,m,plane);
         if(((j==0u && redirect) || (j==1u && replaceLight)) &&
            any(m.emission>0) && hy_plane_light(next))visibleEmitter=false;

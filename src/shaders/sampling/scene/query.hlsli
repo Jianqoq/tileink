@@ -424,7 +424,7 @@ struct TiShadowSheet {
     float3 tint;
 };
 float3 ti_path_sheet_filter(uint2 id,float2 uv,float3 position,float3 direction,float distance,float exterior);
-#elif HY_SHEET_GUIDES
+#elif HY_REAR_TRANSMISSION
 struct TiShadowSheet {
     bool enabled;
     float3 tint;
@@ -549,7 +549,7 @@ bool ti_closest(float3 o,float3 d,float lo,float hi,uint mask,out TiHit h){
 }
 // The endpoints are known triangles. Discard only those primitives instead of
 // shortening the segment by a distance that can also discard thin blockers.
-#if HY_SHEET_GUIDES || TI_THIN_DIRECT
+#if HY_REAR_TRANSMISSION || TI_THIN_DIRECT
 float ti_trace_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,
                              float3 departure,bool scattering,bool direct_light,inout TiShadowSheet sheet){
 #else
@@ -594,7 +594,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
                 if(!any(sheet.tint>0))return 0;
                 continue;
             }
-#elif HY_SHEET_GUIDES
+#elif HY_REAR_TRANSMISSION
             if(sheet.enabled){
                 sheet.tint*=ti_shadow_sheet_filter(id,uv,a+t*v,v,t);
                 if(!any(sheet.tint>0))return 0;
@@ -621,7 +621,7 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #endif
 #undef TI_BINARY_SEGMENT
 }
-#if HY_SHEET_GUIDES || TI_THIN_DIRECT
+#if HY_REAR_TRANSMISSION || TI_THIN_DIRECT
 float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 to_id,uint mask,
                        float3 departure=0,bool scattering=false,bool direct_light=false){
 #if TI_THIN_DIRECT

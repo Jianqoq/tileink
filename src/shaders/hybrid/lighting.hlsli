@@ -62,7 +62,7 @@ HyShadow hy_shadow(float3 position,float3 direction,uint2 from,float3 geom,
 float hy_visible(float3 pos,float3 normal,uint2 from,TiEmitterRay light) {
     return ti_light_visibility(pos,from,light,normal);
 }
-#if HY_SHEET_GUIDES
+#if HY_REAR_TRANSMISSION
 // A parallel dielectric sheet leaves a straight transmitted connection.
 // Evaluate Fresnel and tint at the shadow hit (PBRT and Mitsuba, D57, D59).
 float3 hy_sheet_weight(HySurface pane,float3 direction) {
@@ -92,7 +92,7 @@ float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 directio
 }
 #endif
 float3 hy_sample_visibility(float3 pos,float3 normal,uint2 from,TiEmitterRay light,bool throughSheets) {
-#if HY_SHEET_GUIDES
+#if HY_REAR_TRANSMISSION
     if(throughSheets){
         TiShadowSheet path=ti_shadow_sheet(true);
         float visibility=ti_trace_transmittance(pos,light.direction,0.f,light.distance_to_light,
@@ -396,7 +396,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
         seed+=4u*0x9e3779b9u;
         q.x=(q.x&~7u)+dot(uint3(m.n>0),uint3(1u,2u,4u));
         float4 draw=TI_LOAD(hy_proposals,q+uint2(0,3u*HY_POOL_SIDE));
-#if (HY_OPTICS || HY_PROBE) && HY_LOCAL_SAMPLES
+#if (HY_OPTICS || HY_REAR_TRANSMISSION) && HY_LOCAL_SAMPLES
         if(localReceiver){
 #if HY_OPTICS
             // Keep the original importance draw on half of sharp reflection paths.

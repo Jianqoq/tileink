@@ -13,7 +13,6 @@ use std::iter::once;
 pub(super) struct Modules {
     pub proposals: bool,
     pub reconstruction: bool,
-    pub indirect: bool,
     pub restir_gi: bool,
     pub orca_sharc: bool,
     pub nrc: bool,
@@ -29,7 +28,7 @@ impl Modules {
     }
 
     const fn secondary(self) -> bool {
-        (self.indirect && !self.pixel_gi()) || self.optics
+        self.optics
     }
 }
 
@@ -45,8 +44,7 @@ enum Attachment {
     FilteredShadow,
     Ambient,
     SecondaryWork,
-    ProbeField,
-    ProbeSamples,
+    IndirectLight,
     FilteredDiffuse,
     BaseHdr,
     OpticalRecords,
@@ -63,7 +61,6 @@ pub(super) enum Stage {
     Direct,
     Shadow,
     Ambient,
-    Indirect,
     RestirGi,
     OrcaSharc,
     Nrc,
@@ -83,7 +80,6 @@ impl Stage {
             Self::Direct => "Hybrid direct light",
             Self::Shadow => "Hybrid shadow denoise",
             Self::Ambient => "Hybrid ambient and work queues",
-            Self::Indirect => "Hybrid indirect",
             Self::RestirGi => "Hybrid indirect / ReSTIR GI",
             Self::OrcaSharc => "Hybrid indirect / ORCA + SHaRC",
             Self::Nrc => "Hybrid indirect / NRC",
@@ -134,37 +130,27 @@ fn compile(m: Modules) -> Result<CompiledGraph<Stage, Attachment>> {
         graph.add_pass(
             S::RestirGi,
             [A::Receivers, A::GBuffer, A::PreviousFrame],
-            [A::ProbeSamples],
+            [A::IndirectLight],
         );
     } else if m.orca_sharc {
         graph.add_pass(
             S::OrcaSharc,
             [A::Receivers, A::GBuffer, A::PreviousFrame],
-            [A::ProbeSamples],
+            [A::IndirectLight],
         );
     } else if m.nrc {
-        graph.add_pass(S::Nrc, [A::Receivers, A::GBuffer], [A::ProbeSamples]);
-    } else if m.indirect {
-        graph.add_pass(
-            S::Indirect,
-            [A::Receivers, A::GBuffer, A::Direct, A::SecondaryWork],
-            [A::ProbeField, A::ProbeSamples],
-        );
+        graph.add_pass(S::Nrc, [A::Receivers, A::GBuffer], [A::IndirectLight]);
     }
     // The consumers order reuse of the physical NRD scratch. Shadow is read
     // by Ambient before Diffuse writes it, then Base and Optics finish using
     // the diffuse result before Specular writes it again.
-    let probes = || {
-        maybe(m.indirect && !m.pixel_gi(), A::ProbeField)
-            .into_iter()
-            .chain(maybe(m.indirect, A::ProbeSamples))
-    };
+    let indirect = maybe(m.pixel_gi(), A::IndirectLight);
     if m.diffuse {
         graph.add_pass(
             S::Diffuse,
             [A::Ambient, A::Direct, A::Receivers, A::GBuffer]
                 .into_iter()
-                .chain(probes())
+                .chain(indirect)
                 .chain(maybe(m.pixel_gi() && m.optics, A::SecondaryWork)),
             [A::FilteredDiffuse],
         );
@@ -173,7 +159,7 @@ fn compile(m: Modules) -> Result<CompiledGraph<Stage, Attachment>> {
         S::Base,
         [A::Receivers, A::GBuffer, A::Direct, A::Ambient]
             .into_iter()
-            .chain(probes())
+            .chain(indirect)
             .chain(maybe(m.diffuse, A::FilteredDiffuse)),
         [A::BaseHdr],
     );
@@ -262,7 +248,6 @@ mod tests {
             let modules = Modules {
                 proposals: flags & 16 != 0,
                 reconstruction: flags & 32 != 0,
-                indirect: flags & 897 != 0,
                 restir_gi: flags & 128 != 0,
                 orca_sharc: flags & 384 == 256,
                 nrc: flags & 896 == 512,
@@ -279,7 +264,6 @@ mod tests {
                 (Stage::Direct, true),
                 (Stage::Shadow, modules.shadow),
                 (Stage::Ambient, true),
-                (Stage::Indirect, modules.indirect && !modules.pixel_gi()),
                 (Stage::RestirGi, modules.restir_gi),
                 (Stage::OrcaSharc, modules.orca_sharc),
                 (Stage::Nrc, modules.nrc),
@@ -300,7 +284,6 @@ mod tests {
         let modules = Modules {
             proposals: false,
             reconstruction: false,
-            indirect: false,
             restir_gi: false,
             orca_sharc: false,
             nrc: false,

@@ -310,11 +310,7 @@ bool hy_mirror_demodulation(HySurface m) {
 
 bool hy_rear_candidate(HySurface m) {
     if(TI_RAW(40u).w==0u || TI_RAW(21u).w==0u || !hy_receiver_guides(m))return false;
-    // Keep the primary specular signal and replace only transmission.
-    if((TI_RAW(23u).z&2u)!=0u)return TI_RAW(20u).w>0 && m.transmit==1 && m.metal==0;
-    if(hy_mirror_demodulation(m))return !any(m.emission>0);
-    return TI_RAW(20u).w>0 && m.transmit==1 && m.metal==0 &&
-           ((TI_RAW(23u).z&4u)!=0u || (m.boundary&4u)==0u);
+    return TI_RAW(20u).w>0 && m.transmit==1 && m.metal==0;
 }
 
 // The combined optical record has two float channels per lobe. Positive

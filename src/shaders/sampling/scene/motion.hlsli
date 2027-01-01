@@ -1,6 +1,6 @@
 // The current hit and barycentrics are still in registers. Do not read
 // back the output atlas or replace velocity in a second image-wide pass.
-#if !TI_INTEGRATE || TI_RTXPT || TI_NEE_FEEDBACK || HY_SHEET_GUIDES
+#if !TI_INTEGRATE || TI_RTXPT || TI_NEE_FEEDBACK || HY_REAR_TRANSMISSION
 #define TI_PRIOR_POSE 1
 float4 prior(uint i){
     return prior_pose.Load(int3(i&4095u,i>>12u,0));

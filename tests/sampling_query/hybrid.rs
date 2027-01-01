@@ -4,10 +4,6 @@ use tileink::scene3d::{Msaa, SuperResolution as Sr, View, hybrid::*, pbr};
 
 fn direct_only() -> Settings {
     Settings {
-        indirect: Cascades {
-            levels: 0,
-            ..Default::default()
-        },
         shadows: Denoiser::Off,
         specular: Denoiser::Off,
         diffuse: Denoiser::Off,
@@ -720,10 +716,7 @@ fn hybrid_reflected_emitter_keeps_its_support_after_reconstruction() -> Result<(
     };
     let cfg = Settings {
         specular: Denoiser::Nrd,
-        indirect: Cascades {
-            levels: 1,
-            ..Default::default()
-        },
+        orca_sharc: Some(OrcaSharc::default()),
         reflections: Some(Reflections {
             screen_steps: 0,
             ..Default::default()
@@ -768,105 +761,6 @@ fn hybrid_reflected_emitter_keeps_its_support_after_reconstruction() -> Result<(
     }
     ctx.check_validation()?;
     Ok(())
-}
-
-#[test]
-fn hybrid_diffuse_probe_resolves_a_light_in_a_mirror() -> Result<()> {
-    let Some((ctx, dev)) = device()? else {
-        return Ok(());
-    };
-    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
-    ready.wait()?;
-    let quad = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
-    let chain = LodChain::new(&quad);
-    let secondary = pbr::RayVisibility::Secondary;
-    let materials = [
-        pbr::Material {
-            ray_visibility: pbr::RayVisibility::CameraOnly,
-            roughness: 1.,
-            ..matte()
-        },
-        pbr::Material {
-            roughness: 0.,
-            metallic: 1.,
-            ray_visibility: secondary,
-            ..matte()
-        },
-        pbr::Material {
-            color: [0., 0., 0., 1.],
-            emissive: [1.; 3],
-            emissive_strength: 1.,
-            ray_visibility: secondary,
-            ..matte()
-        },
-    ];
-    let instances = [0, 1, 2].map(|material| pbr::Instance {
-        motion_id: material as u64 + 1,
-        material,
-        geometry: &chain,
-        model: match material {
-            1 => Mat4::from_translation(Vec3::Z),
-            2 => Mat4::from_translation(-Vec3::Z) * Mat4::from_scale(Vec3::splat(3. / 8.)),
-            _ => Mat4::IDENTITY,
-        },
-    });
-    let scene = pbr::Scene {
-        atlas: &atlas,
-        materials: &materials,
-        instances: &instances,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        max_transparent_layers: 1,
-    };
-    let mut renderer = Renderer::new(&ctx);
-    let target = ctx.create_texture(192, 192)?;
-    let mut cfg = Settings {
-        indirect: Cascades {
-            levels: 1,
-            directions: 4,
-            capacity: 8192,
-            spacing: 0.2,
-        },
-        intersection: Intersection::Hardware,
-        reflections: Some(Reflections {
-            screen_steps: 0,
-            min_rate: 1.,
-            ..Default::default()
-        }),
-        diffuse: Denoiser::Nrd,
-        ..direct_only()
-    };
-    cfg.filters.nrd.common.split_screen = 1.;
-    let view = View {
-        vertical_fov: 0.025,
-        ..View::default()
-    };
-    renderer.render(&scene, &target, view, cfg, &[])?.wait()?;
-    if renderer.report().unwrap().diffuse != Denoiser::Nrd {
-        assert_ne!(
-            std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
-            Ok("1")
-        );
-        return Ok(());
-    }
-    let samples = dev.read_f32(renderer.linear().unwrap())?;
-    let mean = samples.iter().map(|p| p[0]).sum::<f32>() / samples.len() as f32;
-    let peak = samples.iter().map(|p| p[0]).fold(0., f32::max);
-    // The mirrored square has half extent 1.5 at distance 3. Integrate
-    // the projected solid angle of its four symmetric spherical edges.
-    let t = 0.5_f32.hypot(1.);
-    let expected = 2. / std::f32::consts::PI * (0.5 / t).atan() / t;
-    assert!(
-        (mean - expected).abs() < 0.025 && peak < 1.001,
-        "mean {mean}, peak {peak}"
-    );
-    ctx.check_validation()?;
-    Ok(())
-}
-
-#[test]
-fn hybrid_split_intervals_keep_indirect_energy_and_forget_disappearing_surfaces() -> Result<()> {
-    hybrid_diffuse_transport(None, None)
 }
 
 #[test]
@@ -922,18 +816,12 @@ fn hybrid_diffuse_transport(
     );
     for mode in modes(&device) {
         let mut renderer = Renderer::new(&ctx);
-        let mut options = Settings {
+        let options = Settings {
             intersection: mode,
             view: ViewMode::Indirect,
             restir_gi,
             orca_sharc,
             ..direct_only()
-        };
-        options.indirect = Cascades {
-            directions: 5,
-            levels: 3,
-            capacity: 1024,
-            spacing: 0.10,
         };
         for (frame, distance) in [0.25, 1.25, 2.5, 2.5, 2.5, 0.].into_iter().enumerate() {
             let items = [
@@ -995,380 +883,16 @@ fn hybrid_diffuse_transport(
     Ok(())
 }
 
-#[test]
-fn hybrid_adaptive_screen_probe_switch_resets_history() -> Result<()> {
-    let ctx = graphics::context()?;
-    let dev = SamplingDevice::new(&ctx);
-    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
-    ready.wait()?;
-    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
-    let chain = LodChain::new(&mesh);
-    let target = ctx.create_texture(47, 31)?;
-    let scene = pbr::Scene {
-        atlas: &atlas,
-        materials: &[matte()],
-        instances: &[pbr::Instance {
-            geometry: &chain,
-            motion_id: 1,
-            material: 0,
-            model: Mat4::IDENTITY,
-        }],
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        max_transparent_layers: 1,
-    };
-    let lights = [
-        Light::new(
-            LightKind::Point {
-                position: [-1., 0., 1.],
-            },
-            [1.; 3],
-        ),
-        Light::new(
-            LightKind::Point {
-                position: [1., 0., 1.],
-            },
-            [1.; 3],
-        ),
-    ];
-    for intersection in modes(&dev) {
-        let mut renderer = Renderer::new(&ctx);
-        let mut settings = Settings {
-            intersection,
-            indirect: Cascades {
-                levels: 1,
-                capacity: 1024,
-                ..Default::default()
-            },
-            diffuse: Denoiser::Nrd,
-            ..direct_only()
-        };
-        assert!(!settings.adaptive_screen_probes);
-        for (requested, history_valid) in
-            [(false, false), (true, false), (true, true), (false, false)]
-        {
-            settings.adaptive_screen_probes = requested;
-            renderer
-                .render(&scene, &target, View::default(), settings, &lights)?
-                .wait()?;
-            let report = renderer.report().unwrap();
-            if std::env::var_os("TILEINK_REQUIRE_NRD_CONTROLS").is_some() {
-                assert_eq!(report.diffuse, Denoiser::Nrd);
-            }
-            assert_eq!(report.history_valid, history_valid);
-            assert_eq!(
-                report.adaptive_screen_probes,
-                requested && report.diffuse == Denoiser::Nrd
-            );
-        }
-
-        settings.adaptive_screen_probes = true;
-        settings.indirect.levels = 0;
-        renderer
-            .render(&scene, &target, View::default(), settings, &lights)?
-            .wait()?;
-        assert!(!renderer.report().unwrap().adaptive_screen_probes);
-
-        settings.indirect.levels = 1;
-        settings.diffuse = Denoiser::Off;
-        renderer
-            .render(&scene, &target, View::default(), settings, &lights)?
-            .wait()?;
-        assert!(!renderer.report().unwrap().adaptive_screen_probes);
-        let pixels = dev.read_f32(renderer.linear().unwrap())?;
-        assert!(pixels.iter().flatten().all(|value| value.is_finite()));
-    }
-    ctx.check_validation()?;
-    Ok(())
-}
-
 /// A Lambertian plane lit by two half-planes has a continuous red/blue
 /// transition. Sampling a single world cell produces a false hard edge
 /// exactly where the camera crosses the x=0 probe boundary.
-#[test]
-fn hybrid_split_irradiance_is_continuous_across_cells() -> Result<()> {
-    let ctx = graphics::context()?;
-    let d = SamplingDevice::new(&ctx);
-    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
-    ready.wait()?;
-    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
-    let chain = LodChain::new(&mesh);
-    let [w, h] = [160, 112];
-    let target = ctx.create_texture(w, h)?;
-    let materials = [
-        pbr::Material {
-            exclude_from_nee: true,
-            ..matte()
-        },
-        pbr::Material {
-            ray_visibility: pbr::RayVisibility::Secondary,
-            color: [1., 0., 0., 1.],
-            ..matte()
-        },
-        pbr::Material {
-            ray_visibility: pbr::RayVisibility::Secondary,
-            color: [0., 0., 1., 1.],
-            ..matte()
-        },
-    ];
-    let plane = |material: usize, x: f32| pbr::Instance {
-        motion_id: material as u64 + 1,
-        geometry: &chain,
-        material,
-        model: Mat4::from_translation(Vec3::new(x, 0., 0.75))
-            * Mat4::from_scale(Vec3::new(12., 12., 1.)),
-    };
-    let instances = [
-        pbr::Instance {
-            motion_id: 1,
-            geometry: &chain,
-            material: 0,
-            model: Mat4::IDENTITY,
-        },
-        plane(1, -48.),
-        plane(2, 48.),
-    ];
-    let scene = pbr::Scene {
-        atlas: &atlas,
-        materials: &materials,
-        instances: &instances,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        max_transparent_layers: 1,
-    };
-    let lamp = Light::new(
-        LightKind::Directional {
-            direction: [0., 0., 1.],
-        },
-        [std::f32::consts::PI; 3],
-    );
-    for mode in modes(&d) {
-        let mut renderer = Renderer::new(&ctx);
-        let settings = Settings {
-            intersection: mode,
-            view: ViewMode::Indirect,
-            indirect: Cascades {
-                spacing: 0.75,
-                capacity: 512,
-                ..Default::default()
-            },
-            ..direct_only()
-        };
-        for shift in [0., 0.27] {
-            let mut view = View::default();
-            view.camera.w_axis.x = shift;
-            renderer
-                .render(&scene, &target, view, settings, &[lamp])?
-                .wait()?;
-            let pixels = d.read_f32(renderer.linear().unwrap())?;
-            let mean = |x: usize| -> f32 {
-                (21..91).map(|y| pixels[y * w as usize + x][2]).sum::<f32>() / 70.
-            };
-            let edge = (36..124)
-                .map(|x| (mean(x + 1) - mean(x)).abs())
-                .fold(0., f32::max);
-            eprintln!("split irradiance {mode:?}, shift {shift}, peak step {edge:.5}");
-            assert!(edge < 0.06, "{mode:?} discontinuity {edge} at {shift}");
-            assert!(mean(36) < 0.18 && mean(124) > 0.8, "lost color contrast");
-            for y in 25..87 {
-                for x in 35..125 {
-                    let [r, g, b, _] = pixels[y * w as usize + x];
-                    // The grazing Fresnel term of each reflector is achromatic.
-                    assert!(
-                        g < 0.001 && (0.96..=1.001).contains(&(r + b)),
-                        "lost energy: {r} {g} {b}"
-                    );
-                }
-            }
-        }
-    }
-    ctx.check_validation()?;
-    Ok(())
-}
-
 /// Neighboring diffuse receivers can be parallel and occupy one cell, but
 /// see opposite sides of a reflector. Their colors must not bleed together.
-#[test]
-fn hybrid_split_parallel_surfaces_keep_their_own_irradiance() -> Result<()> {
-    let ctx = graphics::context()?;
-    let d = SamplingDevice::new(&ctx);
-    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
-    ready.wait()?;
-    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
-    let chain = LodChain::new(&mesh);
-    let target = ctx.create_texture(128, 80)?;
-    let secondary = |color| pbr::Material {
-        color,
-        exclude_from_nee: true,
-        ray_visibility: pbr::RayVisibility::Secondary,
-        ..matte()
-    };
-    let materials = [
-        pbr::Material {
-            ray_visibility: pbr::RayVisibility::CameraOnly,
-            ..matte()
-        },
-        secondary([1., 0., 0., 1.]),
-        secondary([0., 0., 1., 1.]),
-    ];
-    let plane = |motion_id, material, x, z, scale| pbr::Instance {
-        motion_id,
-        geometry: &chain,
-        material,
-        model: Mat4::from_translation(Vec3::new(x, 0., z))
-            * Mat4::from_scale(Vec3::new(scale, scale, 1.)),
-    };
-    let instances = [
-        plane(1, 0, -4., 0., 1.),
-        plane(2, 0, 4., 0.375, 1.),
-        plane(3, 1, 0., 0.1875, 12.),
-        plane(4, 2, 0., 0.75, 12.),
-    ];
-    let scene = pbr::Scene {
-        atlas: &atlas,
-        materials: &materials,
-        instances: &instances,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        max_transparent_layers: 1,
-    };
-    let lamp = Light::new(
-        LightKind::Directional {
-            direction: [0., 0., 1.],
-        },
-        [std::f32::consts::PI; 3],
-    );
-    for mode in modes(&d) {
-        let mut renderer = Renderer::new(&ctx);
-        let settings = Settings {
-            intersection: mode,
-            view: ViewMode::Indirect,
-            indirect: Cascades {
-                levels: 1,
-                spacing: 0.75,
-                capacity: 512,
-                ..Default::default()
-            },
-            ..direct_only()
-        };
-        renderer
-            .render(&scene, &target, View::default(), settings, &[lamp])?
-            .wait()?;
-        let pixels = d.read_f32(renderer.linear().unwrap())?;
-        for y in 12..68 {
-            for x in 56..72 {
-                let [red, _, blue, _] = pixels[128 * y + x];
-                let (own, other) = if x < 64 { (red, blue) } else { (blue, red) };
-                assert!(
-                    own > 0.96 && other < 0.001,
-                    "{mode:?} at {x} {y}: {red}, {blue}"
-                );
-            }
-        }
-    }
-    ctx.check_validation()?;
-    Ok(())
-}
-
 /// A plate over one quadrant must only darken the receiver. The visible
 /// floor beyond the corner should approach open sky without radial spikes.
 /// A camera-only foreground step changes screen-space visibility but
 /// never hides the secondary reflector. The local diffuse measurements
 /// should stay constant even near that step when AO is enabled.
-#[test]
-fn hybrid_diffuse_probe_does_not_count_occlusion_twice() -> Result<()> {
-    let Some((ctx, dev)) = device()? else {
-        return Ok(());
-    };
-    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
-    ready.wait()?;
-    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
-    let chain = LodChain::new(&mesh);
-    let target = ctx.create_texture(192, 144)?;
-    let materials = [
-        pbr::Material {
-            ray_visibility: pbr::RayVisibility::CameraOnly,
-            ..matte()
-        },
-        pbr::Material {
-            ray_visibility: pbr::RayVisibility::Secondary,
-            ..matte()
-        },
-    ];
-    let instances = [
-        Mat4::IDENTITY,
-        Mat4::from_translation(Vec3::new(-4., 4., 0.28)),
-        Mat4::from_translation(Vec3::Z * 0.9) * Mat4::from_scale(Vec3::splat(100.)),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, model)| pbr::Instance {
-        motion_id: 1 + i as u64,
-        model,
-        material: usize::from(i == 2),
-        geometry: &chain,
-    })
-    .collect::<Vec<_>>();
-    let scene = pbr::Scene {
-        atlas: &atlas,
-        materials: &materials,
-        instances: &instances,
-        msaa: Msaa::Off,
-        max_error_pixels: 0.,
-        max_transparent_layers: 1,
-    };
-    let light = Light::new(
-        LightKind::Directional {
-            direction: [0., 0., 1.],
-        },
-        [std::f32::consts::PI; 3],
-    );
-    let mut options = Settings {
-        indirect: Cascades {
-            levels: 1,
-            directions: 4,
-            capacity: 1024,
-            spacing: 1.,
-        },
-        intersection: Intersection::Hardware,
-        // Include a sampled sky so the frame exercises RELAX even with
-        // an exact directional light.
-        environment: [0.01; 3],
-        diffuse: Denoiser::Nrd,
-        ..direct_only()
-    };
-    options.filters.nrd.common.split_screen = 1.;
-    let mut energy = [0.; 2];
-    for (i, radius) in [0., 0.84].into_iter().enumerate() {
-        let mut renderer = Renderer::new(&ctx);
-        options.occlusion.radius = radius;
-        renderer
-            .render(&scene, &target, View::default(), options, &[light])?
-            .wait()?;
-        if renderer.report().unwrap().diffuse != Denoiser::Nrd {
-            assert_ne!(
-                std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
-                Ok("1")
-            );
-            return Ok(());
-        }
-        let samples = dev.read_f32(renderer.linear().unwrap())?;
-        let mut sum = 0.;
-        for y in 20..54 {
-            for x in 97..100 {
-                sum += samples[y * 192 + x][0];
-            }
-        }
-        energy[i] = sum / (34. * 3.);
-    }
-    assert!(
-        energy[0] > 0.1 && energy[1] > 0.9 * energy[0],
-        "local energy {energy:?}"
-    );
-    ctx.check_validation()?;
-    Ok(())
-}
-
 #[test]
 fn hybrid_gtao_avoids_corner_spokes_and_screen_edge_bleeding() -> Result<()> {
     let ctx = graphics::context()?;
@@ -1702,11 +1226,7 @@ fn hybrid_compact_emitter_keeps_thin_cast_shadow_on_plain_receiver() -> Result<(
                 max_roughness,
                 ..Default::default()
             }),
-            indirect: Cascades {
-                levels: 2,
-                capacity: 128,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             ..direct_only()
         };
         let mut renderer = Renderer::new(&ctx);
@@ -1825,11 +1345,7 @@ fn hybrid_shared_ray_keeps_visible_lights_out_of_unfiltered_direct() -> Result<(
                 screen_steps: 0,
                 ..Default::default()
             }),
-            indirect: Cascades {
-                levels: 2,
-                capacity: 128,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             ..direct_only()
         };
         let mut sample = |options: Settings| -> Result<[f32; 2]> {
@@ -2128,12 +1644,7 @@ fn hybrid_straight_sheet_retains_hidden_edges_and_front_reflection() -> Result<(
         max_transparent_layers: 4,
     };
     let cfg = Settings {
-        indirect: Cascades {
-            levels: 1,
-            spacing: 0.5,
-            capacity: 128,
-            ..Default::default()
-        },
+        orca_sharc: Some(OrcaSharc::default()),
         specular: Denoiser::Nrd,
         reflections: Some(Reflections {
             screen_steps: 0,
@@ -2212,12 +1723,7 @@ fn hybrid_straight_sheet_preserves_a_narrow_reflection_over_matte() -> Result<()
         max_transparent_layers: 4,
     };
     let cfg = Settings {
-        indirect: Cascades {
-            levels: 1,
-            spacing: 0.5,
-            capacity: 128,
-            ..Default::default()
-        },
+        orca_sharc: Some(OrcaSharc::default()),
         specular: Denoiser::Nrd,
         reflections: Some(Reflections {
             screen_steps: 0,
@@ -2302,12 +1808,7 @@ fn hybrid_straight_sheet_keeps_adjacent_diffuse_colors_separate() -> Result<()> 
         max_transparent_layers: 4,
     };
     let cfg = Settings {
-        indirect: Cascades {
-            levels: 1,
-            spacing: 1.,
-            capacity: 128,
-            ..Default::default()
-        },
+        orca_sharc: Some(OrcaSharc::default()),
         environment: [1.; 3],
         diffuse: Denoiser::Nrd,
         specular: Denoiser::Nrd,
@@ -2559,7 +2060,7 @@ fn hybrid_volume_receives_direct_light_between_interfaces() -> Result<()> {
             };
             let mut settings = cfg;
             if order > 0 {
-                settings.indirect.levels = 1;
+                settings.orca_sharc = Some(OrcaSharc::default());
                 // One surface event to enter the medium, then order collisions.
                 settings.reflections.as_mut().unwrap().max_optical_bounces =
                     std::num::NonZeroU32::new(1 + order);
@@ -2652,12 +2153,7 @@ fn hybrid_window_lights_hidden_receivers_within_the_layer_budget() -> Result<()>
     let target = ctx.create_texture(131, 97)?;
     let mut sample = |layers| -> Result<(Denoiser, f32)> {
         let mut cfg = Settings {
-            indirect: Cascades {
-                levels: 1,
-                spacing: 1.,
-                capacity: 128,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             environment: [1.; 3],
             specular: Denoiser::Nrd,
             reflections: Some(Reflections {
@@ -2748,10 +2244,7 @@ fn hybrid_rear_direct_light_crosses_each_thin_sheet() -> Result<()> {
         specular: Denoiser::Nrd,
         diffuse: Denoiser::Nrd,
         environment: [0.; 3],
-        indirect: Cascades {
-            levels: 1,
-            ..Default::default()
-        },
+        orca_sharc: Some(OrcaSharc::default()),
         reflections: Some(Reflections {
             screen_steps: 0,
             min_rate: 1.,
@@ -2906,10 +2399,7 @@ fn hybrid_rear_receiver_samples_a_compact_part_of_a_mesh_light() -> Result<()> {
     let target = ctx.create_texture(256, 256)?;
     let mut settings = Settings {
         intersection: Intersection::Hardware,
-        indirect: Cascades {
-            levels: 1,
-            ..Default::default()
-        },
+        orca_sharc: Some(OrcaSharc::default()),
         reflections: Some(Reflections {
             screen_steps: 0,
             min_rate: 1.,
@@ -3014,12 +2504,7 @@ fn hybrid_sharp_mirror_lights_both_lobes_of_the_reflected_surface() -> Result<()
         let mut renderer = Renderer::new(&ctx);
         let cfg = Settings {
             intersection,
-            indirect: Cascades {
-                levels: 1,
-                spacing: 0.25,
-                capacity: 1024,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             specular: Denoiser::Nrd,
             diffuse: Denoiser::Nrd,
             reflections: Some(Reflections {
@@ -3219,12 +2704,7 @@ fn hybrid_mirror_resolves_a_nearby_mesh_light() -> Result<()> {
     let target = ctx.create_texture(256, 256)?;
     let mut settings = Settings {
         intersection: Intersection::Hardware,
-        indirect: Cascades {
-            levels: 1,
-            spacing: 0.02,
-            capacity: 16384,
-            ..Default::default()
-        },
+        orca_sharc: Some(OrcaSharc::default()),
         reflections: Some(Reflections {
             screen_steps: 0,
             min_rate: 1.,
@@ -3615,11 +3095,7 @@ fn moving_receiver(turn: bool) -> Result<()> {
         let mut renderer = Renderer::new(&ctx);
         let cfg = Settings {
             intersection,
-            indirect: Cascades {
-                levels: 1,
-                capacity: 1024,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             specular: Denoiser::Nrd,
             diffuse: Denoiser::Nrd,
             reflections: Some(Reflections {
@@ -3748,12 +3224,7 @@ fn hybrid_mirror_reuse_reduces_noise_and_forgets_previous_illumination() -> Resu
     let target = ctx.create_texture(111, 75)?;
     let mut sample = |levels, channel: usize| -> Result<(Denoiser, f32, f32)> {
         let mut cfg = Settings {
-            indirect: Cascades {
-                levels,
-                spacing: 0.125,
-                capacity: 128,
-                ..Default::default()
-            },
+            orca_sharc: (levels > 0).then(OrcaSharc::default),
             specular: Denoiser::Nrd,
             reflections: Some(Reflections {
                 screen_steps: 0,
@@ -4002,10 +3473,7 @@ fn hybrid_partial_return_keeps_the_emitter_behind_the_camera() -> Result<()> {
             intersection,
             diffuse: Denoiser::Nrd,
             specular: Denoiser::Nrd,
-            indirect: Cascades {
-                levels: 1,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             reflections: Some(Reflections {
                 screen_steps: 0,
                 transmission_layers: 1,
@@ -4181,10 +3649,7 @@ fn check_internal_turns(dispersion: f32) -> Result<()> {
                 intersection,
                 diffuse: Denoiser::Nrd,
                 specular: Denoiser::Nrd,
-                indirect: Cascades {
-                    levels: 1,
-                    ..Default::default()
-                },
+                orca_sharc: Some(OrcaSharc::default()),
                 reflections: Some(Reflections {
                     screen_steps: 0,
                     transmission_layers: 1,
@@ -4336,10 +3801,7 @@ fn check_diffuse_in_glass(probe: GlassProbe) -> Result<()> {
                 transmission_layers: 2,
                 ..Default::default()
             }),
-            indirect: Cascades {
-                levels: 1,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             ..direct_only()
         };
         let mut renderer = Renderer::new(&ctx);
@@ -4735,11 +4197,7 @@ fn hybrid_sparse_sources_do_not_inherit_a_previous_ray() -> Result<()> {
                     ..Default::default()
                 }),
                 specular: Denoiser::Off,
-                indirect: Cascades {
-                    levels,
-                    capacity: 128,
-                    ..Default::default()
-                },
+                orca_sharc: (levels > 0).then(OrcaSharc::default),
                 ..direct_only()
             };
             for _ in 0..4 {
@@ -5972,11 +5430,7 @@ fn hybrid_frosted_diffuse_receiver_keeps_smooth_indirect_light() -> Result<()> {
         let mut renderer = Renderer::new(&ctx);
         let mut cfg = Settings {
             intersection,
-            indirect: Cascades {
-                levels: 1,
-                capacity: 1024,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             specular: Denoiser::Nrd,
             diffuse: Denoiser::Nrd,
             reflections: Some(Reflections {
@@ -6066,11 +5520,7 @@ fn hybrid_mirror_lights_a_diffuse_receiver_from_a_small_mesh() -> Result<()> {
     for intersection in modes(&dev) {
         let mut cfg = Settings {
             intersection,
-            indirect: Cascades {
-                levels: 1,
-                capacity: 1024,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             specular: Denoiser::Nrd,
             diffuse: Denoiser::Nrd,
             reflections: Some(Reflections {
@@ -6309,12 +5759,7 @@ fn hybrid_terminal_delta_has_finite_energy_and_keeps_the_lamp() -> Result<()> {
         let mut renderer = Renderer::new(&ctx);
         let mut cfg = Settings {
             intersection,
-            indirect: Cascades {
-                levels: 1,
-                directions: 4,
-                capacity: 4096,
-                spacing: 0.2,
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             reflections: Some(Reflections {
                 screen_steps: 0,
                 min_rate: 1.,
@@ -6561,136 +6006,6 @@ fn hybrid_rotating_pose_rejects_stale_lighting() -> Result<()> {
 /// A diffuse receiver sees a small lamp only via the x=1 side mirror.
 /// Opening a straight view to the mirror but blocking its return leg must
 /// not give any light, and neither should a blocker on the outward leg.
-#[test]
-fn hybrid_front_probe_samples_a_mirror_light_once() -> Result<()> {
-    let Some((ctx, dev)) = device()? else {
-        return Ok(());
-    };
-    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
-    ready.wait()?;
-    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
-    let chain = LodChain::new(&mesh);
-    let black = pbr::Material {
-        color: [0., 0., 0., 1.],
-        ray_visibility: pbr::RayVisibility::Secondary,
-        ..matte()
-    };
-    let materials = [
-        pbr::Material {
-            roughness: 1.,
-            ray_visibility: pbr::RayVisibility::CameraOnly,
-            ..matte()
-        },
-        pbr::Material {
-            metallic: 1.,
-            roughness: 0.,
-            ..matte()
-        },
-        pbr::Material {
-            emissive: [1.; 3],
-            emissive_strength: 1.,
-            ..black.clone()
-        },
-        black,
-    ];
-    let target = ctx.create_texture(192, 192)?;
-    let place = |x: f32, z: f32, r: f32| {
-        Mat4::from_translation(Vec3::new(x, 0., z)) * Mat4::from_scale(Vec3::splat(r / 4.))
-    };
-    // Unfold to a uniform square centered at (2,0,2). The projected
-    // solid angle per unit area at the origin is 4 / distance^4.
-    let mut expected = 0.;
-    for y in 0..32 {
-        for x in 0..32 {
-            let v = |i: i32| (i as f32 + 0.5) * (0.4 / 32.) - 0.2;
-            let d2 = (2. + v(x)).powi(2) + v(y).powi(2) + 4.;
-            expected += 4. / (d2 * d2);
-        }
-    }
-    expected *= (0.4_f32 / 32.).powi(2) / std::f32::consts::PI;
-    for intersection in modes(&dev) {
-        let mut settings = Settings {
-            intersection,
-            indirect: Cascades {
-                levels: 1,
-                directions: 4,
-                capacity: 8192,
-                spacing: 0.2,
-            },
-            reflections: Some(Reflections {
-                screen_steps: 0,
-                min_rate: 1.,
-                ..Default::default()
-            }),
-            diffuse: Denoiser::Nrd,
-            specular: Denoiser::Nrd,
-            ..direct_only()
-        };
-        settings.filters.nrd.common.split_screen = 1.;
-        for (x, z) in [(4., 0.6), (0.6, 0.6), (0.5, 1.5)] {
-            let instances = [
-                Mat4::IDENTITY,
-                Mat4::from_translation(Vec3::new(1., 0., 1.))
-                    * Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2)
-                    * Mat4::from_scale(Vec3::splat(0.25)),
-                place(0., 2., 0.2) * Mat4::from_rotation_y(std::f32::consts::PI),
-                place(0., 0.6, 0.30),
-                place(x, z, 0.25),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, model)| pbr::Instance {
-                material: i.min(3),
-                motion_id: i as u64 + 1,
-                geometry: &chain,
-                model,
-            })
-            .collect::<Vec<_>>();
-            let scene = pbr::Scene {
-                atlas: &atlas,
-                materials: &materials,
-                instances: &instances,
-                msaa: Msaa::Off,
-                max_error_pixels: 0.,
-                max_transparent_layers: 1,
-            };
-            let mut renderer = Renderer::new(&ctx);
-            renderer
-                .render(&scene, &target, View::default(), settings, &[])?
-                .wait()?;
-            if renderer.report().unwrap().diffuse != Denoiser::Nrd
-                || renderer.report().unwrap().specular != Denoiser::Nrd
-            {
-                assert_ne!(
-                    std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref(),
-                    Ok("1")
-                );
-                return Ok(());
-            }
-            let pixels = dev.read_f32(renderer.linear().unwrap())?;
-            let patch = (90..102)
-                .flat_map(|j| &pixels[j * 192 + 90..j * 192 + 102])
-                .map(|rgb| rgb[0]);
-            let mean = patch.clone().sum::<f32>() / 144.;
-            let peak = patch.fold(0., f32::max);
-            let clear = x > 1.;
-            if clear {
-                assert!(
-                    (mean - expected).abs() < 0.1 * expected && peak < 2. * expected,
-                    "mirror illumination {intersection:?} expected {expected}, mean {mean}, peak {peak}"
-                );
-            } else {
-                assert!(
-                    peak < 1e-5,
-                    "leak through blocker {x}, {z} in {intersection:?}, peak {peak}"
-                );
-            }
-        }
-    }
-    ctx.check_validation()?;
-    Ok(())
-}
-
 fn diffuse_shadow_profile(blocker: Mat4, check: impl Fn(Intersection, &[f32; 192])) -> Result<()> {
     let Some((ctx, dev)) = device()? else {
         return Ok(());
@@ -6750,11 +6065,7 @@ fn diffuse_shadow_profile(blocker: Mat4, check: impl Fn(Intersection, &[f32; 192
         let mut renderer = Renderer::new(&ctx);
         let mut cfg = Settings {
             intersection,
-            indirect: Cascades {
-                levels: 1,
-                capacity: 1024,
-                ..Default::default()
-            },
+            orca_sharc: Some(OrcaSharc::default()),
             diffuse: Denoiser::Nrd,
             environment: [0.; 3],
             ..direct_only()

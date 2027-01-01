@@ -1,4 +1,4 @@
-#if HY_PROBE || (HY_OPTICS && HY_SAMPLES && HY_LOCAL_SAMPLES)
+#if HY_REAR_TRANSMISSION || (HY_OPTICS && HY_SAMPLES && HY_LOCAL_SAMPLES)
 // The light table stores each page's local CDF and a prefix over pages.
 // An emissive instance occupies consecutive keys, possibly across pages.
 uint hy_light_prefix(uint end) {
@@ -22,7 +22,7 @@ uint hy_sample_light_range(uint2 range,uint before,uint mass,float u) {
 
 #endif
 
-#if (HY_OPTICS || HY_PROBE) && HY_SAMPLES && HY_LOCAL_SAMPLES
+#if (HY_OPTICS || HY_REAR_TRANSMISSION) && HY_SAMPLES && HY_LOCAL_SAMPLES
 // Single-sample MIS (Veach and Guibas, S4 in the research credits).
 // Use the static power PDF to partition the integral. The original proposal
 // still carries the correction for directional resampling in its weight.
