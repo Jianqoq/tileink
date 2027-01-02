@@ -24,7 +24,7 @@ pub(super) enum Pass {
     GBuffer(bool),
     Direct(bool),
     Ambient(bool, bool, bool),
-    RearTransmission,
+    RearTransmission(bool),
     RestirGi,
     RestirGiCandidate,
     RestirGiResolve,
@@ -89,6 +89,7 @@ pub(super) enum LocalLighting {
 pub(super) struct LightingTypes {
     pub pixel_gi: bool,
     pub deferred_matte: bool,
+    pub deferred_rear_matte: bool,
     pub nrc_signal: bool,
     pub nrc_checkerboard: bool,
     pub separate_transmission: bool,
@@ -124,7 +125,7 @@ impl LightingTypes {
         let surfaces = matches!(
             pass,
             Pass::GBuffer(_)
-                | Pass::RearTransmission
+                | Pass::RearTransmission(_)
                 | Pass::RestirGi
                 | Pass::RestirGiCandidate
                 | Pass::RestirGiResolve
@@ -177,17 +178,18 @@ impl LightingTypes {
                     | OpticalPass::FinishMatte
             )
         );
+        types.deferred_rear_matte &= matches!(pass, Pass::RearTransmission(_));
         types.enclosed &=
             surfaces && !pass.restir_gi() && !matches!(pass, Pass::OrcaSharc(_) | Pass::NrcTrace);
-        types.open_media_only &= matches!(pass, Pass::Optics(..) | Pass::RearTransmission);
-        types.no_thin_shadow_materials &= pass == Pass::RearTransmission;
+        types.open_media_only &= matches!(pass, Pass::Optics(..) | Pass::RearTransmission(_));
+        types.no_thin_shadow_materials &= matches!(pass, Pass::RearTransmission(_));
         let secondary_material = matches!(
             pass,
             Pass::Optics(..) | Pass::RestirGi | Pass::RestirGiCandidate
         );
         types.bound_material_rows &= secondary_material;
         types.translation_only_geometry &= secondary_material;
-        types.dispersive &= matches!(pass, Pass::RearTransmission | Pass::Optics(..));
+        types.dispersive &= matches!(pass, Pass::RearTransmission(_) | Pass::Optics(..));
         types.scattering &= matches!(
             pass,
             Pass::Optics(_, OpticalPass::Unified | OpticalPass::Continue)
@@ -205,7 +207,7 @@ impl LightingTypes {
                             indirect: true,
                             diffuse: true
                         }
-                        | Pass::RearTransmission
+                        | Pass::RearTransmission(_)
                         | Pass::Optics(..)
                 ) {
             LocalLighting::CompactEmitters
@@ -216,7 +218,7 @@ impl LightingTypes {
             && match pass {
                 // Vulkan uses inline queries for rear receiver evaluation
                 // and for writing the deferred matte results.
-                Pass::Optics(_, OpticalPass::FinishMatte) | Pass::RearTransmission => {
+                Pass::Optics(_, OpticalPass::FinishMatte) | Pass::RearTransmission(_) => {
                     !self.indirect_ray_generation
                 }
                 Pass::Optics(..) => true,
@@ -226,7 +228,7 @@ impl LightingTypes {
                 _ => false,
             };
         types.indirect_ray_generation = false;
-        types.adaptive_glass &= pass == Pass::RearTransmission;
+        types.adaptive_glass &= pass == Pass::RearTransmission(false);
         if !matches!(
             pass,
             Pass::Samples | Pass::LocalSamples | Pass::Reconstructed
@@ -472,11 +474,12 @@ impl Pass {
                 "feedback_out",
                 "hy_signal_out",
             ],
-            Self::RearTransmission => &[
+            Self::RearTransmission(true) => &["receivers", "next_queue", "hy_rear_signal"],
+            Self::RearTransmission(false) => &[
                 "receivers",
                 "gbuf",
                 "next_queue",
-                "feedback_out",
+                "hy_rear_signal",
                 "prior_pose",
                 "hy_direct_rw",
                 "hy_motion_out",
@@ -619,7 +622,7 @@ impl Pass {
                 | Self::RestirGiResolve
                 | Self::OrcaSharc(_)
                 | Self::NrcTrace
-                | Self::RearTransmission
+                | Self::RearTransmission(_)
                 | Self::Optics(..)
         )
     }
@@ -644,7 +647,8 @@ impl Pass {
             Self::GBuffer(_) => ("HY_GBUFFER", "hy_init"),
             Self::Direct(_) => ("HY_DIRECT", "hy_direct"),
             Self::Ambient(..) => ("HY_AMBIENT", "hy_ambient"),
-            Self::RearTransmission => ("HY_REAR_TRANSMISSION", "hy_rear_transmission"),
+            Self::RearTransmission(false) => ("HY_REAR_TRANSMISSION", "hy_rear_transmission"),
+            Self::RearTransmission(true) => ("HY_REAR_TRANSMISSION", "hy_finish_rear_matte"),
             Self::DiffuseSignal => ("HY_COMBINED", "hy_diffuse_signal"),
             Self::RestirGi => ("HY_GI_TRACE", "hy_restir_gi"),
             Self::RestirGiCandidate => ("HY_GI_TRACE", "hy_gi_trace_candidate"),
@@ -740,6 +744,13 @@ fn build(
     {
         header.push_str("#define HY_DEFER_MATTE 1\n");
     }
+    match pass {
+        Pass::RearTransmission(false) if types.deferred_rear_matte => {
+            header.push_str("#define HY_DEFER_REAR_MATTE 1\n");
+        }
+        Pass::RearTransmission(true) => header.push_str("#define HY_FINISH_REAR_MATTE 1\n"),
+        _ => {}
+    }
     if matches!(pass, Pass::GBuffer(_)) {
         header.push_str("#define HY_INIT 1\n");
     }
@@ -755,7 +766,7 @@ fn build(
         // also project a hardware hit before shading and need it resolved.
         let material_hits = matches!(
             pass,
-            Pass::RearTransmission | Pass::OrcaSharc(_) | Pass::NrcTrace
+            Pass::RearTransmission(_) | Pass::OrcaSharc(_) | Pass::NrcTrace
         ) || pass.restir_gi();
         if material_hits && !layout.software {
             header.push_str("#define TI_RESOLVE_AT_MATERIAL 1\n");
@@ -820,17 +831,17 @@ fn build(
     }
     if matches!(
         pass,
-        Pass::GBuffer(true) | Pass::RearTransmission | Pass::Resolve(true)
+        Pass::GBuffer(true) | Pass::RearTransmission(false) | Pass::Resolve(true)
     ) {
         header.push_str("#define HY_NRD_GUIDES 1\n");
         header.push_str(shader!("denoise"));
     }
-    if pass == Pass::RearTransmission && !layout.software {
+    if pass == Pass::RearTransmission(false) && !layout.software {
         header.push_str(include_str!(
             "../../../../../shaders/sampling/scene/motion.hlsli"
         ));
     }
-    if matches!(pass, Pass::Optics(..) | Pass::RearTransmission) || types.enclosed {
+    if matches!(pass, Pass::Optics(..) | Pass::RearTransmission(_)) || types.enclosed {
         if matches!(pass, Pass::Optics(_, OpticalPass::Continue))
             && types.enclosed
             && !types.dispersive
@@ -856,7 +867,7 @@ fn build(
         header.push_str(light_distribution::ADDRESS);
         header.push_str(LIGHTS);
         header.push_str(shader!("samples"));
-        if pass == Pass::RearTransmission
+        if matches!(pass, Pass::RearTransmission(_))
             || (matches!(pass, Pass::Optics(..))
                 && types.proposals == Proposals::Pool
                 && types.local_lighting == LocalLighting::CompactEmitters)
@@ -878,7 +889,7 @@ fn build(
     if matches!(
         pass,
         Pass::Ambient(_, _, true)
-            | Pass::RearTransmission
+            | Pass::RearTransmission(_)
             | Pass::Base { indirect: true, .. }
             | Pass::DiffuseSignal
             | Pass::Optics(..)
@@ -887,7 +898,7 @@ fn build(
     }
     if matches!(
         pass,
-        Pass::RearTransmission
+        Pass::RearTransmission(_)
             | Pass::RestirGi
             | Pass::RestirGiCandidate
             | Pass::RestirGiResolve
@@ -903,13 +914,13 @@ fn build(
     ) {
         header.push_str(shader!("irradiance"));
     }
-    if matches!(pass, Pass::RearTransmission | Pass::Optics(..)) {
+    if matches!(pass, Pass::RearTransmission(_) | Pass::Optics(..)) {
         header.push_str(shader!("proposal"));
         if types.enclosed {
             header.push_str(shader!("embedded"));
         }
     }
-    if pass == Pass::RearTransmission {
+    if matches!(pass, Pass::RearTransmission(_)) {
         header.push_str(shader!("transmission_receivers"));
     }
     if matches!(
@@ -1148,7 +1159,7 @@ mod tests {
     }
     #[test]
     fn hybrid_transmission_receiver_compiles_for_open_and_closed_interfaces() {
-        let pass = Pass::RearTransmission;
+        let pass = Pass::RearTransmission(false);
         for software in [false, true] {
             let layout = Layout {
                 meshes: 2,
@@ -1166,6 +1177,22 @@ mod tests {
                 let kernel = build(pass, [24, 16], layout, None, types).unwrap();
                 check(&kernel, pass.function().1);
             }
+        }
+        let layout = Layout {
+            meshes: 2,
+            ..Layout::default()
+        };
+        for pass in [Pass::RearTransmission(false), Pass::RearTransmission(true)] {
+            let types = LightingTypes {
+                deferred_rear_matte: true,
+                open_media_only: true,
+                no_thin_shadow_materials: true,
+                ray_generation: true,
+                ..Default::default()
+            }
+            .for_pass(pass);
+            let kernel = build(pass, [24, 16], layout, None, types).unwrap();
+            check(&kernel, pass.function().1);
         }
     }
 
@@ -1291,9 +1318,21 @@ mod tests {
         for pass in [Pass::RestirGi, Pass::RestirGiResolve, Pass::OrcaSharc(true)] {
             assert!(!vulkan.for_pass(pass).ray_generation);
         }
-        assert!(!vulkan.for_pass(Pass::RearTransmission).ray_generation);
-        assert!(!fallback[0].for_pass(Pass::RearTransmission).ray_generation);
-        assert!(fallback[1].for_pass(Pass::RearTransmission).ray_generation);
+        assert!(
+            !vulkan
+                .for_pass(Pass::RearTransmission(false))
+                .ray_generation
+        );
+        assert!(
+            !fallback[0]
+                .for_pass(Pass::RearTransmission(false))
+                .ray_generation
+        );
+        assert!(
+            fallback[1]
+                .for_pass(Pass::RearTransmission(false))
+                .ray_generation
+        );
     }
 
     #[test]

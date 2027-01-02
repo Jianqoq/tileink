@@ -253,6 +253,15 @@ impl Frame<'_> {
                 output,
             );
         }
+        if types.deferred_rear_matte && pass == Pass::RearTransmission(false) {
+            b.profile_group("Hybrid optics / Rear diffuse continuation");
+            return self.run(
+                b,
+                Pass::RearTransmission(true),
+                &[inputs[0], inputs[2], inputs[3]],
+                output,
+            );
+        }
         Ok(out)
     }
 }
@@ -609,6 +618,7 @@ impl Lighting {
         self.programs.types = LightingTypes {
             pixel_gi: settings.pixel_gi(),
             deferred_matte: false,
+            deferred_rear_matte: false,
             nrc_signal: settings.nrc.is_some(),
             nrc_checkerboard: false,
             separate_transmission: false,
@@ -856,7 +866,7 @@ impl Lighting {
         } else {
             self.transmission = None;
         }
-        let defer_matte = matches!(
+        let defer_raw_matte = matches!(
             device.context.backend(),
             crate::NativeBackend::Dx12 | crate::NativeBackend::Vulkan
         ) && self.programs.types.ray_generation
@@ -866,6 +876,15 @@ impl Lighting {
             && palette.has_glass
             && !palette.has_dispersion
             && self.active[1..] == [Denoiser::Off; 2];
+        // Keep full-quality paths, but decouple the open-interface walk from
+        // the receiver's independent diffuse continuation (Laine et al. 2013).
+        let defer_guided_matte = guided_transmission
+            && self.programs.types.open_media_only
+            && self.programs.types.ray_generation
+            && settings.view == super::ViewMode::Beauty
+            && modules.restir_gi
+            && !palette.has_dispersion
+            && !self.programs.types.adaptive_glass;
         let work = if plan.secondary {
             if self.rays.is_none() {
                 self.rays = Some(texture(device, size)?);
@@ -875,7 +894,7 @@ impl Lighting {
                 device,
                 size,
                 reuse,
-                if defer_matte {
+                if defer_raw_matte || defer_guided_matte {
                     settings.rear_matte_queue_mib
                 } else {
                     0
@@ -888,7 +907,8 @@ impl Lighting {
         };
         let [reuse_slots, matte_capacity] =
             work.map_or([0, 0], |work| [work.slots, work.matte_capacity]);
-        self.programs.types.deferred_matte = matte_capacity != 0;
+        self.programs.types.deferred_matte = defer_raw_matte && matte_capacity != 0;
+        self.programs.types.deferred_rear_matte = defer_guided_matte && matte_capacity != 0;
         let raw = b.buffer(input.uniforms(
             hits,
             self.active,
@@ -1207,7 +1227,7 @@ impl Lighting {
                         b.profile_group("Hybrid optics / Transmission receivers");
                         bounce_ray = Some(frame.run(
                             &mut b,
-                            Pass::RearTransmission,
+                            Pass::RearTransmission(false),
                             &[
                                 receivers,
                                 ready(g)?,

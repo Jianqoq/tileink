@@ -294,3 +294,44 @@ DX12 单线程 ReSTIR GI 快照 `glass_transmission_receiver_layers`、`glass_re
 中心底色的显存读回 2016–2017 MiB，原档 2017 MiB。空窗单次复测 6.5451／6.8516 → 6.6469／7.0011 ms，空窗画面仍有外侧玻璃。覆盖版第一轮误以发光强度为零作为过滤条件，默认强度为 1 使书架未启用，结果 8.73；按实际发光颜色修正条件后如表。仅允许首面开放界面投影的候选仍为 8.73。扩展到同一个三角形的 UV 包围盒外推只能把残余降到 1.47，且缺少相邻几何证明，因此未采用。计算简化相对中心底色的交错复测（11.7511 和 11.7074 ms）没有收益。前两项计时的台阶与变体无关的部分未做硬件计数，不将差值外推到其他显卡。残差诊断显示，约 6.0% 的相邻像素对有至少一帧没通过中心投影，其亮度差占总残差约 64%。投影两帧均有效时平均变化 0.64 级，仍包含光照和折射边缘变化。现有测量不支持 99% 的书架颗粒降幅。原始计时和诊断在 `F:/tileink-lantern-review-20270102/rear-coverage-20270102`。
 
 新增 `glass_receiver_point_texture`，一半色条隔着清玻璃、一半敞开，沿水平相机轨迹推进。Blender 5.3.1 / OptiX / OIDN 在 RTX 4090 烘焙一次 1920 × 1080、8192 SPP 参考。DX12 和 Vulkan 各跑修前、修后，以及 `glass_refracted_receiver_motion`、`glass_transmission_receiver_layers`。相邻旧场景在各自后端的修前和修后 PNG 逐像素一致。新场景条纹边缘在玻璃后更稳定，固定 Cycles 参考仍复用。 [3D 快照](../../../tests/transport_quality/glass_receiver_point_texture)
+
+## 当前安装版混合光追帧时对照
+
+用灯桥镇固定机位的有窗和空窗采集建立新的性能基线。空窗移除了正面的窗，仍保留侧面玻璃。两边在 RTX 4090／621.47 上离屏运行 DX12 混合光追，原生 1920 × 1080，关闭抗锯齿和自动画质。Tileink 从游戏已安装版对应的 `31614a476` 构建独立回放，核对已安装 DLL 和关键源码哈希。实载 Agility 620，自动选择 DXC，环境可用版本 1.8.2502.8。首轮回放宿主缺少 D3D12 延迟加载链接，检测到系统 616 后退出。补齐宿主链接后重跑全部工况。Falcor 仍为本文开头的 9.0 混合光追原型，保留已验证的玻璃导入与着色补丁，使用随附 Agility 717 和 Slang。
+
+Tileink 使用 5 个 ReSTIR DI 候选、两次漫射 GI 反弹、光学上限 6、反射粗糙度上限 0.80，开启 NRD 时使用 4.18 REBLUR。Falcor 使用 RTXDI 的 4 个局部、1 个无限、1 个环境候选，搭配原型的漫射 GI。随附 NRD 3.1 使用前景 REBLUR 和窗后 RELAX，NRD 开关同时切换 GBufferRT 与 VBufferRT。两边共享场景、视角和测试条件，各自的 GI、光学与降噪实现有差异。有窗和空窗分别包含 614,316 和 613,418 个实例化三角形。
+
+每档预热 72–73 帧后计时 120 帧。Tileink 取每帧 GPU 提交时长之和，Falcor 取 Mogwai 的 `onFrameRender` GPU 时间，均包含成片输出。GPU FPS 为 1000 除以平均帧时，P95 取 120 个样本中的第 114 小值。
+
+| 工况 | Tileink 平均／P95 ms | Falcor 平均／P95 ms | GPU FPS，Tileink／Falcor |
+| --- | ---: | ---: | ---: |
+| NRD 开，有窗 | 12.5531／13.0519 | 8.4432／8.7972 | 79.7／118.4 |
+| NRD 开，空窗 | 6.5475／6.7983 | 5.8406／6.0908 | 152.7／171.2 |
+| NRD 关，有窗 | 6.9593／7.2622 | 6.7345／7.1608 | 143.7／148.5 |
+| NRD 关，空窗 | 4.9007／5.3545 | 4.3012／4.6295 | 204.1／232.5 |
+
+有窗时开启 NRD 的整条成片路径，Tileink 增加 5.59 ms，Falcor 增加 1.71 ms。Tileink 的窗后接收面阶段在有窗／空窗分别用 5.4387／0.4786 ms。有窗的两路滤波 GPU 时间合计 1.0857 ms，另有漫射信号打包 0.1566 ms。关 NRD 时使用不同的光学任务分配，包括 0.9601 ms 的延后着色。Falcor 有窗的前景／窗后 NRD 分别为 1.0164／0.6335 ms，最终着色与光学融合区间为 4.9660 ms。当前最大的 Tileink 阶段是窗后接收面追踪与着色。
+
+Tileink 设备显存读回为 NRD 开 2161 MiB、关 1775 MiB，两种窗工况结果相同。Falcor 未采集同口径的设备显存。未测窗口呈现、移动或 Vulkan。源码校验、完整阶段计时、120 帧样本及末帧在 `F:/tileink-lantern-review-20270102/tileink-falcor-installed-31614-20270102`。本轮未改生产渲染器。
+
+## 开启 NRD 时单独派发窗后漫射续追
+
+Falcor 9.0 本地混合原型在 `FinalShading.cs.slang` 的 `hybridOpticalLobe` 命中不透明接收面时调用 `hybridSecondaryDirect`，随后由 `hybridContinuation` 追加一次漫射求交和次级直射。Tileink 的 `hy_shade_transmission_receiver` 原本把玻璃界面遍历、接收面直射和最多两段普通漫射续追都放在同一个 RayGen。此前两边做过反向消融，Falcor 增加第二段约多 2 ms，Tileink 缩短为一段会少算原来的间接光。基线中带引导的透射没有使用关闭 NRD 时已验证有效的窗后漫射队列。 [Falcor 回放入口](../../../tests/falcor/lumenfold_hybrid_dx12.py) · [Tileink 窗后着色](../../../src/shaders/hybrid/transmission_receivers.hlsli) · [反向消融](rough-glass-path-profile.md#falcor-混合管线的窗后续追和三角形灯采样)
+
+参考 Laine、Karras、Aila（2013）和 Pharr、Jakob、Humphreys（2023）按光路阶段分派，Tileink 将普通漫射续追从带 NRD 引导的折射 RayGen 拆到第二个 RayGen。生产者保留原透射吞吐、真实接收点、直射、材质解调因子、虚像深度、法线及运动。消费者沿用同一光照提议、随机序列、遮挡查询、反弹上限及加权合成，完成后才打包到 REBLUR。按 NVIDIA NRD 4.18 文档与 Panteleev（2020）保留窗后接收面引导与窗前反射的分工。队列复用 112 字节记录及 0–128 MiB 设置。容量不足的像素继续在原派发执行同一光路。该变体用于固定预算、无色散的开放场景 DX12 RayGen 与 ReSTIR GI，闭合介质、窗后预算自适应、其他 GI 和 Vulkan 沿用其原有调度。仅改变 Tileink 自身的工作分配，未移植 Falcor 着色器代码。 [Laine 等](https://research.nvidia.com/publication/2013-07_megakernels-considered-harmful-wavefront-path-tracing-gpus) · [PBRT 4e](https://pbr-book.org/4ed/Wavefront_Rendering_on_GPUs/Path_Tracer_Implementation) · [NRD 4.18](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#interaction-with-primary-surface-replacements) · [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/)
+
+基于 `bd4bdeafc`，沿用灯桥镇机位和 RTX 4090／621.47，实际 DX12 Agility 620，自动 DXC。原生 1080p、NRD 开，关闭抗锯齿和自动画质，两次漫射 GI、六次光学事件、粗糙度上限 0.80。以同一构建的 0 MiB 保留原调度，128 MiB 启用分离，按基线／候选／候选／基线完成有窗两轮。每档预热 73 帧后计 120 帧。第一次构建缺少新字段初始化，补全后着色器及八帧冒烟通过。冒烟含冷启动，排除在计时表外。
+
+| DX12 NRD | 整帧平均／P95 ms | 接收面与分离的续追合计 ms | Tileink 显存 MiB |
+| --- | ---: | ---: | ---: |
+| 有窗 0 MiB，第一轮 | 11.8148／12.3720 | 4.5267 | 2016 |
+| 有窗 128 MiB，第一轮 | 9.7425／10.2533 | 2.4896 | 2145 |
+| 有窗 128 MiB，反序 | 9.8011／10.2892 | 2.5086 | 2145 |
+| 有窗 0 MiB，反序 | 11.7143／12.3105 | 4.5314 | 2017 |
+| 空窗 0 MiB | 6.5289／6.7533 | 0.4059 | 2017 |
+| 空窗 128 MiB | 6.5637／6.8342 | 0.3733 | 2145 |
+| 有窗 1 MiB，过量回退 | 11.8424／12.2941 | 4.6048 | 2018 |
+
+有窗两轮整帧均值省 1.99 ms，等效 GPU 帧率 85.0 → 102.3 FPS。此前同机位 Falcor 为 118.4 FPS（8.4432 ms），实现、运行库与计时边界沿用上节记录。空窗仍含侧面玻璃，帧时多 0.035 ms。两档有窗末帧的 RGB8 通道平均绝对差为 0.031 级，P99 为 1 级，线性 RGB 均值 0.368544 → 0.368541。两轮同档显示帧本身也有 0.005–0.007 级差异。对照图中的灯、书脊、窗后照度与玻璃倒影保持可辨。独立光线计数未启用，任务拆分保留原有估计和查询，不能从毫秒反推发射数或硬件占用率。数据及候选源文件快照在 `F:/tileink-lantern-review-20270102/rear-guided-split-20270102`。
+
+1 MiB 有窗工况与 0 MiB 的 RGB8 通道平均绝对差为 0.0055 级，P99 为 0。Release Clippy 通过，保留 22 条已有警告。DXIL 和 SPIR-V 的窗后着色器编译检查通过。DX12 开启 NRD + DLAA，将 0 与 128 MiB 配对复测 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion`、`glass_transmission_receiver_layers`，三组 PNG 分别逐字节一致。相同的区块明暗和窄灯边与 Cycles 参考的差异在两档都可见。Vulkan 的 `glass_open_diffuse_bounce` 原始和 NRD + DLAA 两档均通过，用于检查共用队列与透射信号的出图，未计 Vulkan 性能。继续使用现有的 Cycles 8192 SPP 参考图。

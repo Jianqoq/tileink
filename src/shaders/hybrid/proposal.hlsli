@@ -104,7 +104,7 @@ float3 hy_plane_irradiance(float3 pos,uint2 id,HySurface m,float4 plane,uint see
 float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
                  out bool sampledDiffuse,out float3 irradiance,out float firstT,uint2 pixel=0u,
                  float4 plane=0,uint diffuseLimit=~0u
-#if HY_FINISH_MATTE
+#if HY_FINISH_MATTE || HY_FINISH_REAR_MATTE
                  ,float3 receiverAlbedo=0,float3 receiverMatte=0
 #endif
                  ) {
@@ -122,7 +122,7 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
         hy_plane_irradiance(h.position,uint2(h.obj,h.prim),m,plane,hy_hash(seed^0x172e7f15u));
 #endif
     float diffuseProbability=0;
-#if HY_FINISH_MATTE
+#if HY_FINISH_MATTE || HY_FINISH_REAR_MATTE
     // The standalone entry starts with the forced diffuse receiver.
     float3 albedo=receiverAlbedo;
 #else
@@ -180,7 +180,7 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
                 float vh=dot(hy_unit(v+direction,m.n),direction);
                 throughput*=1-saturate(hy_dielectric(m,vh)/max(1.e-6f,1-m.metal));
             }else {
-#if HY_FINISH_MATTE
+#if HY_FINISH_MATTE || HY_FINISH_REAR_MATTE
                 throughput*=j==0u?receiverMatte:hy_matte_weight(m,nv);
 #else
                 throughput*=hy_matte_weight(m,nv);

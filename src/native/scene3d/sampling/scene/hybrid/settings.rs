@@ -265,7 +265,7 @@ pub struct Settings {
     /// Surviving paths compensate by the inverse probability.
     pub adaptive_gi_continuation: Option<f32>,
     /// Memory ceiling in MiB for the deferred diffuse queue behind open
-    /// refractive interfaces. Zero schedules all paths in the optical pass.
+    /// refractive interfaces. Zero keeps each path in its original dispatch.
     pub rear_matte_queue_mib: u32,
     pub reflections: Option<Reflections>,
     pub occlusion: Occlusion,

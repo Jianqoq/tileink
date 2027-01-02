@@ -1,12 +1,3 @@
-#if HY_DEFER_MATTE || HY_FINISH_MATTE
-#define HY_MATTE_BASE (HY_IR_BASE+HY_REUSE_SLOTS*HY_IR_STRIDE+36u)
-#define HY_MATTE_BYTES 112u
-#define HY_MATTE_CAPACITY TI_RAW(5u).x
-// The front counter of the rear receiver list is unused. This path also
-// runs only with filtering off, so it cannot overlap a receiver dispatch.
-#define HY_MATTE_COUNT 0u
-#endif
-
 #if !HY_FINISH_MATTE
 #if HY_SAMPLES && !HY_SOFTWARE
 // When radiance is cheap to recover at a world hit, marching the whole
@@ -142,16 +133,7 @@ bool hy_split_glass(HySurface m) {
 // interface walk. See Laine et al. and the lamp-town wavefront experiment.
 bool hy_defer_matte(uint2 p,TiHit h,HySurface m,float3 v,uint layers,
                     float3 beta,float3 direct,float3 partial) {
-#if defined(__spirv__)
-    // The optical walker reaches this point under divergent control flow.
-    // Reserve per invocation without relying on subgroup reconvergence.
-    uint index;
-    next_queue.InterlockedAdd(HY_MATTE_COUNT,1u,index);
-#else
-    uint count=WaveActiveCountBits(true),rank=WavePrefixCountBits(true),start=0;
-    if(WaveIsFirstLane())next_queue.InterlockedAdd(HY_MATTE_COUNT,count,start);
-    uint index=WaveReadLaneFirst(start)+rank;
-#endif
+    uint index=hy_reserve_matte();
     if(index>=HY_MATTE_CAPACITY)return false;
     uint offset=HY_MATTE_BASE+index*HY_MATTE_BYTES;
     next_queue.Store4(offset,uint4(asuint(h.position),h.obj));

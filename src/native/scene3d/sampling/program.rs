@@ -177,6 +177,7 @@ pub(super) fn configured_kernel<'a>(
             | "path_layers"
             | "hy_direct_rw"
             | "gi_positions"
+            | "hy_rear_signal"
             | "hy_transmission_out" => (R::Texture(FORMAT), B::ReadWriteTexture(FORMAT)),
             "feedback_out" | "secondary_out" | "guide_out" | "moments_out" | "cost_out" => {
                 (R::Texture(FORMAT), B::WriteTexture(FORMAT))

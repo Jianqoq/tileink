@@ -1,3 +1,66 @@
+void hy_store_rear_lighting(uint2 p,uint packed,float3 beta,float3 albedo,
+                           float3 irr,float3 highlight,float3 segmentLight,float distance) {
+    uint3 q=uint3(packed&255u,(packed>>8u)&255u,packed>>16u);
+    float3 response=float3(q)*(1.f/255.f);
+    float3 transmitted=beta*(albedo*irr+highlight);
+#if TI_POINT_PROGRAM
+    transmitted+=segmentLight;
+#endif
+    hy_rear_signal[p]=float4(hy_clean(transmitted/response),distance);
+    TI_STORE(p,float4(0,0,0,-float(packed)));
+}
+
+#if HY_FINISH_REAR_MATTE
+void hy_finish_rear_matte(uint2 launch) {
+    uint index=hy_task_index(launch);
+    if(index>=min(next_queue.Load(HY_MATTE_COUNT),HY_MATTE_CAPACITY))return;
+    uint offset=HY_MATTE_BASE+index*HY_MATTE_BYTES;
+    uint4 a=next_queue.Load4(offset),b=next_queue.Load4(offset+16u);
+    uint4 c=next_queue.Load4(offset+32u),d=next_queue.Load4(offset+96u);
+    float4 albedo=asfloat(next_queue.Load4(offset+48u));
+    float4 matte=asfloat(next_queue.Load4(offset+64u));
+    float4 beta=asfloat(next_queue.Load4(offset+80u));
+    uint2 p=hy_coord(c.w);
+    TiHit h=(TiHit)0;
+    h.position=asfloat(a.xyz);h.normal=asfloat(b.xyz);h.obj=a.w;h.prim=b.w;
+    HySurface m=(HySurface)0;
+    m.g=h.normal;m.n=asfloat(c.xyz);m.eta=1.f;m.live=1;
+    bool diffuse;
+    float3 indirect;
+    float distance;
+    float3 next=hy_extend(h,m,0,hy_seed(p,0x936a870cu),HY_TRANSMITTED_MATTE,d.w,
+                          diffuse,indirect,distance,p,0,~0u,albedo.xyz,matte.xyz);
+    float4 pending=hy_rear_signal[p];
+    float3 irr=asfloat(d.xyz);
+    float3 highlight=pending.rgb;
+    if(diffuse)irr+=next/max(albedo.xyz,1.e-6f);
+    else highlight+=next;
+    hy_store_rear_lighting(p,uint(pending.w),beta.xyz,albedo.xyz,irr,highlight,
+                           float3(albedo.w,matte.w,beta.w),distance);
+}
+#else
+
+#if HY_DEFER_REAR_MATTE
+bool hy_defer_rear_matte(uint2 p,TiHit h,HySurface m,float3 v,uint layers,uint packed,
+                        float3 beta,float3 albedo,float3 irr,float3 highlight,float3 segmentLight) {
+    uint index=hy_reserve_matte();
+    if(index>=HY_MATTE_CAPACITY)return false;
+    uint offset=HY_MATTE_BASE+index*HY_MATTE_BYTES;
+    next_queue.Store4(offset,uint4(asuint(h.position),h.obj));
+    next_queue.Store4(offset+16u,uint4(asuint(m.g),h.prim));
+    next_queue.Store4(offset+32u,uint4(asuint(m.n),p.x+p.y*HY_SIZE.x));
+    next_queue.Store4(offset+48u,asuint(float4(albedo,segmentLight.x)));
+    float3 matte=hy_matte_weight(m,saturate(dot(m.n,v)));
+    next_queue.Store4(offset+64u,asuint(float4(matte,segmentLight.y)));
+    next_queue.Store4(offset+80u,asuint(float4(beta,segmentLight.z)));
+    next_queue.Store4(offset+96u,uint4(asuint(irr),layers));
+    // The 24-bit reconstruction factor is exactly representable as a float.
+    // The consumer replaces these temporary values before REBLUR packing.
+    hy_rear_signal[p]=float4(highlight,float(packed));
+    return true;
+}
+#endif
+
 float3 hy_previous_point(TiHit h,out bool valid) {
 #if HY_SOFTWARE
     return hy_prior(h,valid);
@@ -75,9 +138,9 @@ void hy_shade_transmission_receiver(uint2 p,HySurface pane,uint rearPixels) {
     from.normal=m.g;from.position=start;
     from.t=length(start-HY_CAMERA);
     uint glossSeed=hy_seed(p,0xa1c569afu);
+    float3 segmentLight=0;
 #if TI_POINT_PROGRAM
     uint region=ti_program_camera();
-    float3 segmentLight=0;
 #endif
     float3x3 rotation=float3x3(1,0,0,0,1,0,0,0,1),priorRotation=rotation;
     float3 offset=0,priorOffset=0;
@@ -217,6 +280,50 @@ void hy_shade_transmission_receiver(uint2 p,HySurface pane,uint rearPixels) {
         hy_direct_rw[p]+=float4(beta*stable,0);
     }
     float3 highlight=max(0,direct-albedo*irr);
+    bool valid;
+    float3 previous=hy_previous_point(hit,valid);
+    if(turned){
+        float3 image=mul(priorRotation,previous)+priorOffset;
+        if(bent){
+            float3 motion=image-(mul(rotation,hit.position)+offset);
+            previous=anchor+ray*apparent+motion;
+        }else previous=image;
+        valid=valid && planesValid;
+    }else if(bent)previous+=anchor+ray*apparent-hit.position;
+    float4 clip=hy_project(16u,previous);
+    valid=valid && clip.w>0 && clip.z>=0 && clip.z<=clip.w;
+    float2 mv=valid?hy_pixel(clip)-float2(p):float2(HY_INF,HY_INF);
+    HySurface guide=m;
+    if(turned)guide.n=mul(rotation,m.n);
+    hy_write_guides(p,guide,mv);
+    // PSR (D1, D81): modulate the filtered radiance with the receiver
+    // response. Include its reflected highlights here so only the pane's
+    // front reflection uses the original specular guides.
+#if TI_POINT_COLOR
+    if(m.metal==0 && any(materialGuide.receiverUv.xy!=materialGuide.receiverUv.zw)){
+        uint w,h;
+        path_maps[0].GetDimensions(w,h);
+        float2 size=float2(w,h);
+        int2 sampled=clamp(int2(floor(materialGuide.receiverUv.xy*size)),0,int2(w,h)-1);
+        int2 stable=clamp(int2(floor(materialGuide.receiverUv.zw*size)),0,int2(w,h)-1);
+        if(any(sampled!=stable)){
+            float3 from=decode_srgb(path_maps[0].Load(int3(sampled,0)).rgb);
+            float3 to=decode_srgb(path_maps[0].Load(int3(stable,0)).rgb);
+            // This factor only conditions reconstruction. Dividing and
+            // multiplying by it leaves the sampled transport in the NRD
+            // signal, even where the sampled texel has a zero channel.
+            float3 stableAlbedo=lerp(to,albedo*to/max(from,1e-5f),float3(from>1e-5f));
+            q=uint3(saturate(beta*stableAlbedo)*255+0.5f);
+        }
+    }
+#endif
+    q=max(q,1u);
+    uint packed=q.x|(q.y<<8u)|(q.z<<16u);
+#if HY_DEFER_REAR_MATTE
+    // Separate the full diffuse continuation from the variable-length glass
+    // walk. The legacy visible-emitter mode has a different first lobe.
+    if(!visible && hy_defer_rear_matte(p,hit,m,v,remaining,packed,beta,albedo,irr,highlight,segmentLight))return;
+#endif
     float3 indirect;
     bool diffuse;
     float distance;
@@ -254,51 +361,7 @@ void hy_shade_transmission_receiver(uint2 p,HySurface pane,uint rearPixels) {
         if(diffuse)irr+=next/max(albedo,1.e-6f);
         else highlight+=next;
     }
-    bool valid;
-    float3 previous=hy_previous_point(hit,valid);
-    if(turned){
-        float3 image=mul(priorRotation,previous)+priorOffset;
-        if(bent){
-            float3 motion=image-(mul(rotation,hit.position)+offset);
-            previous=anchor+ray*apparent+motion;
-        }else previous=image;
-        m.n=mul(rotation,m.n);
-        valid=valid && planesValid;
-    }else if(bent)previous+=anchor+ray*apparent-hit.position;
-    float4 clip=hy_project(16u,previous);
-    valid=valid && clip.w>0 && clip.z>=0 && clip.z<=clip.w;
-    float2 mv=valid?hy_pixel(clip)-float2(p):float2(HY_INF,HY_INF);
-    hy_write_guides(p,m,mv);
-    // PSR (D1, D81): modulate the filtered radiance with the receiver
-    // response. Include its reflected highlights here so only the pane's
-    // front reflection uses the original specular guides.
-#if TI_POINT_COLOR
-    if(m.metal==0 && any(materialGuide.receiverUv.xy!=materialGuide.receiverUv.zw)){
-        uint w,h;
-        path_maps[0].GetDimensions(w,h);
-        float2 size=float2(w,h);
-        int2 sampled=clamp(int2(floor(materialGuide.receiverUv.xy*size)),0,int2(w,h)-1);
-        int2 stable=clamp(int2(floor(materialGuide.receiverUv.zw*size)),0,int2(w,h)-1);
-        if(any(sampled!=stable)){
-            float3 from=decode_srgb(path_maps[0].Load(int3(sampled,0)).rgb);
-            float3 to=decode_srgb(path_maps[0].Load(int3(stable,0)).rgb);
-            // This factor only conditions reconstruction. Dividing and
-            // multiplying by it leaves the sampled transport in the NRD
-            // signal, even where the sampled texel has a zero channel.
-            float3 stableAlbedo=lerp(to,albedo*to/max(from,1e-5f),float3(from>1e-5f));
-            q=uint3(saturate(beta*stableAlbedo)*255+0.5f);
-        }
-    }
-#endif
-    q=max(q,1u);
-    uint packed=q.x|(q.y<<8u)|(q.z<<16u);
-    float3 response=float3(q)*(1.f/255.f);
-    float3 transmitted=beta*(albedo*irr+highlight);
-#if TI_POINT_PROGRAM
-    transmitted+=segmentLight;
-#endif
-    feedback_out[p]=float4(hy_clean(transmitted/response),distance);
-    TI_STORE(p,float4(0,0,0,-float(packed)));
+    hy_store_rear_lighting(p,packed,beta,albedo,irr,highlight,segmentLight,distance);
 }
 
 void hy_rear_transmission(uint2 launch) {
@@ -310,3 +373,4 @@ void hy_rear_transmission(uint2 launch) {
     uint2 p=hy_coord(item & HY_PIXEL_MASK);
     hy_shade_transmission_receiver(p,hy_load(gbuf,p),count);
 }
+#endif

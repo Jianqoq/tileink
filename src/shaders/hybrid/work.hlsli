@@ -9,6 +9,29 @@
 #define HY_GLASS 0x80000000u
 #define HY_DEBUG_SOURCE (TI_RAW(0u).z==15u)
 
+#if HY_DEFER_MATTE || HY_FINISH_MATTE || HY_DEFER_REAR_MATTE || HY_FINISH_REAR_MATTE
+#define HY_MATTE_BASE (HY_IR_BASE+HY_REUSE_SLOTS*HY_IR_STRIDE+36u)
+#define HY_MATTE_BYTES 112u
+#define HY_MATTE_CAPACITY TI_RAW(5u).x
+// The rear receiver list is filled from its back. Its front counter is free.
+#define HY_MATTE_COUNT 0u
+#endif
+
+#if HY_DEFER_MATTE || HY_DEFER_REAR_MATTE
+uint hy_reserve_matte() {
+#if defined(__spirv__)
+    // Do not rely on subgroup reconvergence under divergent control flow.
+    uint index;
+    next_queue.InterlockedAdd(HY_MATTE_COUNT,1u,index);
+    return index;
+#else
+    uint count=WaveActiveCountBits(true),rank=WavePrefixCountBits(true),start=0;
+    if(WaveIsFirstLane())next_queue.InterlockedAdd(HY_MATTE_COUNT,count,start);
+    return WaveReadLaneFirst(start)+rank;
+#endif
+}
+#endif
+
 uint2 hy_coord(uint id) {
     return uint2(id%HY_SIZE.x,id/HY_SIZE.x);
 }

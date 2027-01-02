@@ -61,7 +61,7 @@ title: 独立采样
 
 启用逐像素 GI 和玻璃后接收面的 REBLUR 引导时，宿主可用 `hybrid::Settings::glass_diffuse_reduction` 缩短薄片或开放折射界面后的漫射续追。默认关闭。玻璃覆盖较大时可减少窗后的间接填光，直接阴影和反射继续按常规处理。玻璃覆盖下降后恢复完整续追。Lumenfold 会根据已完成帧的 GPU 时间调节该参数。
 
-在硬件光追的 ReSTIR GI 关闭漫射和镜面降噪时，`hybrid::Settings::rear_matte_queue_mib` 可限制窗后漫射续追队列的显存，范围为 0–128 MiB，默认 128 MiB。设为 0 或队列已满时，原光学阶段继续执行相同光路。Lumenfold 的滑块在 F7 → 高级 → 反射与透射。
+硬件光追的 ReSTIR GI 可用 `hybrid::Settings::rear_matte_queue_mib` 限制窗后漫射续追队列的显存，范围为 0–128 MiB，默认 128 MiB。队列支持关闭漫射和镜面降噪的光学阶段，也支持 DX12 上使用固定续追预算和 NRD 接收面引导的开放界面。设为 0 或队列已满时，原阶段继续执行相同光路。Lumenfold 的滑块在 F7 → 高级 → 反射与透射。
 
 宿主可为 `hybrid::AdaptiveQuality` 提供 30–169 FPS 的目标以及窗后漫射、粗糙反射和 ReSTIR GI 漫射续追的质量上下限。控制器使用已完成帧的 GPU 时间逐项调整，并在负载下降时恢复画质。Lumenfold 在 F7 首页提供目标帧数滑块，「高级」里可以启用功能和编辑范围。
 
