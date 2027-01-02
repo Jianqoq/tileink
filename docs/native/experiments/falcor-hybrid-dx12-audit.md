@@ -335,3 +335,21 @@ Falcor 9.0 本地混合原型在 `FinalShading.cs.slang` 的 `hybridOpticalLobe`
 有窗两轮整帧均值省 1.99 ms，等效 GPU 帧率 85.0 → 102.3 FPS。此前同机位 Falcor 为 118.4 FPS（8.4432 ms），实现、运行库与计时边界沿用上节记录。空窗仍含侧面玻璃，帧时多 0.035 ms。两档有窗末帧的 RGB8 通道平均绝对差为 0.031 级，P99 为 1 级，线性 RGB 均值 0.368544 → 0.368541。两轮同档显示帧本身也有 0.005–0.007 级差异。对照图中的灯、书脊、窗后照度与玻璃倒影保持可辨。独立光线计数未启用，任务拆分保留原有估计和查询，不能从毫秒反推发射数或硬件占用率。数据及候选源文件快照在 `F:/tileink-lantern-review-20270102/rear-guided-split-20270102`。
 
 1 MiB 有窗工况与 0 MiB 的 RGB8 通道平均绝对差为 0.0055 级，P99 为 0。Release Clippy 通过，保留 22 条已有警告。DXIL 和 SPIR-V 的窗后着色器编译检查通过。DX12 开启 NRD + DLAA，将 0 与 128 MiB 配对复测 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion`、`glass_transmission_receiver_layers`，三组 PNG 分别逐字节一致。相同的区块明暗和窄灯边与 Cycles 参考的差异在两档都可见。Vulkan 的 `glass_open_diffuse_bounce` 原始和 NRD + DLAA 两档均通过，用于检查共用队列与透射信号的出图，未计 Vulkan 性能。继续使用现有的 Cycles 8192 SPP 参考图。
+
+## 窗后求交和材质读取的现有特化
+
+基线 `ae102365e`。沿用上节灯桥镇原机位、RTX 4090／621.47、实际加载 DX12 Agility 620 与自动 DXC、原生 1080p、NRD、128 MiB 队列、两次漫射反弹、六次光学事件、粗糙度上限 0.80，关闭 AA 和自动画质。同一工况预热 73 帧，计时 120 帧。有窗两轮反序，空窗各跑一轮。只用各轮同构建的基线衡量收益。本轮基线快于前次会话。
+
+先按 Laine、Karras、Aila（2013）与 Bavoil（2025）的着色器分组思路，验证能否把透射已重建的玻璃像素交给独立反射 RayGen。两个派发扫描同一光学队列，按真实接收面标记划分任务，反射用原微表面和随机序列。保持现有场景的方向、几何、遮挡与完整光路。独立反射阶段约 1.31 ms，剩余光学约 1.67 ms，合计比原派发约多 0.51 ms。有窗两轮整帧平均／P95 为 9.2893／9.3286 → 9.8135／9.8529 ms、9.2921／9.3307 → 9.7969／9.8396 ms。空窗为 6.3094／6.3437 → 6.3315／6.3949 ms，显存 2145 → 2149 MiB。有窗末帧 RGB8 平均通道差 0.0097 级，P99 为 0。候选保留在隔离回放。 [Laine 等](https://research.nvidia.com/publication/2013-07_megakernels-considered-harmful-wavefront-path-tracing-gpus) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+第二项将光学与 ReSTIR GI 已有的纯平移几何和材质行范围校验接到窗后接收面及漫射续追。宿主验证刚性几何只用平移后，边向量无需走一般仿射变换。验证实例材质行都在表内后，省掉每次命中读取表长的分支。两项各自沿用既有的资格证明和回退。没有新增或移除阴影查询、可见性查询或反弹，NRD 引导不变。参考 PBRT 4e 的几何变换、Microsoft DXR 1.52 的命中属性以及 Sjoholm（NVIDIA，2022）的遍历和着色器建议，复用 Tileink 自有代码。 [已有特化](rough-glass-path-profile.md#混合续追的共用阴影循环与纯平移特化) · [PBRT 4e](https://pbr-book.org/4ed/Geometry_and_Transformations/Applying_Transformations) · [Microsoft DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html) · [Sjoholm](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/)
+
+| DX12 NRD | GPU 平均／P95 ms | 窗后接收面加续追 ms |
+| --- | ---: | ---: |
+| 有窗，第一轮 | 9.3020／9.3440 → 9.0576／9.0972 | 2.4031 → 2.1492 |
+| 有窗，反序 | 9.2858／9.3235 → 9.0539／9.0880 | 2.3979 → 2.1522 |
+| 空窗 | 6.3197／6.3498 → 6.2947／6.3263 | 0.3701 → 0.3511 |
+
+窗后两段计时合计少 0.250 ms，整帧平均少 0.238 ms，GPU FPS 107.6 → 110.4，显存均为 2145 MiB。有窗／空窗末帧 RGB8 平均绝对通道差 0.0058／0.0063 级，P99 均为 0。有窗线性 RGB 均值 0.368539 → 0.368538。未测硬件计数器，不能将差值在矩阵与材质行两个特化之间分账。报告、隔离源码和末帧读回在 `F:/tileink-lantern-review-20270102/guided-reflection-20270102`。
+
+清除隔离试验的开关及独立反射派发后，正式候选同一有窗工况复跑为平均／P95 9.0741／9.1228 ms，设备报告 2146 MiB。正式候选和测试基线的整图 RGB8 平均通道差 0.0051 级，P99 为 0。Release Clippy 保留 22 条既有警告，DXIL 与 SPIR-V 接收面着色器编译检查通过。以已推送 128 MiB 版为对照，DX12 NRD + DLAA 的 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion` 和 `glass_transmission_receiver_layers` 三张快照逐字节一致，继续使用各场景的 Cycles 参考。Vulkan 运行时沿用原特化资格，本轮未重新计时或输出 Vulkan 快照。

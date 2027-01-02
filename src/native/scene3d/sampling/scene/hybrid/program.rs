@@ -185,7 +185,7 @@ impl LightingTypes {
         types.no_thin_shadow_materials &= matches!(pass, Pass::RearTransmission(_));
         let secondary_material = matches!(
             pass,
-            Pass::Optics(..) | Pass::RestirGi | Pass::RestirGiCandidate
+            Pass::Optics(..) | Pass::RearTransmission(_) | Pass::RestirGi | Pass::RestirGiCandidate
         );
         types.bound_material_rows &= secondary_material;
         types.translation_only_geometry &= secondary_material;
@@ -1187,10 +1187,13 @@ mod tests {
                 deferred_rear_matte: true,
                 open_media_only: true,
                 no_thin_shadow_materials: true,
+                translation_only_geometry: true,
+                bound_material_rows: true,
                 ray_generation: true,
                 ..Default::default()
             }
             .for_pass(pass);
+            assert!(types.translation_only_geometry && types.bound_material_rows);
             let kernel = build(pass, [24, 16], layout, None, types).unwrap();
             check(&kernel, pass.function().1);
         }
