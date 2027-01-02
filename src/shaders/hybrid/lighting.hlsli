@@ -92,7 +92,10 @@ float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 directio
 }
 #endif
 float3 hy_sample_visibility(float3 pos,float3 normal,uint2 from,TiEmitterRay light,bool throughSheets) {
-#if HY_REAR_TRANSMISSION
+#if HY_REAR_TRANSMISSION && (!HY_NO_THIN_SHADOW_MATERIALS || \
+    (TI_POINT_PROGRAM && !(TI_POINT_PRESERVE_TRANSMISSION_SUPPORT && TI_POINT_PRESERVE_SHADOW_SHEET_SUPPORT)))
+    // Open interfaces bend transport and do not pass straight, tinted NEE.
+    // Keep the visibility interval and alpha test on the ordinary query.
     if(throughSheets){
         TiShadowSheet path=ti_shadow_sheet(true);
         float visibility=ti_trace_transmittance(pos,light.direction,0.f,light.distance_to_light,

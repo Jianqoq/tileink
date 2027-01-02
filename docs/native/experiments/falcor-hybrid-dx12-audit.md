@@ -263,6 +263,21 @@ Tileink 的光学着色在反射光路已负责网格灯和天空时，原有 `h
 
 编译了允许不用灯池的首段命中复用候选 `optics-direct-replay-first-hit` 后，核对回放使用地形材质表，两种有折射率的材质均标记为开放界面。Tileink 只在材质表含闭合体积时为此光学派发启用 `HY_ENCLOSED`。它是候选所需的 `HY_SPLIT_GLASS` 前提，因此这版在灯桥镇也不会运行。没有开始计时。灯桥镇的实际开销应继续从开放界面的原路径及其命中后的有效选灯、阴影和漫射续追查起。 [光学派发类型](../../../src/native/scene3d/sampling/scene/hybrid/frame.rs) · [分叉条件](../../../src/shaders/hybrid/optics.hlsli)
 
+## 窗后阴影遍历
+
+仍以 `4e944f8aa` 和本报告上一节的 1080p DX12 配置为准。灯桥镇的透射材质在捕获中全部为开放界面。对通往面灯的直线可见性查询，普通表面按覆盖率挡光，能够保持方向并且带色透射的薄片才需要额外的材质求值。Tileink 独立利用已求值材质表和宿主点程序契约，证明不会遇到后一类表面时复用现有的普通可见性查询。只在 DX12 窗后接收面派发开启，保持端点、裁切和有限厚度表面的折射。存在可编程材质、闭合的透射行或未声明约束的点程序时继续用原光路。未增加阴影查询或完整路径。依据 Microsoft 的 DXR 区间与首命中规则、NVIDIA 的遍历建议及 PBRT 的薄片透射模型。 [DXR 1.52](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html) · [Juha Sjoholm，2022](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Pharr、Jakob、Humphreys，2023](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF#ThinDielectricBSDF)
+
+| 最终交错复测 | 基线整帧平均／P95 ms | 普通可见性整帧平均／P95 ms | 窗后派发平均 ms |
+| --- | ---: | ---: | ---: |
+| 有窗，第 1 轮 | 12.2603／12.7519 | 11.5531／12.1047 | 5.1158 → 4.3437 |
+| 有窗，第 2 轮 | 12.2398／12.7304 | 11.5828／12.1334 | 5.1013 → 4.3298 |
+| 空窗，第 1 轮 | 6.5331／6.7901 | 6.4503／6.6898 | 0.4771 → 0.3946 |
+| 空窗，第 2 轮 | 6.5312／6.7850 | 6.4455／6.7031 | 0.4688 → 0.3930 |
+
+显存由 2158 MiB 到 2016–2017 MiB。没有细分驱动内存，不能把差值归因于某种缓冲区。有窗显示读回的 RGB8 通道平均绝对差为 0.011–0.014 级，P99 为 1 级；空窗为 0.0025–0.0031 级，P99 为 0。另将仅有二值覆盖的间接阴影也改用提前退出，两轮整帧分别为 11.6248／12.0668 和 11.5194／11.9634 ms，普通可见性预试分别为 11.5731／12.1938 和 11.5823／12.0443 ms。联合变体收益未稳定超过简单方案，因此仅保留后者。原始日志在 `F:/tileink-lantern-review-20270102/rear-shadow-20270102`。
+
+DX12 单线程 ReSTIR GI 快照 `glass_transmission_receiver_layers`、`glass_refracted_receiver_motion`、`glass_open_diffuse_bounce` 成功，优化前后 PNG 逐像素一致。三个场景分别检查薄片、未声明约束的点程序、无点程序的开放界面，灯桥镇覆盖已声明约束的点程序。隔离目录的旧测试列表缺少第三例，第一次选择场景失败；用当前仓库的测试源码重新构建后完整通过。Lumenfold 原生 `cargo check --release` 通过。未测 Vulkan 成片，改动条件仅覆盖 DX12。
+
 ## 折射底色引导与纹理颗粒
 
 沿用 `4e944f8aa` 加已验证的窗后阴影可见性优化、RTX 4090／621.47、DX12 Agility 620、自动 DXC 1.8.2502.8。原生 1920 × 1080、固定曝光、两次 ReSTIR GI 漫射反弹、六次光学事件、粗糙度上限 0.80，开启 NRD，关闭抗锯齿和自动画质。各轮 73 帧预热、120 帧计时。采样结束后，用左书架的 `[298,537) × [618,785)` 裁区独立抓 12 帧。参照 Alexey Panteleev（NVIDIA，2020）的折射主表面替换，以及 Bokšanský、Crassin、Akenine-Möller（2021）的折射纹理足迹。NRD 4.18 的资料约束信号拆分。PBRT 第四版的图像贴图和 Pharr 等（2024）的着色后纹理滤波解释为什么仅滤底色会改变结果。Tileink 独立实现以下引导，未调用额外光线查询，未更改采样、遮挡、玻璃前反射或 NRD 参数。 [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [折射光线锥](https://research.nvidia.com/publication/2021-08_refraction-ray-cones-texture-level-detail) · [NRD 4.18](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#material-demodulation) · [PBRT 图像贴图](https://pbr-book.org/4ed/Textures_and_Materials/Image_Texture#ImageMapFiltering) · [Pharr 等](https://research.nvidia.com/labs/rtr/publication/pharr2024stochtex/)

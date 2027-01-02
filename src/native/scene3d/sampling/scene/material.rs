@@ -37,6 +37,7 @@ pub(super) struct Evaluation {
     pub has_refractive_interface: bool,
     pub has_dispersion: bool,
     pub has_thin_glass: bool,
+    pub no_thin_shadow_materials: bool,
     pub standard: bool,
     pub simple_lobes: bool,
     pub no_scattering: bool,
@@ -826,6 +827,11 @@ impl Evaluation {
             has_thin_glass: materials
                 .iter()
                 .any(|m| m.transmission > 0. && m.thickness == 0.),
+            // An open-interface flag survives texture modulation of thickness.
+            // A closed interface with a thickness map may become a thin sheet.
+            no_thin_shadow_materials: materials
+                .iter()
+                .all(|m| m.shader.is_none() && (m.transmission == 0. || m.open_interface)),
             rough_base: base_map_only && materials.iter().all(rough_reflector),
             white_specular: atlas.program.is_none()
                 && (base_map_only || core_maps)

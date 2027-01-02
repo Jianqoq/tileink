@@ -678,6 +678,9 @@ impl Lighting {
             open_media_only: !layout.software
                 && device.context.backend() == crate::NativeBackend::Dx12
                 && !palette.has_closed_volumes,
+            no_thin_shadow_materials: !layout.software
+                && device.context.backend() == crate::NativeBackend::Dx12
+                && palette.no_thin_shadow_materials,
             translation_only_geometry: device.context.backend() == crate::NativeBackend::Dx12
                 && (settings.reflections.is_some() || settings.restir_gi.is_some())
                 && self.translation_only_geometry(input.world),

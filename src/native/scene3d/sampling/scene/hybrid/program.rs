@@ -103,6 +103,7 @@ pub(super) struct LightingTypes {
     pub scattering: bool,
     pub dispersive: bool,
     pub open_media_only: bool,
+    pub no_thin_shadow_materials: bool,
     pub translation_only_geometry: bool,
     pub enclosed: bool,
     pub basic_vertices: bool,
@@ -179,6 +180,7 @@ impl LightingTypes {
         types.enclosed &=
             surfaces && !pass.restir_gi() && !matches!(pass, Pass::OrcaSharc(_) | Pass::NrcTrace);
         types.open_media_only &= matches!(pass, Pass::Optics(..) | Pass::RearTransmission);
+        types.no_thin_shadow_materials &= pass == Pass::RearTransmission;
         let secondary_material = matches!(
             pass,
             Pass::Optics(..) | Pass::RestirGi | Pass::RestirGiCandidate
@@ -259,6 +261,9 @@ impl LightingTypes {
             // The palette contains only thin sheets and open interfaces.
             // The shared boundary code can omit stack traversal and updates.
             header.push_str("#define TI_OPEN_ONLY 1\n");
+        }
+        if self.no_thin_shadow_materials {
+            header.push_str("#define HY_NO_THIN_SHADOW_MATERIALS 1\n");
         }
         if self.translation_only_geometry {
             header.push_str("#define TI_TRANSLATION_ONLY_GEOMETRY 1\n");
