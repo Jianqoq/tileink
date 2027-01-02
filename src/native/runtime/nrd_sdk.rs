@@ -55,10 +55,37 @@ struct Library {
     destroy: unsafe extern "C" fn(*mut c_void),
 }
 
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+static API: std::sync::OnceLock<Option<Library>> = std::sync::OnceLock::new();
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn load_at(path: &std::path::Path) -> Option<Library> {
+    if !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    // SAFETY: callers select a trusted local bridge. ABI 5 appends controls
+    // without changing the frame prefix. ABI 6 adds diffuse REBLUR.
+    unsafe {
+        let lib = libloading::Library::new(path).ok()?;
+        let version = lib
+            .get::<unsafe extern "C" fn() -> u32>(b"tileink_nrd_version")
+            .ok()?();
+        if !(3..=7).contains(&version) {
+            return None;
+        }
+        Some(Library {
+            version,
+            create: *lib.get(b"tileink_nrd_create").ok()?,
+            record: *lib.get(b"tileink_nrd_record").ok()?,
+            destroy: *lib.get(b"tileink_nrd_destroy").ok()?,
+            _guard: lib,
+        })
+    }
+}
+
 fn library() -> Option<&'static Library> {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     {
-        static API: std::sync::OnceLock<Option<Library>> = std::sync::OnceLock::new();
         API.get_or_init(|| {
             let path = match std::env::var_os("TILEINK_NRD") {
                 Some(p) => std::path::PathBuf::from(p),
@@ -67,35 +94,36 @@ fn library() -> Option<&'static Library> {
                     .parent()?
                     .join(libloading::library_filename("tileink_nrd")),
             };
-            if !path.is_absolute() || !path.is_file() {
-                return None;
-            }
-            // SAFETY: ABI 5 appends controls without changing the frame
-            // prefix. ABI 6 adds REBLUR diffuse with the same frame layout.
-            // Old libraries only receive their original signals
-            // and default settings. See build/nrd/abi.h.
-            unsafe {
-                let lib = libloading::Library::new(path).ok()?;
-                let version = lib
-                    .get::<unsafe extern "C" fn() -> u32>(b"tileink_nrd_version")
-                    .ok()?;
-                let version = version();
-                if !(3..=7).contains(&version) {
-                    return None;
-                }
-                Some(Library {
-                    version,
-                    create: *lib.get(b"tileink_nrd_create").ok()?,
-                    record: *lib.get(b"tileink_nrd_record").ok()?,
-                    destroy: *lib.get(b"tileink_nrd_destroy").ok()?,
-                    _guard: lib,
-                })
-            }
+            load_at(&path)
         })
         .as_ref()
     }
     #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
     None
+}
+
+impl crate::NativeContext {
+    /// Load an application's optional NRD bridge before any NRD probe. The
+    /// process-wide `TILEINK_NRD` override takes priority when set.
+    ///
+    /// # Safety
+    /// The caller must trust this absolute path and its dependent libraries.
+    /// They must implement the ABI in `build/nrd/abi.h`.
+    #[must_use]
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub unsafe fn preload_nrd_bridge(path: &std::path::Path) -> bool {
+        if std::env::var_os("TILEINK_NRD").is_some() || API.get().is_some() {
+            return false;
+        }
+        load_at(path).is_some_and(|api| API.set(Some(api)).is_ok())
+    }
+
+    /// ABI of the loadable NRD bridge. This does not create a GPU signal, so
+    /// applications can show availability before opening a renderer.
+    #[must_use]
+    pub fn nrd_bridge_version() -> Option<u32> {
+        library().map(|api| api.version)
+    }
 }
 
 const _: () = assert!(std::mem::offset_of!(Frame, filters) == 288);

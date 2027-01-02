@@ -90,7 +90,6 @@ void hy_compose(uint2 p) {
         case 9: color=base.rgb;break;
         case 10: color=direct.rgb;break;
         case 11: color=base.rgb;break;
-        case 12: color=base.a;break;
         case 13: color=local.y;break;
         case 14: color=reflection;break;
         case 15: color=reflection;break;

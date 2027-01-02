@@ -1360,6 +1360,21 @@ fn glass_optics(out: &mut Vec<Case>) {
     );
     out.push(s);
 
+    let mut s = Case::new("glass_open_diffuse_bounce");
+    s.sky = [0.; 3];
+    s.add(
+        block(vec3(-1.05, 0., 0.8), vec3(2.45, 2.9, 0.08)),
+        [1.; 3],
+        Kind::OpenGlass,
+        0.04,
+    );
+    // Only the red floor has a direct view of the downward light. Both halves
+    // of the upright wall show the same bounced contribution across the pane edge.
+    s.add(quad(vec3(0., -1.25, 0.25), 6. * X, -3. * Z), RED, Matte, 1.);
+    s.panel([0., 0., -1.25], 6., 3., WHITE, Matte);
+    s.sun([0., -1., 0.], [3.; 3]);
+    out.push(s);
+
     for (name, dispersion) in [("glass_prism", 0.), ("glass_dispersion", 0.08)] {
         let mut s = Case::new(name);
         s.panel([0., 0., -1.8], 7.4, 4.8, [0.016; 3], Emit);

@@ -86,6 +86,8 @@ pub struct Mesh {
     emitter_bounds: Option<Rc<[[Vec3; 2]]>>,
     #[cfg(feature = "dx12")]
     closed_box_faces: Option<[u16; 6]>,
+    #[cfg(feature = "dx12")]
+    ray_cuts: Option<Rc<[crate::native::runtime::ray::organization::Cut]>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pages: Option<pbr::virtual_geometry::Tree>,
     geometry: Geometry,

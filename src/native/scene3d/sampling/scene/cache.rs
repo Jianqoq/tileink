@@ -110,6 +110,8 @@ pub struct QueryCache {
     pub(super) edits: Vec<(usize, InstanceKey)>,
     pub(super) geometry: super::RayGeometry,
     pub(in crate::native::scene3d) group_poses: bool,
+    #[cfg(feature = "dx12")]
+    pub(super) moving: Option<rustc_hash::FxHashSet<u64>>,
     pub(in crate::native::scene3d) stream_rigid: bool,
     pub(in crate::native::scene3d) stream_slots: u32,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -189,6 +191,8 @@ impl QueryCache {
             edits: vec![],
             geometry: super::RayGeometry::Tileink,
             group_poses: false,
+            #[cfg(feature = "dx12")]
+            moving: None,
             stream_rigid: false,
             stream_slots: 0,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -390,6 +394,10 @@ impl QueryCache {
                         // The retained transform was validated at insertion.
                         if moved {
                             super::update::validate(model)?;
+                            #[cfg(feature = "dx12")]
+                            if let Some(moving) = &mut self.moving {
+                                moving.insert(id);
+                            }
                         }
                         self.edits.push((
                             index,
@@ -475,10 +483,16 @@ impl QueryCache {
         {
             if v.keys.len() == active && (v.map.built.get() || self.edits.is_empty()) {
                 self.edits.sort_unstable_by_key(|e| e.0);
-                if v.map
-                    .groups
-                    .as_ref()
-                    .is_none_or(|g| super::pose_groups::compatible(g, &v.keys, &self.edits))
+                if (!v.map.organized()
+                    || self.edits.iter().all(|(i, next)| {
+                        let current = v.keys[*i];
+                        !v.map.owns_mesh(current.slot)
+                            || (current.model == next.model && current.policy == next.policy)
+                    }))
+                    && v.map
+                        .groups
+                        .as_ref()
+                        .is_none_or(|g| super::pose_groups::compatible(g, &v.keys, &self.edits))
                 {
                     v.patch(d, &self.edits, self.policy)?;
                     done = true;
@@ -486,6 +500,7 @@ impl QueryCache {
             } else if active != v.keys.len()
                 && v.transform_count() == v.keys.len()
                 && v.map.groups.is_none()
+                && !v.map.organized()
             {
                 if active < v.keys.len() {
                     batch.remove.extend_from_slice(&v.order[active..]);
@@ -494,6 +509,24 @@ impl QueryCache {
             }
         }
         if !done {
+            #[cfg(feature = "dx12")]
+            if let Some((view, moving)) = self
+                .view
+                .as_ref()
+                .filter(|v| v.motion.is_none())
+                .zip(self.moving.as_mut())
+            {
+                // A preceding topology change can end the fast slot scan.
+                // Still keep independently moving placements out of any
+                // replacement compound BLAS.
+                let before: rustc_hash::FxHashMap<_, _> =
+                    view.keys.iter().map(|k| (k.id, k.model)).collect();
+                for ((id, _, model, _), _, _) in entries.clone() {
+                    if before.get(&id).is_some_and(|old| *old != model) {
+                        moving.insert(id);
+                    }
+                }
+            }
             let selected = entries.enumerate().filter_map(|(i, (e, m, _))| {
                 let f = self.policies[i];
                 (f.mask != 0).then_some((e, m, f))
@@ -501,6 +534,10 @@ impl QueryCache {
             self.view = Some(super::compile::compile(
                 self, selected, active, paged, opacity,
             )?);
+            #[cfg(feature = "dx12")]
+            if let Some((view, moving)) = self.view.as_ref().zip(self.moving.as_mut()) {
+                moving.retain(|id| view.ids.contains(id));
+            }
         }
         let v = self
             .view

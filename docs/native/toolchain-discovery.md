@@ -11,6 +11,8 @@ Compiler selection order:
 
 Windows uses `bin/x64/dxc.exe` or `bin/arm64/dxc.exe` for an ARM64 build host; Linux uses `bin/dxc`. Companion compiler libraries must be installed with the release. The compiler version and binaries participate in shader cache identity. Discovery does not download tools. Missing tools report the searched paths and override variables.
 
+On Windows, DXC probes, compilation, and reflection capture output without allocating a console window. [Microsoft process creation flags](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags) · [Rust CommandExt](https://doc.rust-lang.org/std/os/windows/process/trait.CommandExt.html)
+
 ## Windows DX12 performance runs
 
 Windows x64 MSVC builds of Tileink Demo, the Blender worker and the shared GPU exercise harness request Agility 620 automatically. This also applies to `--no-default-features --features dx12`. The executable delay-loads D3D12 and sets its [application SDK exports](https://microsoft.github.io/DirectX-Specs/d3d/D3D12Redistributable.html) once before the loader starts. NGX and the application use the same runtime. Imported devices and hosts that embed the renderer keep their own runtime selection. Validation runs keep the system debug layer.

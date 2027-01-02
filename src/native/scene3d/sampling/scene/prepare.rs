@@ -323,6 +323,24 @@ void cluster_counter(uint i : SV_GroupIndex) {
         Ok(inputs)
     }
     pub(super) fn prepare(&self, b: &mut NativeShaderBatch, objects: Res) -> Result<Option<Res>> {
+        #[cfg(feature = "dx12")]
+        if let Some(records) = self.map.native.organized_records() {
+            let bytes = bytemuck::cast_slice(records);
+            let dest = Buffer {
+                adapter: self.map.adapter.clone(),
+                state: Rc::new(State {
+                    allocation: self.map.native.descriptors(),
+                    size: u32::try_from(bytes.len())
+                        .map_err(|_| invalid("scene build input too large"))?,
+                    initialized: Cell::new(false),
+                }),
+            };
+            return b
+                .batch
+                .import_buffer(&dest, &[(0, bytes)])
+                .map(|r| Some(Res(r)))
+                .map_err(NativeError::Recording);
+        }
         #[cfg(feature = "vulkan")]
         self.prepare_poses(b)?;
         let records = &self.map.native.metadata;

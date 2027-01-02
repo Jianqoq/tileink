@@ -293,23 +293,34 @@ impl Features {
                 || (self.nee_feedback && self.volume && self.rtxpt && self.local_single))
     }
 
-    #[cfg(feature = "dx12")]
-    pub(super) fn can_keep_raw_paths(self, layout: Layout, no_scattering: bool) -> bool {
-        // Keep the measured single-sample surface and dielectric path in one
-        // RayGen. Free flight, texture footprints and separate outputs retain
-        // their existing scheduling.
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub(super) fn can_keep_raw_paths(
+        self,
+        backend: crate::NativeBackend,
+        layout: Layout,
+        no_scattering: bool,
+    ) -> bool {
+        // The measured workloads differ by backend. Vulkan retains its
+        // textured NEE-AT path and evaluates alpha in the inline queries.
+        let compatible = match backend {
+            crate::NativeBackend::Dx12 => {
+                self.area_only
+                    && self.volume
+                    && self.point_program.is_none()
+                    && !layout.opacity
+                    && layout.pages == 0
+            }
+            crate::NativeBackend::Vulkan => self.nee_feedback && layout.pages == 1,
+            crate::NativeBackend::Metal => false,
+        };
         self.uses_local_queue()
             && self.local_single
             && self.signals == Signals::Color
             && self.standard
-            && self.area_only
-            && self.volume
+            && compatible
             && no_scattering
             && self.frame_cache.is_none()
-            && self.point_program.is_none()
             && !layout.software
-            && !layout.opacity
-            && layout.pages == 0
             && !self.rtxpt
             && !self.nrc
             && !self.layers
@@ -1992,6 +2003,7 @@ mod tests {
             meshes: 4,
             clustered: false,
             grouped: false,
+            organized: false,
             software: false,
             masks: 1,
             pages: 1,
@@ -2028,7 +2040,7 @@ mod tests {
         (layout, f)
     }
 
-    #[cfg(feature = "dx12")]
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
     #[test]
     fn raw_single_dispatch_preserves_queue_fallbacks() {
         use crate::native::runtime::program_shader::KernelExecution;
@@ -2053,50 +2065,78 @@ mod tests {
             standard: true,
             ..full_features()
         };
-        assert!(queued.can_keep_raw_paths(layout, true));
+        let dx12 = NativeBackend::Dx12;
+        let vulkan = NativeBackend::Vulkan;
+        let textured = Layout {
+            opacity: true,
+            masks: 1,
+            pages: 1,
+            ..layout
+        };
+        let feedback = Features {
+            area_only: false,
+            nee_feedback: true,
+            ..queued
+        };
+        assert!(queued.can_keep_raw_paths(dx12, layout, true));
+        assert!(!queued.can_keep_raw_paths(vulkan, layout, true));
+        assert!(feedback.can_keep_raw_paths(vulkan, textured, true));
+        assert!(!feedback.can_keep_raw_paths(vulkan, textured, false));
+        assert!(!feedback.can_keep_raw_paths(dx12, textured, true));
+        assert!(
+            !Features {
+                thin_direct: true,
+                ..feedback
+            }
+            .can_keep_raw_paths(vulkan, textured, true)
+        );
         assert!(!queued.can_keep_raw_paths(
+            dx12,
             Layout {
                 opacity: true,
                 ..layout
             },
             true
         ));
-        assert!(!queued.can_keep_raw_paths(Layout { pages: 1, ..layout }, true));
-        assert!(!queued.can_keep_raw_paths(layout, false));
+        assert!(!queued.can_keep_raw_paths(dx12, Layout { pages: 1, ..layout }, true));
+        assert!(!queued.can_keep_raw_paths(dx12, layout, false));
         assert!(
             !Features {
                 local_single: false,
                 ..queued
             }
-            .can_keep_raw_paths(layout, true)
+            .can_keep_raw_paths(dx12, layout, true)
         );
         assert!(
             !Features {
                 rtxpt: true,
                 ..queued
             }
-            .can_keep_raw_paths(layout, true)
+            .can_keep_raw_paths(dx12, layout, true)
         );
-        let single = Features {
-            local_rows: 0,
-            entry: PathEntry::RayGeneration,
-            ..queued
-        };
-        assert!(!single.uses_local_queue());
-        let pipeline = kernel(size, layout, single, Pass::Integrate).unwrap();
-        let pass = &pipeline.passes[0];
-        let crate::shared::shader::ShaderKernelCode::Source { execution, .. } = &pass.kernel.code
-        else {
-            panic!("missing raw RayGen source");
-        };
-        assert_eq!(*execution, KernelExecution::RayGeneration);
-        assert!(
-            !pass
-                .kernel
-                .bindings
-                .iter()
-                .any(|binding| binding.name == "path_state")
-        );
+        for (features, layout) in [(queued, layout), (feedback, textured)] {
+            let single = Features {
+                local_rows: 0,
+                entry: PathEntry::RayGeneration,
+                ..features
+            };
+            assert!(!single.uses_local_queue());
+            let pipeline = kernel(size, layout, single, Pass::Integrate).unwrap();
+            let pass = &pipeline.passes[0];
+            let crate::shared::shader::ShaderKernelCode::Source { execution, .. } =
+                &pass.kernel.code
+            else {
+                panic!("missing raw RayGen source");
+            };
+            assert_eq!(*execution, KernelExecution::RayGeneration);
+            assert!(
+                !pass
+                    .kernel
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.name == "path_state")
+            );
+        }
     }
 
     #[test]
@@ -2106,6 +2146,7 @@ mod tests {
             meshes: 2,
             clustered: false,
             grouped: false,
+            organized: false,
             software: false,
             masks: 0,
             pages: 0,
@@ -2239,6 +2280,7 @@ mod tests {
             meshes: 2,
             clustered: false,
             grouped: false,
+            organized: false,
             software: false,
             masks: 0,
             pages: 1,
@@ -2600,6 +2642,7 @@ mod tests {
             meshes: 4,
             clustered: false,
             grouped: false,
+            organized: false,
             software: false,
             masks: 0,
             pages: 0,
@@ -2767,6 +2810,7 @@ mod tests {
                 meshes: 4,
                 clustered: false,
                 grouped: false,
+                organized: false,
                 software: false,
                 masks,
                 pages,

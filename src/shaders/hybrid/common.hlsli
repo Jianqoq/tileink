@@ -18,8 +18,6 @@ uint2 hy_nrc_checker_pixel(uint2 packed) {
 #define HY_PI 3.141592653589793f
 // FilterSettings::rows. The point table follows these fixed-size rows.
 #define HY_DIRECT_KERNEL asfloat(TI_RAW(35u))
-#define HY_AO_KERNEL asfloat(TI_RAW(36u))
-#define HY_AO_HALF int(HY_AO_KERNEL.x)
 #define HY_SPEC_KERNEL asfloat(TI_RAW(37u))
 #define HY_NRD_RANGE asfloat(TI_RAW(39u).x)
 #define HY_HIT_SCALE asfloat(TI_RAW(39u).yzw)
@@ -179,20 +177,9 @@ HySurface hy_load(TI_IMAGE image, uint2 p) {
 #endif
     return m;
 }
-#if HY_BASE || HY_AMBIENT || HY_COMBINED || HY_COMPOSE
+#if HY_AMBIENT
 float hy_pixel_width(float depth){
     return 2*depth/max(1.e-6f,float(HY_SIZE.y)*asfloat(TI_RAW(22u).w));
-}
-// Measure separation along the receiving plane, not along camera Z.
-// Neighbors on a sloping surface can have very different depths.
-float hy_receiver_weight(HySurface m,float3 origin,uint2 q,float pixelWidth,float4 kernel){
-    float4 g=TI_LOAD(gbuf,q);
-    float alignment=dot(m.n,g.xyz);
-    if(g.w<=0 || alignment<kernel.y)return 0;
-    float3 delta=TI_LOAD(receivers,hy_plane(q,3u)).xyz-origin;
-    float height=abs(dot(m.g,delta));
-    return saturate((alignment-kernel.y)/(1-kernel.y))
-        *saturate(1-height/max(pixelWidth*kernel.z,1e-6f));
 }
 #endif
 float3 hy_diffuse(HySurface m) {

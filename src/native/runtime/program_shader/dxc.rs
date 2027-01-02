@@ -39,6 +39,16 @@ pub(crate) fn rtxdi_gi_available() -> bool {
     rtxdi_headers::load().is_ok()
 }
 
+impl crate::NativeContext {
+    /// Set the host's locally installed RTXDI Include directory before any GI
+    /// probe. The `TILEINK_RTXDI_INCLUDE` override takes priority when set.
+    /// Only use an SDK directory trusted by the application as shader source.
+    #[must_use]
+    pub fn set_rtxdi_include_dir(path: &Path) -> bool {
+        rtxdi_headers::set_include(path)
+    }
+}
+
 pub(crate) struct Compiled {
     pub(crate) bytes: Vec<u8>,
     pub(crate) key: String,

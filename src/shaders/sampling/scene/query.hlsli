@@ -28,6 +28,26 @@
 #define TI_CANDIDATE_TRIANGLE(q) (q).CandidatePrimitiveIndex()
 #define TI_COMMITTED_TRIANGLE(q) (q).CommittedPrimitiveIndex()
 #endif
+#if TI_ORGANIZED_BLAS
+uint2 ti_logical_hit(uint inst,uint geo,uint prim){
+    const uint remapped=1u<<23u;
+    if((inst&remapped)==0u)return uint2(inst,prim);
+    return objects.Load2(8u*((inst&(remapped-1u))+geo))+uint2(0u,prim);
+}
+#undef TI_CANDIDATE_OBJECT
+#undef TI_COMMITTED_OBJECT
+#undef TI_CANDIDATE_TRIANGLE
+#undef TI_COMMITTED_TRIANGLE
+#define TI_CANDIDATE_ID(q) ti_logical_hit((q).CandidateInstanceID(),(q).CandidateGeometryIndex(),(q).CandidatePrimitiveIndex())
+#define TI_COMMITTED_ID(q) ti_logical_hit((q).CommittedInstanceID(),(q).CommittedGeometryIndex(),(q).CommittedPrimitiveIndex())
+#define TI_CANDIDATE_OBJECT(q) TI_CANDIDATE_ID(q).x
+#define TI_COMMITTED_OBJECT(q) TI_COMMITTED_ID(q).x
+#define TI_CANDIDATE_TRIANGLE(q) TI_CANDIDATE_ID(q).y
+#define TI_COMMITTED_TRIANGLE(q) TI_COMMITTED_ID(q).y
+#else
+#define TI_CANDIDATE_ID(q) uint2(TI_CANDIDATE_OBJECT(q),TI_CANDIDATE_TRIANGLE(q))
+#define TI_COMMITTED_ID(q) uint2(TI_COMMITTED_OBJECT(q),TI_COMMITTED_TRIANGLE(q))
+#endif
 #endif
 // The private RAW layout omits velocity. Keep all hit fields at full precision.
 #if TI_SURFACE_HITS
@@ -133,7 +153,7 @@ float ti_alpha_map(uint tex,uint i,float2 uv){
 #endif
 
 // Original attributes stay resident even when positions come from the pose stream.
-#if !defined(__spirv__) && TI_SINGLE_CUTOUT && TI_LOCAL_CONE
+#if !defined(__spirv__) && TI_SINGLE_CUTOUT && TI_LOCAL_CONE && !TI_ORGANIZED_BLAS
 #define TI_INLINE_CORNERS 1
 #define TI_CANDIDATE_UV(q) ,q.CandidateInstanceContributionToHitGroupIndex()
 float ti_coverage(uint obj,uint prim,float2 bary,bool binary,uint corners){
@@ -478,7 +498,8 @@ float3 ti_shadow_sheet_filter(uint2 id,float2 uv,float3 position,float3 directio
 // Tileink builds triangle BLASes, including for posed cutouts. The flag
 // only skips procedural AABBs. Proceed still exposes every non-opaque
 // triangle for endpoint and coverage tests.
-#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || (TI_DISTANT_PATH && !defined(__spirv__))
+#if TI_LOCAL_SUN_COLOR || TI_LOCAL_SUN_SPLIT || \
+    ((TI_DISTANT_PATH || HY_OPTICS || HY_GI_TRACE) && !defined(__spirv__))
 #define TI_TRIANGLE_QUERY 1
 #define TI_PRIMITIVE_FLAGS RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES
 #else
@@ -671,8 +692,9 @@ float ti_transmittance(float3 a,float3 v,float lo,float hi,uint2 from_id,uint2 t
 #endif
 #if TI_BINARY_SEGMENT
             return 0.0f;
-#elif TI_BLOCK_CUTOUTS
-            // Fractional opacity is excluded by the table proof.
+#elif TI_BLOCK_CUTOUTS || (TI_POINT_CUTOUTS && HY_OPTICS && !defined(__spirv__))
+            // The table proves these cutouts have binary coverage, so an
+            // accepted blocker already determines the segment visibility.
             if(ti_coverage(id.x,id.y,uv,true)>0.0f)return 0.0f;
 #elif TI_SINGLE_CUTOUT
             if(ti_coverage(id.x,id.y,uv,false TI_CANDIDATE_UV(q))>0.0f)q.CommitNonOpaqueTriangleHit();

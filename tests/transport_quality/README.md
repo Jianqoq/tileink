@@ -45,6 +45,8 @@ cargo test --release --no-default-features --features vulkan,quality-hybrid,qual
 
 开启 `quality-hybrid` 时，`TILEINK_QUALITY_GI` 可选 `orca-sharc`（默认）、`restir-gi`、`nrc` 或 `off`（关闭漫射间接光）。不同方案写出独立 PNG，复用同一 Cycles 参考。ReSTIR GI 需要 `TILEINK_RTXDI_INCLUDE`，NRC 需要 `TILEINK_NRC`。所选方案初始化失败时，测试报告错误。
 
+设置 `TILEINK_QUALITY_HYBRID_RAW=1` 可关闭混合光追快照的 NRD 和抗锯齿，文件名在 GI 模式后增加 `-raw`。例如 `TILEINK_QUALITY_GI=restir-gi` 生成 `dx12.hybrid-restir-gi-raw.png`，仍使用同一张 `cycles.png` 作参考。
+
 混合模式设置 `TILEINK_QUALITY_STILL_FRAMES` 可在常规快照后保持最后一个机位、场景姿态和时域历史，额外保存指定数量的连续 PNG。路径由测试输出，位于 `artifact/transport-still-*`。例如选择 `TILEINK_QUALITY_CASES=near_mesh_light_occlusion`、`TILEINK_QUALITY_GI=restir-gi`、`TILEINK_QUALITY_STILL_FRAMES=48`，即可离屏检查固定机位的灯旁闪斑。
 
 `environment` 检查 HDRI 环境采样，`geometry` 检查蒙皮与 LOD。LOD 用例在同一机位保存 `before`、`switch`、`after` 三帧，共用一张原模 Cycles 参考。点击任一帧放大后，可以切换滑动对照的左图。全路径改变屏幕误差预算，交给生产选级器。混合光追接收由调用端切换的网格，沿用同一实例 ID。PNG 适合看轮廓和阴影变化，连续闪烁还需要逐帧分析。
@@ -107,6 +109,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | vitrine_open、vitrine_clear、vitrine_frosted、vitrine_water、vitrine_liquid_glass | 比较裸露物体、清玻璃、毛玻璃、水及弯曲的玻璃表面。观察内部物体、表面倒影和透射形变 |
 | glass_replay_hdr | 两层闭合玻璃、HDR 环境和三盏灯，检查多级玻璃分支重放及灯光采样 |
 | glass_refracted_receiver_motion | 相机前移经过单界面清玻璃，检查玻璃后两种深度的明暗交界及前表面的灯带反射。混合光追启用一个保持原材质响应的点材质程序，复现宿主的材质接入路径 |
+| glass_open_diffuse_bounce | 同一面白墙一半隔着有朝向的两面清玻璃。关闭 NRD 时，观察红地板反弹到白墙的照明是否在窗缘消失 |
 | glass_dark_rough_receiver | 透过薄玻璃看两块不同亮度的粗糙介电板和两盏彩色面灯，检查深色板是否因反照率低而丢失接收面引导 |
 | glass_transmission_receiver_layers | 横移经过半幅清玻璃，检查暗木顶、凸出接收面、可见灯边和玻璃前反射能否各自保留 |
 | atmosphere_day、atmosphere_haze | 日间和低太阳高气溶胶。原始参考的天空沿 Z 轴向上。保留独立的 PBR 天空背景图，仅光追输出包含环境照明 |

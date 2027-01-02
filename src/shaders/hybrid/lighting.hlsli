@@ -253,55 +253,6 @@ void hy_resample_cap(HySurface m,float3 pos,float3 v,float3 albedo,float3 draw,u
 #endif
 }
 
-// Uniform directions over a spherical triangle for secondary NEE (D86).
-// Arvo's marginal is the area of ABE, with E on arc AC. Invert
-// the Van Oosterom-Strackee half-angle formula in tan(angle(A,E)/2).
-// Only fresh conditional draws are remapped. Reservoir replay keeps its
-// original shared emitter coordinates.
-TiEmitterRay hy_secondary_ray(float4 draw,float3 pos) {
-#if !TI_DISTANT
-    uint key=uint(draw.x)-1u;
-    float4 source=TI_LOAD(emitters,ti_emitter_at(key,0));
-    [branch]if(source.w==4 || source.w==5) {
-        float3 edge=TI_LOAD(emitters,ti_emitter_at(key,2)).xyz;
-        float3 side=TI_LOAD(emitters,ti_emitter_at(key,3)).xyz;
-        float3 va=TI_LOAD(emitters,ti_emitter_at(key,1)).xyz-pos-(edge+side)/3;
-        float3 vb=va+edge,vc=va+side;
-        float3 n=cross(edge,side);
-        float det=dot(va,n);
-        float la=length(va),lb=length(vb),lc=length(vc);
-        float norm=la*lb*lc;
-        float denom=norm+lc*dot(va,vb)+la*dot(vb,vc)+lb*dot(vc,va);
-        float angle=atan2(abs(det),denom);
-        // PBRT's stable interval. Decide before looking at either variate.
-        [branch]if(angle>=0.00015f && angle<=3.11f && norm>0 && (det<0 || source.w==5)) {
-            float3 a=va/la,b=vb/lb,c=vc/lc;
-            float3 tangent=normalize(cross(cross(a,c),a));
-            float sinPhi,cosPhi;
-            sincos(angle*draw.y,sinPhi,cosPhi);
-            float x=abs(dot(cross(a,b),tangent))*cosPhi-dot(b,tangent)*sinPhi;
-            float y=0.5f*dot(a+b,a+b)*sinPhi;
-            float3 end=((x*x-y*y)*a+2*x*y*tangent)/max(x*x+y*y,1e-30f);
-            float mu=clamp(1-draw.z*(1-dot(b,end)),-1,1);
-            float3 dir=mu*b+sqrt(saturate((1-mu)*(1+mu)))*hy_unit(cross(cross(b,end),b),0);
-            float3 co=cross(va,dir);
-            float2 uv=max(0,float2(dot(side,co),-dot(edge,co))/dot(dir,n));
-            uv/=max(1,uv.x+uv.y);
-            float3 delta=va+uv.x*edge+uv.y*side;
-            TiEmitterRay r=(TiEmitterRay)0;
-            r.distance_to_light=length(delta);
-            r.direction=hy_unit(delta,b);
-            r.emission=source.xyz;
-            r.density=rcp(2*angle);
-            r.cone=1;
-            ti_mesh_endpoint(key,uv,r);
-            return r;
-        }
-    }
-#endif
-    return ti_replay(draw,pos);
-}
-
 #if HY_OPTICS && HY_SAMPLES && HY_LOCAL_SAMPLES
 // Stratify over nearby emitter ranges, then resample the unoccluded BSDF
 // estimates (Talbot et al., L6). Compare only the final connection against
@@ -341,7 +292,7 @@ bool hy_sample_local_groups(HySurface m,float3 pos,float3 v,uint2 id,float3 albe
         uint mass=hy_light_prefix(range.x+range.y)-before;
         if(mass==0u)continue;
         uint key=hy_sample_light_range(range,before,mass,hy_next(coin));
-        TiEmitterRay r=hy_secondary_ray(float4(float(key+1u),hy_draw(coin),1),pos);
+        TiEmitterRay r=ti_replay(float4(float(key+1u),hy_draw(coin),1),pos);
         float inversePdf=hy_local_weight(pos,i)*float(mass)/TI_LOAD(light_distribution,ti_power_at(key)).z;
         float3 incident;
         float3 glossy=hy_emitter_lobes(m,v,r,spec,incident);
@@ -367,8 +318,9 @@ bool hy_sample_local_groups(HySurface m,float3 pos,float3 v,uint2 id,float3 albe
 }
 #endif
 
-// Split only the diffuse term of the same light sample and visibility
-// test. Emission and the angle-dependent specular response stay local.
+// Sample emissive triangles uniformly in area, as in Falcor RTXDI. Replay
+// converts the density to solid angle before evaluating the response (D86).
+// Split only the diffuse term of the same sample and visibility test.
 float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,bool knownDiffuse,
                        out float3 irradiance,bool reflectedConnection=false,bool traceEmitters=false,
                        bool localReceiver=false,bool throughSheets=false,bool residual=false) {
@@ -419,7 +371,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
             r=hy_sample_sky(TI_LOAD(hy_proposals,q+uint2(0,HY_POOL_SIDE)),
                             TI_LOAD(hy_proposals,q+uint2(0,2u*HY_POOL_SIDE)).xyz);
         } else {
-            r=hy_secondary_ray(draw,pos);
+            r=ti_replay(draw,pos);
         }
 #else
         float weight;
@@ -469,7 +421,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
             weight=2/(mass+(key<fixtures?rcp(float(fixtures)):0));
         }else key=ti_light_select(pos,m.n,choice,weight);
         float4 draw=float4(float(key+1),hy_draw(seed),weight);
-        TiEmitterRay r=hy_secondary_ray(draw,pos);
+        TiEmitterRay r=ti_replay(draw,pos);
 #endif
         float3 light;
         float3 glossy=hy_emitter_lobes(m,v,r,!reflectedConnection,light);

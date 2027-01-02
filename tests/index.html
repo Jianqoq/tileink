@@ -119,6 +119,7 @@
     vitrine_frosted: ["毛玻璃内物体", "玻璃与透射"],
     vitrine_water: ["水面反射与浸没物体", "玻璃与透射"],
     glass_replay_hdr: ["HDR 照明下的双层玻璃", "玻璃与透射"],
+    glass_open_diffuse_bounce: ["窗后墙的漫射反弹", "玻璃与透射"],
     vitrine_liquid_glass: ["波纹玻璃内物体与倒影", "玻璃与透射"],
     water_entry_air: ["玻璃水槽 · 相机在空气中", "玻璃与透射"],
     water_entry_wall: ["玻璃水槽 · 相机在玻璃内", "玻璃与透射"],
@@ -228,7 +229,7 @@
       ? "Blender Cycles · 8192 SPP · Open Image Denoise" : "resvg 参考图 · Tileink SVG 渲染";
     $("#left").textContent = suite === "3d" ? "左　Cycles" : "左　resvg";
     $("#details").textContent = suite === "3d"
-      ? "混合光追使用 NRD 与 DLAA。全路径追踪使用 RR F，最多反弹 6 次。"
+      ? "混合光追默认使用 NRD 与 DLAA。原始图关闭降噪与抗锯齿。全路径追踪使用 RR F，最多反弹 6 次。"
       : "同一 SVG 的参考图与当前渲染结果。";
   }
   function matches(status) {
@@ -243,10 +244,11 @@
     if (file === "cycles.png") return "Cycles · 8192 SPP";
     const [api, mode] = file.split(".");
     const stage = mode.slice(mode.lastIndexOf("-") + 1);
-    if (Object.hasOwn(lodStages, stage)) {
-      return api.toUpperCase() + " · " + modes[mode.slice(0, -stage.length - 1)] + " · " + lodStages[stage];
-    }
-    return api.toUpperCase() + " · " + (Object.hasOwn(modes, mode) ? modes[mode] : file);
+    const phase = Object.hasOwn(lodStages, stage) ? lodStages[stage] : null;
+    const variant = phase ? mode.slice(0, -stage.length - 1) : mode;
+    const raw = variant.endsWith("-raw");
+    const type = raw ? variant.slice(0, -4) : variant;
+    return [api.toUpperCase(), modes[type] ?? file, raw ? "原始图" : null, phase].filter(Boolean).join(" · ");
   }
 
   function url(scene, file) {

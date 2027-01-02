@@ -126,7 +126,7 @@ pub struct GpuReferenceTracer {
     published: Option<usize>,
 }
 
-fn is_translation_only(model: glam::Mat4) -> bool {
+pub(super) fn is_translation_only(model: glam::Mat4) -> bool {
     model.x_axis == glam::Vec4::X
         && model.y_axis == glam::Vec4::Y
         && model.z_axis == glam::Vec4::Z
@@ -818,10 +818,9 @@ impl GpuReferenceTracer {
                 .path_entry
                 .resolve(|| context.adapter.supports_local_ray_generation(grid));
         }
-        #[cfg(feature = "dx12")]
-        if context.backend() == crate::NativeBackend::Dx12
-            && input.settings.mode == super::TransportMode::Path
-            && features.can_keep_raw_paths(layout, palette.no_scattering)
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        if input.settings.mode == super::TransportMode::Path
+            && features.can_keep_raw_paths(context.backend(), layout, palette.no_scattering)
             && self.queued_entry == super::PathEntry::RayGeneration
             && context
                 .adapter
@@ -829,7 +828,8 @@ impl GpuReferenceTracer {
         {
             features.local_rows = 0;
             features.entry = super::PathEntry::RayGeneration;
-            features.raw_vertex_keys = sampling == super::PathSampling::Stratified;
+            features.raw_vertex_keys = context.backend() == crate::NativeBackend::Dx12
+                && sampling == super::PathSampling::Stratified;
         }
         // Each Local dispatch owns a single sample. Separate the lighting
         // of the guide owner from later draws, even in a multi-sample film.

@@ -27,7 +27,8 @@ pub(super) fn compile<'a>(
         .view
         .as_ref()
         .filter(|v| v.motion.is_none() && v.map.built.get());
-    let reuse = history.filter(|v| v.map.groups.is_none());
+    let native_reuse = history.filter(|v| v.map.groups.is_none());
+    let reuse = native_reuse.filter(|v| !v.map.organized());
     let clustered = cache.geometry == super::RayGeometry::RtxMegaGeometry;
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let tiles = std::cell::OnceCell::new();
@@ -36,11 +37,13 @@ pub(super) fn compile<'a>(
         .flat_map(|v| v.inputs.iter().enumerate().map(|(i, g)| (g.identity(), i)))
         .collect::<FxHashMap<_, _>>();
     let mut build = Build {
+        #[cfg(feature = "dx12")]
+        organization: None,
         groups: None,
         resident: false,
         rebuild_meshes: false,
         partition: None,
-        reuse: reuse.map(|v| v.map.clone()),
+        reuse: native_reuse.map(|v| v.map.clone()),
         meshes: vec![],
         instances: Vec::with_capacity(active),
         count: active,
@@ -65,12 +68,18 @@ pub(super) fn compile<'a>(
     let mut seen = HashSet::with_capacity(active);
     let mut endpoints = 0u32;
     let mut order = vec![0; active];
+    #[cfg(feature = "dx12")]
+    let mut candidates = (cache.moving.is_some()
+        && !paged
+        && !clustered
+        && policy.tlas.mode == super::TlasMode::Standard)
+        .then(|| Vec::with_capacity(active));
     // Page aliases use the source ordinal as their motion anchor. Their input
     // is already in the required order, even when pages are added or evicted.
     let ordered = if paged {
         Vec::new()
     } else {
-        super::slots::ordered(reuse, entries.clone(), active)?
+        super::slots::ordered(native_reuse, entries.clone(), active)?
     };
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let siblings = if group_cuts && !paged && policy.tlas.mode == super::TlasMode::Standard {
@@ -254,11 +263,11 @@ pub(super) fn compile<'a>(
                 lod: mesh.lod.clone(),
                 clustered,
                 stride,
-                previous: reuse.and_then(|old| {
+                previous: native_reuse.and_then(|old| {
                     prior
                         .get(&key)
                         .copied()
-                        .filter(|&n| old.inputs[n].clustered == clustered)
+                        .filter(|&n| old.inputs[n].clustered == clustered && !old.map.owns_mesh(n))
                 }),
                 cached: if pose.is_none() {
                     // A new set of compound posed BLAS needs a new top
@@ -284,7 +293,7 @@ pub(super) fn compile<'a>(
                 refresh: pose.is_some()
                     && prior
                         .get(&key)
-                        .and_then(|&idx| reuse?.inputs[idx].pose.as_ref())
+                        .and_then(|&idx| native_reuse?.inputs[idx].pose.as_ref())
                         .is_none_or(PoseInput::changed),
                 pose,
             });
@@ -345,6 +354,20 @@ pub(super) fn compile<'a>(
             model,
             policy,
         });
+        #[cfg(feature = "dx12")]
+        if let Some(candidates) = &mut candidates {
+            let eligible = chain.levels.is_empty()
+                && mesh.lod_source().is_none()
+                && cache
+                    .moving
+                    .as_ref()
+                    .is_none_or(|moving| !moving.contains(&id));
+            candidates.push(if eligible {
+                super::organization::Candidate::Static(mesh.ray_cuts.as_deref())
+            } else {
+                super::organization::Candidate::Standalone
+            });
+        }
     }
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let mesh_slots = (reuse.is_some() && !has_pose && build.meshes.iter().any(|m| m.lod.is_some()))
@@ -362,7 +385,7 @@ pub(super) fn compile<'a>(
         });
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     let opacity = {
-        invalidate_changed_cutouts(&mut build, reuse);
+        invalidate_changed_cutouts(&mut build, native_reuse);
         let mut opacity = opacity;
         if let Some(bindings) = uv_slots {
             opacity.bind_uvs(bindings);
@@ -387,6 +410,12 @@ pub(super) fn compile<'a>(
     {
         build.groups = super::pose_groups::plan(&build, &keys);
     }
+    #[cfg(feature = "dx12")]
+    if let Some(cuts) = candidates.filter(|_| build.groups.is_none()) {
+        build.organization = super::organization::plan(&keys, &build.meshes, &cuts).map(Rc::new);
+    }
+    #[cfg(feature = "dx12")]
+    let reuse = reuse.filter(|_| build.organization.is_none());
     let (objects, patches, refits, revision) =
         super::slots::prepare(d, reuse, &keys, &mut build, endpoints, policy, &opacity)?;
     super::top::plan(d, policy.tlas, &mut build, &keys, reuse)?;
@@ -519,7 +548,7 @@ pub(super) fn compile<'a>(
 fn same_sources(old: &QueryView, keys: &[InstanceKey], meshes: &[MeshInput]) -> bool {
     let keys = &keys[..keys.partition_point(|k| k.anchor.is_none())];
     if old.transform_count() != keys.len()
-        || !meshes.iter().any(|m| m.lod.is_some() || m.pose.is_some())
+        || (!old.map.organized() && !meshes.iter().any(|m| m.lod.is_some() || m.pose.is_some()))
     {
         return false;
     }

@@ -26,7 +26,9 @@ Import-Csv docs/native/experiments/runs.csv | Where-Object id -Match 'tm-nd|ab-r
 | Lumenfold 庭院颗粒、NRD 信号及 Split RC、ReSTIR GI、NRC、ORCA + SHaRC | [庭院噪声分路和间接光测试](lumenfold-hybrid-noise.md) |
 | 灯桥镇与 Bistro 的逐项帧时反馈、移动画质 | [混合光追自适应画质](adaptive-render-quality.md) |
 | 灯桥镇近窗漫射续追及 Falcor 同配置玻璃对照 | [窗后光路复用率和帧时](rear-transmission-gi-reuse.md) |
-| DX12 粗玻璃全路径与 Falcor | [候选、材质和遮挡的分段计时](rough-glass-path-profile.md) · [单次 RayGen 配对复测](rough-glass-path-profile.md#在续追前生成散射方向随机数) |
+| 灯桥镇 DX12 Tileink／Falcor 混合全管线 | [阶段分账、反弹消融、次级着色和 GI 历史读取](falcor-hybrid-dx12-audit.md) |
+| DX12 粗玻璃与 Falcor | [候选、材质和遮挡的分段计时](rough-glass-path-profile.md) · [单次 RayGen 配对复测](rough-glass-path-profile.md#在续追前生成散射方向随机数) · [灯桥镇场景级 BLAS 组织](rough-glass-path-profile.md#tileink-dx12-场景级-blas-组织) · [BLAS 压缩复测](rough-glass-path-profile.md#场景级-blas-的可压缩空间) · [灯桥镇次级阴影计数](rough-glass-path-profile.md#复查灯桥镇次级阴影与命中解码) · [实例掩码与二值裁切](rough-glass-path-profile.md#用实例掩码隔开阴影端点) |
+| 灯桥镇 DX12 混合续追，几何特化和次级阴影 | [共用阴影循环与纯平移特化](rough-glass-path-profile.md#混合续追的共用阴影循环与纯平移特化) · [次级着色与选灯查找](rough-glass-path-profile.md#场景级-blas-后的次级着色与选灯查找)。同机位有窗、空窗固定画质对照。 |
 | 全路径纯网格灯候选求值 | [双后端三角形发光体变体](bistro-nee-at.md#纯三角形发光体的候选求值) |
 | Bistro、3D 画质修复前后 GPU 帧时、混合光追描述符容量 | [同回放短测与修复](bistro-snapshot-cost.md) |
 | Bistro 全路径因薄玻璃透光修复增加了多少查询和着色 | [薄片重查与着色的实际频率](bistro-snapshot-cost.md#薄片重查与着色的实际频率)。双后端事件计数、Nsight 采集限制和精确路径性能试验。 |

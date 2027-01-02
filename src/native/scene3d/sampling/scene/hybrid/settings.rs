@@ -96,19 +96,16 @@ pub enum ViewMode {
     Direct,
     Reuse,
     Indirect,
-    AmbientOcclusion,
-    Contact,
+    Contact = 13,
     Reflections,
     ReflectionSource,
     Transmission,
     Material,
 }
 
-/// Controls for the local screen-space corrections. World units.
+/// Screen-space contact shadow settings in world units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Occlusion {
-    /// Horizon search radius. Zero disables GTAO.
-    pub radius: f32,
     /// Short screen-space search along the key light. Zero disables it.
     pub contact: f32,
     pub thickness: f32,
@@ -116,7 +113,6 @@ pub struct Occlusion {
 impl Default for Occlusion {
     fn default() -> Self {
         Self {
-            radius: 0.5,
             contact: 0.,
             thickness: 0.05,
         }
@@ -268,6 +264,9 @@ pub struct Settings {
     /// Upper bound on survival after the first diffuse ReSTIR GI segment.
     /// Surviving paths compensate by the inverse probability.
     pub adaptive_gi_continuation: Option<f32>,
+    /// Memory ceiling in MiB for the deferred diffuse queue behind open
+    /// refractive interfaces. Zero schedules all paths in the optical pass.
+    pub rear_matte_queue_mib: u32,
     pub reflections: Option<Reflections>,
     pub occlusion: Occlusion,
     pub shadows: Denoiser,
@@ -303,6 +302,7 @@ impl Default for Settings {
             glass_diffuse_reduction: None,
             adaptive_reflection_rate: None,
             adaptive_gi_continuation: None,
+            rear_matte_queue_mib: Self::MAX_REAR_MATTE_QUEUE_MIB,
             reflections: Some(Reflections::default()),
             occlusion: Occlusion::default(),
             shadows: Denoiser::default(),
@@ -328,6 +328,8 @@ impl Denoiser {
 }
 
 impl Settings {
+    pub const MAX_REAR_MATTE_QUEUE_MIB: u32 = 128;
+
     pub(super) const fn pixel_gi(self) -> bool {
         self.restir_gi.is_some() || self.orca_sharc.is_some() || self.nrc.is_some()
     }
@@ -346,6 +348,7 @@ impl Settings {
                 glass_diffuse_reduction: other.glass_diffuse_reduction,
                 adaptive_reflection_rate: other.adaptive_reflection_rate,
                 adaptive_gi_continuation: other.adaptive_gi_continuation,
+                rear_matte_queue_mib: other.rear_matte_queue_mib,
                 ..*self
             } == *other
     }
@@ -399,7 +402,6 @@ impl Settings {
             || d.history > 64
             || !(0.0..=0.5).contains(&d.angular_radius)
             || !(0.0..=256.).contains(&d.spatial_radius)
-            || !(0.0..=256.).contains(&a.radius)
             || !nonnegative(a.contact)
             || !positive(a.thickness)
             || !(0.5..=1.0).contains(&self.tsr_scale)
@@ -437,6 +439,7 @@ impl Settings {
                     || !(0.0..=1.0).contains(&r.min_rate)
                     || r.transmission_layers > 16
             })
+            || self.rear_matte_queue_mib > Self::MAX_REAR_MATTE_QUEUE_MIB
         {
             return Err(invalid("invalid hybrid rendering settings"));
         }
@@ -538,5 +541,24 @@ mod tests {
         s.validate().unwrap();
         s.occlusion.thickness = f32::NAN;
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn hybrid_matte_queue_limit_changes_scheduling_without_invalidating_history() {
+        let normal = Settings::default();
+        assert_eq!(normal.rear_matte_queue_mib, 128);
+        for rear_matte_queue_mib in [0, 1, 64, 128] {
+            let adjusted = Settings {
+                rear_matte_queue_mib,
+                ..normal
+            };
+            assert!(adjusted.validate().is_ok());
+            assert!(normal.shares_history(&adjusted));
+        }
+        let invalid = Settings {
+            rear_matte_queue_mib: 129,
+            ..normal
+        };
+        assert!(invalid.validate().is_err());
     }
 }

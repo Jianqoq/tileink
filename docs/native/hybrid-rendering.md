@@ -49,7 +49,7 @@ flowchart TD
     L --> D
     D --> R[ReSTIR DI 选样与重新验证]
     V --> G[ReSTIR GI / ORCA + SHaRC / NRC]
-    H --> O[GTAO 与接触阴影]
+    H --> O[接触阴影与光学队列]
     B --> Q[统一求交接口]
     Q --> A
     Q --> R
@@ -84,6 +84,8 @@ flowchart TD
 
 Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判。[Vulkan Ray Query](https://docs.vulkan.org/refpages/latest/refpages/source/VK_KHR_ray_query.html) · [DXR 支持级别](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_raytracing_tier)
 
+DX12 混合光追在构建标准三角形加速结构时，按世界包围盒合并显著重叠、实例遮罩相同的刚性网格，并把松散网格中可独立包围的连续索引区间拆开。实例共享、姿态、可独立切换的 LOD 和 OMM 保留自己的构建寿命。已观察到独立移动的网格退出合并，后续运动复用静态组。物理几何段映回原对象和三角形编号，因此光栅、灯表和运动重投影仍用同一份逻辑场景。 [NVIDIA 的网格组织建议](https://developer.nvidia.com/blog/creating-optimal-meshes-for-ray-tracing/) · [灯桥镇验证](experiments/rough-glass-path-profile.md#tileink-dx12-场景级-blas-组织)
+
 - 当前首交有两条路径。硬件场景的三角形数达到内部像素数时，直接查询加速结构，避免光栅化大量被挡住的三角形。其余场景在格式和相机允许时优先光栅化。两者写入同一首交记录。
 - 当实例槽数不超过 16384、材质行数为 1 至 1024 时，G-buffer 可无损合并这两个标识，并复用首交记录中的几何法线。可从常量表还原材质时用三平面，按命中求值时用五平面。标识超限回到六平面。布局变化会使不兼容的历史失效。
 - 间接光和反射透射阶段在设备支持且派发尺寸可用时用 RayGen，仍以内联查询求交。其余入口保留 Compute。能力不足时使用 Compute 加硬件查询，缺少硬件查询时使用软件 BVH。混合管线不要求 SER。按任务压缩的软件队列与硬件重排可以分别评估，详见 [Bistro 的负载与对照](experiments/bistro-hybrid-lanes.md)。
@@ -107,6 +109,8 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 **当前的全局候选复用**　有非恒定全景光、长宽均不超过 16384、至少三个活跃灯、内部画面至少 65536 像素且用硬件查询时，每帧建立新的 256 × 256 候选表。首交使用全局抽样，二次命中按法线八分区从 32 个候选中选择。二次选择保留四分之一均匀概率，按实际混合概率校正。表中只共享光源样本、方向、辐射度与抽样概率。各接收点仍分别求值材质、位置相关的光照和遮挡。其余场景直接抽样。该表不保存上一帧的光照。
 
+次级命中和镜面虚拟接收点在网格灯三角形上按面积取样，按实际距离和发光面的余弦转换为立体角 PDF。这个采样分布与 Falcor RTXDI 的网格灯一致。Tileink 沿用自身的平方根重心映射、发光贴图、双面发光和端点可见性。 [Falcor 网格灯采样](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Rendering/RTXDI/PolymorphicLight.slang) · [DX12 对照](experiments/rough-glass-path-profile.md#falcor-混合管线的窗后续追和三角形灯采样)
+
 ## 3. 间接光、镜面与接触阴影
 
 含封闭体且开启穿透时，首交阶段从相机做一次有界查询，记录眼点所在的至多八个介质实例。光学续追和后方接收面着色读取这份当帧记录。眼点在水下时，即使首个可见表面是普通漫反射物体，也能在反弹后穿过水面，并按在水中的路程计算吸收。层级需要一致的绕序。超过容量或查询上限时退回到按命中面推断介质。见[来源 D92](research-credits.md)和[首段复现](snapshot-review.md#the-first-indirect-segment-from-inside-a-solid)。
@@ -116,7 +120,6 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 | 漫反射间接光 | ReSTIR GI、ORCA + SHaRC 或 NRC | 各算法生成漫射间接信号，直接照明和发光单独合成 |
 | 清晰倒影 | 低粗糙度保留逐像素方向。高置信的反射命中可用 SSR，屏幕边缘、遮挡、离屏和背面用世界空间射线补齐 | 同一方向只产生一份贡献。反射光源的颜色与镜面上的发光涂层分开，后者跟随首交表面 |
 | 粗糙倒影 | 采样 GGX 可见法线，按粗糙度连续调节密度。在 2×2 区域保留代表样本，材质、深度或法线断层处补采 | 未采样位置单独标记，避免滤成黑边。透射独立跟踪并保留界面 Fresnel 与体吸收 |
-| GTAO | 用首交深度与法线估计局部地平线遮蔽 | 只调制插值的间接漫反射。直接光、发光及当前接收点的局部追踪结果保留自身的可见性 |
 | Contact Shadows | 沿独立方向光做短距屏幕查询 | 与世界遮挡取更小的可见性，避免重复乘暗。离屏时停止 |
 
 **当前间接光实现**　混合帧图按设置选择 ReSTIR GI、ORCA + SHaRC 或 NVIDIA NRC。三者使用各自的当帧漫射信号。Split Radiance Cascades 已移除。历史做法和测量见[实验报告](experiments/bistro-render-graph-timing.md)。
@@ -169,13 +172,15 @@ Compute 也能发起硬件求交。按着色器入口名区分软硬件会误判
 
 清玻璃和后方漫射接收面的引导资格独立于 `Reflections::max_roughness`。接收面根据实际命中的漫射响应与高光波瓣分类。暗色粗糙电介质仍可进入漫射通道，窄高光占主导的表面、金属主导的表面及自发光命中继续由独立光学路径计算。依据见 [D119](research-credits.md)。
 
+支持硬件 RayGen 的 DX12 和 Vulkan 在使用 ReSTIR GI 且关闭漫射和镜面降噪时，可单独处理透过开放界面到达的终点漫射接收面。DX12 使用独立 RayGen，Vulkan 使用 Compute 消费队列。入队的光路沿用同一采样和反弹上限。宿主可用 `Settings::rear_matte_queue_mib` 将队列显存上限设为 0–128 MiB，默认 128 MiB。设为 0 或超过容量时，接收面在原派发内完成。 [灯桥镇分派实测](experiments/falcor-hybrid-dx12-audit.md#窗后接收面终点单独派发)
+
 薄片后方的直接光连接若再次碰到同一片透明介电玻璃，按阴影命中点的实际色调、覆盖率和两界面菲涅耳透射率传递。其他物体仍按原有遮挡规则处理。后方接收点可从固定发光网格中空间紧凑的三角形范围取样，保留原图元编号、精确着色和全局分布的其余能量。镜面后的局部候选按真实命中面未遮挡的 BSDF 响应重采样。每次估计只对选中的连接查阴影。依据见[研究署名 D29、D57、D59、L5–L6](research-credits.md)。
 
 当没有全景候选池且场景存在网格灯时，部分光泽命中通过 GGX 可见法线方向寻找发光面或天空。直接光仍采样解析灯，并保留漫反射所需的显式选灯。该分工不保证单样本就能击中很小的高亮区域。见[Heitz 的可见法线采样 S3](research-credits.md#着色采样与能量核算)与[实测](experiments/bistro-hybrid-transport.md)。
 
-**接触区的波纹**　用 `ViewMode::AmbientOcclusion` 隔离 GTAO。每个像素最多沿 3 个切面、每面两个方向、每侧 8 个位置查询已存的表面数据。在漫反射 NRD 有效范围内，合成视图使用足够宽的空间滤波核时，每侧查 4 个交错的位置。线性与二次间距各占一半，默认在 5×5 邻域交错分配角度和径向偏移。仅在法线和接收平面相符时重建标量遮蔽，不使用前一帧的 AO。直接光、发光和倒影不经过这个滤波器。将 `filters.ao.radius` 设为 0 可以单看未滤波的遮蔽。关闭遮蔽用 `occlusion.radius = 0.`。详见[分块、斜边与波纹复现记录](experiments/hybrid-indirect-surface.md)。
+**接触阴影**　用 `ViewMode::Contact` 检查沿主方向灯的短距屏幕查询。用 `occlusion.contact` 设置搜索长度，为零时关闭。GTAO 已从当前混合管线移除。旧实现的遮蔽与图像对照见[分块、斜边与波纹复现记录](experiments/hybrid-indirect-surface.md)。
 
-**倒影的关键风险**　SSR 命中位置随视角变化，尤其在离屏、新露出和视差很大的物体上。保留命中来源、世界距离与可靠度。缺失样本沿用原采样方向，粗糙度分档连续过渡。用真实命中距离辅助时域重建，必要时另外导出命中点运动供诊断。参考 [AMD 混合随机反射](https://gpuopen.com/fidelityfx-hybrid-reflections/)、[GTAO 原文](https://research.activision.com/publications/archives/practical-real-time-strategies-for-accurate-indirect-occlusion) 和 [接触阴影说明](https://dev.epicgames.com/documentation/en-us/unreal-engine/contact-shadows-in-unreal-engine)。
+**倒影的关键风险**　SSR 命中位置随视角变化，尤其在离屏、新露出和视差很大的物体上。保留命中来源、世界距离与可靠度。缺失样本沿用原采样方向，粗糙度分档连续过渡。用真实命中距离辅助时域重建，必要时另外导出命中点运动供诊断。 [AMD 混合随机反射](https://gpuopen.com/fidelityfx-hybrid-reflections/)
 
 
 带 NRD 漫射和镜面联合过滤的 Beauty 在满足条件时，会为近处高亮小型网格光源保留一项独立的直接光估计。每组至多八条额外阴影查询，限制接收点同时处理的光源组数。由接收点到光源的实际遮挡决定可见性。局部项在同一表面内合并分层点，细遮挡仍能形成连续半影。无方向光时复用其存储平面。GPU 驱动的实例变换和自定义点着色场景使用常规采样。[实验记录和测量](experiments/bistro-hybrid-shadows.md)。
@@ -231,8 +236,8 @@ TSR 对静止的同一表面比较当前 3×3 邻域和重投影颜色。亮度�
 ### 本地可选运行库
 
 - 由应用显式提供受信任的绝对路径。FSR 可通过 [安装脚本](../../scripts/ps1/install_fsr.ps1) 构建，将 `TILEINK_FSR_DIR` 指向 DLL 所在目录。Windows Vulkan 使用 `tileink_fsr_vk.dll`，DX12 使用 `amd_fidelityfx_dx12.dll`。
-- 用 `TILEINK_DLSS_SR` 指向 [DLSS 桥](../../build/dlss/sr.cpp)。混合管线只请求一次 DLAA 或超分。帧生成不在此设置内。
-- 需要 NRD 时，在本机准备许可允许使用的 v4.18.0 源码及其依赖，按 [CMake 配置](../../build/nrd/CMakeLists.txt) 编译。示例为 `cmake -S build/nrd -B target/nrd-bridge -DNRD_SDK=<本机路径> -DNRD_SUPPORTS_CHECKERBOARD=ON`，再运行 `cmake --build target/nrd-bridge --config Release --target tileink_nrd`，用 `TILEINK_NRD` 指向 ABI 7 的 `tileink_nrd.dll` 绝对路径。ABI 6 桥支持全率漫射 REBLUR，更早版本支持对应的阴影与镜面设置。缺少兼容库时，对应信号直接以当前样本合成。可从 `report()` 核对实际选择。SDK、库和生成的着色器均不随仓库分发。
+- 用 `TILEINK_DLSS_SR` 指向 [DLSS 桥](../../build/dlss/sr.cpp)，或由宿主在首次探测前调用 `NativeContext::preload_dlss_super_resolution`。混合管线只请求一次 DLAA 或超分。宿主可通过 `NativeContext::set_rtxdi_include_dir` 指定本机受信任的 RTXDI Include 目录，环境变量 `TILEINK_RTXDI_INCLUDE` 优先。
+- 需要 NRD 时，在本机准备许可允许使用的 v4.18.0 源码及其依赖，按 [CMake 配置](../../build/nrd/CMakeLists.txt) 编译。示例为 `cmake -S build/nrd -B target/nrd-bridge -DNRD_SDK=<本机路径> -DNRD_SUPPORTS_CHECKERBOARD=ON`，再运行 `cmake --build target/nrd-bridge --config Release --target tileink_nrd`，用 `TILEINK_NRD` 指向 ABI 7 的 `tileink_nrd.dll` 绝对路径。ABI 6 桥支持全率漫射 REBLUR，更早版本支持对应的阴影与镜面设置。宿主也可在首次探测前用 `NativeContext::preload_nrd_bridge` 提供受信任的本地桥接库，再用 `NativeContext::nrd_bridge_version` 核对是否可加载。缺少兼容库时，对应信号直接以当前样本合成。可从 `report()` 核对实际选择。SDK、库和生成的着色器均不随仓库分发。
 - 借用 Vulkan 设备时通过 `NativeContext::from_vulkan_with_rendering` 单独声明实际启用的光追和图形功能。计算设备可在不启用光追扩展时使用软件求交。光栅图元 ID 需要 graphics 队列与 geometryShader。降噪需要扩展格式与相应存储写入，FSR 还需要启用 16 位运算、两项 KHR 内存扩展及其入口。旧导入方式不会自动推断这些能力。
 
 ## 5. 落地顺序和验收

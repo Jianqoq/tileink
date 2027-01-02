@@ -1,4 +1,4 @@
-float3 hy_gather(uint2 p, HySurface m, float ao, out float firstHit) {
+float3 hy_gather(uint2 p, out float firstHit) {
     float4 candidate=TI_LOAD(bounce_ray,p);
 #if HY_NRC_GATHER
     // The SDK output supplies RGB. The matching trace prefix owns distance.

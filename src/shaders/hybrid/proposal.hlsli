@@ -77,7 +77,7 @@ float3 hy_plane_irradiance(float3 pos,uint2 id,HySurface m,float4 plane,uint see
     uint key=hy_sample_light_range(uint2(info.z,count),before,mass,hy_next(seed));
     float invPdf=float(mass)/TI_LOAD(light_distribution,ti_power_at(key)).z;
     float3 virtualOrigin=pos-2*plane.xyz*(dot(pos,plane.xyz)-plane.w);
-    TiEmitterRay r=hy_secondary_ray(float4(float(key+1u),hy_draw(seed),1),virtualOrigin);
+    TiEmitterRay r=ti_replay(float4(float(key+1u),hy_draw(seed),1),virtualOrigin);
     float3 d=reflect(r.direction,plane.xyz);
     float cosine=dot(d,m.n);
     if(cosine<=0 || dot(d,m.g)<=0 || dot(d,plane.xyz)>=0 || !(r.density>0))return 0;
@@ -103,7 +103,11 @@ float3 hy_plane_irradiance(float3 pos,uint2 id,HySurface m,float4 plane,uint see
 // instead count all draws, including the zero diffuse of a specular draw.
 float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
                  out bool sampledDiffuse,out float3 irradiance,out float firstT,uint2 pixel=0u,
-                 float4 plane=0,uint diffuseLimit=~0u) {
+                 float4 plane=0,uint diffuseLimit=~0u
+#if HY_FINISH_MATTE
+                 ,float3 receiverAlbedo=0,float3 receiverMatte=0
+#endif
+                 ) {
     firstT=HY_INF;
     sampledDiffuse=false;
     irradiance=0;
@@ -118,7 +122,12 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
         hy_plane_irradiance(h.position,uint2(h.obj,h.prim),m,plane,hy_hash(seed^0x172e7f15u));
 #endif
     float diffuseProbability=0;
+#if HY_FINISH_MATTE
+    // The standalone entry starts with the forced diffuse receiver.
+    float3 albedo=receiverAlbedo;
+#else
     float3 albedo=hy_diffuse(m);
+#endif
     bool glossy=mode==HY_GLOSSY || mode==HY_SPECULAR_LIGHT;
     bool reflectedBase=mode==HY_REFLECTED_MIXED;
     bool connect=glossy || reflectedBase || (mode==HY_MIXED && m.transmit==0 && hy_connect_glossy(m));
@@ -170,7 +179,13 @@ float3 hy_extend(TiHit h,HySurface m,float3 v,uint seed,uint mode,uint layers,
             if(reflectedBase && j==0u) {
                 float vh=dot(hy_unit(v+direction,m.n),direction);
                 throughput*=1-saturate(hy_dielectric(m,vh)/max(1.e-6f,1-m.metal));
-            }else throughput*=hy_matte_weight(m,nv);
+            }else {
+#if HY_FINISH_MATTE
+                throughput*=j==0u?receiverMatte:hy_matte_weight(m,nv);
+#else
+                throughput*=hy_matte_weight(m,nv);
+#endif
+            }
             if(j==0u){
                 sampledDiffuse=true;
                 diffuseProbability=pd/total;

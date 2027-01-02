@@ -1,14 +1,27 @@
 //! RTXDI remains external to Tileink. Only GI programs request its headers.
 use sha2::{Digest, Sha256};
-use std::{env, fs, io, path::Path, sync::OnceLock};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 pub(super) struct Headers {
     pub path: String,
     pub content: String,
 }
 
+static HEADERS: OnceLock<Result<Headers, String>> = OnceLock::new();
+static HOST_INCLUDE: OnceLock<PathBuf> = OnceLock::new();
+
+pub(super) fn set_include(path: &Path) -> bool {
+    env::var_os("TILEINK_RTXDI_INCLUDE").is_none()
+        && HEADERS.get().is_none()
+        && valid_include(path)
+        && HOST_INCLUDE.set(path.to_owned()).is_ok()
+}
+
 pub(super) fn load() -> io::Result<&'static Headers> {
-    static HEADERS: OnceLock<Result<Headers, String>> = OnceLock::new();
     HEADERS
         .get_or_init(|| discover().map_err(|e| e.to_string()))
         .as_ref()
@@ -16,12 +29,16 @@ pub(super) fn load() -> io::Result<&'static Headers> {
 }
 
 fn discover() -> io::Result<Headers> {
-    let include = env::var_os("TILEINK_RTXDI_INCLUDE").ok_or_else(|| {
-        io::Error::other("set TILEINK_RTXDI_INCLUDE to the RTXDI SDK Include directory")
-    })?;
-    let include = Path::new(&include);
+    let explicit = env::var_os("TILEINK_RTXDI_INCLUDE");
+    let include = explicit
+        .as_deref()
+        .map(Path::new)
+        .or_else(|| HOST_INCLUDE.get().map(PathBuf::as_path))
+        .ok_or_else(|| {
+            io::Error::other("set TILEINK_RTXDI_INCLUDE to the RTXDI SDK Include directory")
+        })?;
     let library = include.join("Rtxdi");
-    if !include.is_absolute() || !library.join("GI/SpatioTemporalResampling.hlsli").is_file() {
+    if !valid_include(include) {
         return Err(io::Error::other("invalid RTXDI Include directory"));
     }
     let path = include
@@ -33,6 +50,13 @@ fn discover() -> io::Result<Headers> {
         path: path.to_owned(),
         content: crate::hex::encode(&hash.finalize()),
     })
+}
+
+fn valid_include(include: &Path) -> bool {
+    include.is_absolute()
+        && include
+            .join("Rtxdi/GI/SpatioTemporalResampling.hlsli")
+            .is_file()
 }
 
 fn fingerprint(dir: &Path, root: &Path, hash: &mut Sha256) -> io::Result<()> {

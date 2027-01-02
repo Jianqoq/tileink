@@ -83,11 +83,16 @@ impl Library {
         context: &crate::NativeContext,
     ) {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
-        for (input, bottom) in build.meshes.iter().zip(&map.native.bottom) {
+        for (mesh, (input, bottom)) in build.meshes.iter().zip(&map.native.bottom).enumerate() {
             let reused = input.previous.is_some() && input.compact.is_none();
             // The detached library has no material key. A BLAS with
             // embedded transparency can only be reused by a matching view.
-            if reused || input.pose.is_some() || input.cutout.is_some() || input.cached.is_some() {
+            if reused
+                || input.pose.is_some()
+                || input.cutout.is_some()
+                || input.cached.is_some()
+                || map.owns_mesh(mesh)
+            {
                 continue;
             }
             if input.clustered && input.clas_pool.limit() == 0 {
@@ -212,6 +217,8 @@ impl QueryCache {
             instances.extend(super::slots::padding(&view.keys, view.capacity()));
         }
         let mut build = Build {
+            #[cfg(feature = "dx12")]
+            organization: None,
             groups: None,
             resident: false,
             rebuild_meshes: false,

@@ -19,6 +19,7 @@ use super::{
 use crate::native::runtime::reconstruction::nrd_sdk::Signal;
 use crate::scene3d::sampling::{Domain, Sequence, Sequences, resident::texture};
 use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeSubmission, NativeTexture};
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 pub(super) struct Input<'a> {
@@ -80,6 +81,7 @@ impl Images {
 
 pub(super) struct Lighting {
     programs: Programs,
+    translation_only: Option<(Weak<()>, bool)>,
     local_emitters: super::emitters::LocalEmitters,
     strata: Option<NativeTexture>,
     storage: SurfaceLayout,
@@ -237,6 +239,20 @@ impl Frame<'_> {
                 &args,
             )?;
         }
+        if types.deferred_matte
+            && matches!(
+                pass,
+                Pass::Optics(false, OpticalPass::Unified | OpticalPass::Reflect)
+            )
+        {
+            b.profile_group("Hybrid optics / Deferred matte");
+            return self.run(
+                b,
+                Pass::Optics(false, OpticalPass::FinishMatte),
+                &[inputs[0], inputs[3]],
+                output,
+            );
+        }
         Ok(out)
     }
 }
@@ -255,7 +271,7 @@ impl Input<'_> {
         &self,
         hits: &GpuVisibility,
         active: [Denoiser; 3],
-        reuse_slots: u32,
+        [reuse_slots, matte_capacity]: [u32; 2],
         split_optics: bool,
         guided_transmission: bool,
         local_emitters: (&[[u32; 4]], u32),
@@ -299,20 +315,8 @@ impl Input<'_> {
             d.angular_radius.tan(),
         ]
         .map(f32::to_bits);
-        // NRC supplies its own indirect visibility. Beauty never consumes
-        // the scalar AO channel, which remains available in the AO view.
-        let ao_radius = if s.nrc.is_some() && s.view == super::ViewMode::Beauty {
-            0.
-        } else {
-            s.occlusion.radius
-        };
-        raw[5] = [
-            ao_radius,
-            s.occlusion.contact,
-            s.occlusion.thickness,
-            r.thickness,
-        ]
-        .map(f32::to_bits);
+        raw[5] = [0., s.occlusion.contact, s.occlusion.thickness, r.thickness].map(f32::to_bits);
+        raw[5][0] = matte_capacity;
         raw[6] = hits.cone()?;
         raw[7..12].copy_from_slice(&hits.ray_frame()?);
         let matrix = self.primary.view_projection;
@@ -430,6 +434,7 @@ impl Lighting {
         }
         Ok(Self {
             programs: Programs::default(),
+            translation_only: None,
             local_emitters: super::emitters::LocalEmitters::default(),
             strata: None,
             storage: SurfaceLayout::Constant,
@@ -546,6 +551,31 @@ impl Lighting {
         self.filters.checkerboard()
     }
 
+    fn translation_only_geometry(&mut self, world: super::World<'_>) -> bool {
+        let super::World::Device(scene) = world else {
+            return false;
+        };
+        if scene.motion.is_some() || scene.stream_slots != 0 {
+            return false;
+        }
+        // Secondary rays can reach off-screen geometry. Check every bound
+        // instance when a new scene revision invalidates the proof.
+        let identity = Rc::downgrade(&scene.identity);
+        if let Some((_, eligible)) = self
+            .translation_only
+            .as_ref()
+            .filter(|(checked, _)| checked.ptr_eq(&identity))
+        {
+            return *eligible;
+        }
+        let eligible = scene
+            .keys
+            .iter()
+            .all(|key| super::super::reference::is_translation_only(key.model));
+        self.translation_only = Some((identity, eligible));
+        eligible
+    }
+
     pub fn run(
         &mut self,
         input: &Input<'_>,
@@ -578,6 +608,7 @@ impl Lighting {
             });
         self.programs.types = LightingTypes {
             pixel_gi: settings.pixel_gi(),
+            deferred_matte: false,
             nrc_signal: settings.nrc.is_some(),
             nrc_checkerboard: false,
             separate_transmission: false,
@@ -638,8 +669,18 @@ impl Lighting {
                 _ => Cutouts::General,
             },
             directional: lights.directional_analytics(),
+            // The query cache validates instance rows. The shader can omit
+            // the per-hit bounds query once this palette covers those rows.
+            bound_material_rows: device.context.backend() == crate::NativeBackend::Dx12
+                && matches!(input.world, super::World::Device(q) if q.material_count <= palette.solid_rows.len()),
             scattering: !palette.no_scattering,
             dispersive: palette.has_dispersion,
+            open_media_only: !layout.software
+                && device.context.backend() == crate::NativeBackend::Dx12
+                && !palette.has_closed_volumes,
+            translation_only_geometry: device.context.backend() == crate::NativeBackend::Dx12
+                && (settings.reflections.is_some() || settings.restir_gi.is_some())
+                && self.translation_only_geometry(input.world),
             enclosed: palette.has_closed_volumes
                 && settings
                     .reflections
@@ -812,6 +853,16 @@ impl Lighting {
         } else {
             self.transmission = None;
         }
+        let defer_matte = matches!(
+            device.context.backend(),
+            crate::NativeBackend::Dx12 | crate::NativeBackend::Vulkan
+        ) && self.programs.types.ray_generation
+            && settings.view == super::ViewMode::Beauty
+            && modules.restir_gi
+            && transmission
+            && palette.has_glass
+            && !palette.has_dispersion
+            && self.active[1..] == [Denoiser::Off; 2];
         let work = if plan.secondary {
             if self.rays.is_none() {
                 self.rays = Some(texture(device, size)?);
@@ -821,16 +872,24 @@ impl Lighting {
                 device,
                 size,
                 reuse,
+                if defer_matte {
+                    settings.rear_matte_queue_mib
+                } else {
+                    0
+                },
             )?)
         } else {
             self.rays = None;
             self.queue = None;
             None
         };
+        let [reuse_slots, matte_capacity] =
+            work.map_or([0, 0], |work| [work.slots, work.matte_capacity]);
+        self.programs.types.deferred_matte = matte_capacity != 0;
         let raw = b.buffer(input.uniforms(
             hits,
             self.active,
-            work.map_or(0, |work| work.slots),
+            [reuse_slots, matte_capacity],
             split_optics,
             guided_transmission,
             (local_emitters, primary_emitters),
@@ -987,15 +1046,15 @@ impl Lighting {
                         .as_ref()
                         .map(|r| b.overwrite_texture(r))
                         .transpose()?;
-                    let mut ao = vec![receivers, ready(g)?, ready(direct)?];
-                    ao.extend(queue);
-                    ao.extend(reflect);
+                    let mut inputs = vec![receivers, ready(g)?, ready(direct)?];
+                    inputs.extend(queue);
+                    inputs.extend(reflect);
                     let packed = if modules.pixel_gi() { None } else { signal(2) };
-                    ao.extend(packed);
+                    inputs.extend(packed);
                     ambient = Some(frame.run_with_filter(
                         &mut b,
                         Pass::Ambient(shadow.is_some(), packed.is_some(), plan.secondary),
-                        &ao,
+                        &inputs,
                         shadow,
                         &self.ambient,
                     )?);
@@ -1164,14 +1223,13 @@ impl Lighting {
                         b.profile_group("Hybrid diffuse denoise / Pack signal");
                         let g = ready(g)?;
                         let d = ready(direct)?;
-                        let ao = ready(ambient)?;
-                        let guide = nrc_distance.or(transmission).or(reflect).unwrap_or(ao);
+                        let guide = ready(nrc_distance.or(transmission).or(reflect).or(ambient))?;
                         let images = guides
                             .as_ref()
                             .ok_or_else(|| invalid("missing hybrid diffuse guides"))?;
                         let depth = images.guides[2];
                         let signal = images.input;
-                        let args = [g, d, ao, receivers, ray, guide, depth, signal];
+                        let args = [g, d, receivers, ray, guide, depth, signal];
                         frame.multi(&mut b, Pass::DiffuseSignal, &args)?;
                     }
                     // Ambient has consumed SIGMA's transient output.

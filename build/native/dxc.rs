@@ -151,6 +151,14 @@ pub fn digest(bytes: &[u8]) -> String {
 }
 
 fn run(command: &mut Command, context: &str) -> io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DXC is a console application. GUI hosts need its captured output
+        // without allocating a console for discovery or shader compilation.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let result = command
         .output()
         .map_err(|e| io::Error::other(format!("{context}: {e}")))?;
@@ -165,4 +173,41 @@ fn run(command: &mut Command, context: &str) -> io::Result<Vec<u8>> {
     let mut output = result.stdout;
     output.extend(result.stderr);
     Ok(output)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn dxc_child_has_no_console() {
+    const PROBE: &str = "TILEINK_DXC_CONSOLE_TEST_CHILD";
+    const MARKER: &str = "DXC console probe passed";
+    if std::env::var_os(PROBE).is_some() {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetConsoleWindow() -> *mut c_void;
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn IsWindowVisible(window: *mut c_void) -> i32;
+        }
+        // A pseudoconsole can still have an HWND for its message queue.
+        // SAFETY: both functions only query the current console window.
+        unsafe {
+            let console = GetConsoleWindow();
+            assert!(console.is_null() || IsWindowVisible(console) == 0);
+        }
+        println!("{MARKER}");
+        return;
+    }
+
+    let name = concat!(module_path!(), "::dxc_child_has_no_console");
+    let name = name.split_once("::").map_or(name, |(_, rest)| rest);
+    let output = run(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(PROBE, "1"),
+        "DXC console probe",
+    )
+    .unwrap();
+    assert!(String::from_utf8_lossy(&output).contains(MARKER));
 }

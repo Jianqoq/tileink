@@ -79,6 +79,36 @@ Vulkan / RTX 4090。灯场景各取 48 张连续图，GPU 计时各两轮 90 帧
 
 参考 NVIDIA Streamline 团队的《Programming Guide for DLSS Ray Reconstruction》§4.1.8–9、§4.2.1 与《DLSS-RR Validation Checklist》明确反射几何输入、格式和互斥绑定，透明分层边界参考 NVIDIA RTX 团队 2026 实时路径追踪白皮书。方向反射积分复用 Tileink 已有实现，其拟合源自 Antti Hirvonen、Atte Seppälä、Maksim Aizenshtein、Niklas Smal 2019 年《Accurate Real-Time Specular Reflections with Radiance Caching》第 32 章。 [Streamline 指南](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideDLSS_RR.md) · [验证清单](https://github.com/NVIDIA-RTX/Streamline/blob/main/plugins/streamline-agent-skills/skills/integrate-dlss-rr/references/validation-checklist.md) · [NVIDIA 白皮书](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/README.md#10-denoising-and-ray-reconstruction) · [Ray Tracing Gems 第 32 章](https://doi.org/10.1007/978-1-4842-4427-2_32)
 
+## 相容邻居和灯面储样变异
+
+基线 `46f3ab577` 的已修正 RR 离屏原型。Vulkan、RTX 4090、驱动 621.47、原生 1920×1080、RR F、ReSTIR DI + ReSTIR GI。`near_mesh_light_occlusion` 使用原来固定的相机、几何、常量天空和灯。维持 DI 的四个初始样本、历史上限八倍、四个空间复用槽和 12 像素半径。上一轮历史置换与邻居角度扰动关闭。两种方案先后测量，各自和同一 RR 基线配对。
+
+- 相容邻居保留 12 像素半径和四个供样槽。将 32 点准随机圆盘逐帧转动，从有效主接收面中按 `max(0,n·n′)^8 × exp(−|x−x′|/s)` 加权选取四个不同位置，`s = distanceToCamera × sqrt(0.05 / π)`。用指数竞赛选择，不根据灯样本的值筛选。既有材质检查和最终储样计算继续执行。对照作者方案，Tileink 在同一阶段收集候选，固定 32 次检查并选无放回子集，未采用提前退出。
+- 灯面储样变异每像素每帧最多提议一次。对初始和时间复用后胜出的网格灯三角形，在同一灯面正则 UV 域用对称、循环边界的位移提议。位移尺度对数均匀取 0.001–0.1。用当前接收面的无遮挡目标值比接受，并按旧、新目标的比值转换储样权重。该版改的是灯面参数，保持灯 ID，沿用 Tileink 的面积测度及最终连接。两种方案都没有新增专门的候选遮挡查询。
+
+每组从同一预热长度取 48 张连续 PNG，按固定裁区的 8×8 块计算相邻帧显示亮度变化 P95。近灯漫射直射的线性均值另读回 768 帧，在原裁区每隔八像素取样，复用[既有独立面积积分](restir-di-visibility.md#画质与能量)的原灯面 12 个三角形、32 帧各 8 样本。近似区间用六个 128 帧分块和面积参考的四个分块估计。阴影计数为三个全屏帧的 ReSTIR DI 最终可见性查询。性能关闭插桩和读回，每项以基线、候选、候选、基线的顺序各测两次 90 帧 GPU 提交总时间。
+
+诊断插桩改变了成片。基线带插桩时的木台 P95 是 0.420，上一轮 0.480。本轮另做不带直射诊断面的 48 帧出图，基线与上轮修正 RR 的 48 张 PNG 逐字节相同。画质表采用独立出图，长测直射和阴影计数仍用两组同样的诊断着色器。
+
+| 模式 | 红墙显示波动 P95 / RMS | 木台显示波动 P95 / RMS | 近灯直射均值相对面积参考，红墙 / 木台 | 平均 DI 遮挡查询 / 帧 |
+| --- | ---: | ---: | ---: | ---: |
+| 当前 RR | 0.274 / 0.993 | 0.480 / 1.570 | +0.15% / −0.49% | 1,738,010 |
+| 相容邻居 + RR | 0.299 / 1.024 | 0.556 / 1.940 | +0.42% / +0.63% | 1,738,013 |
+| 单次灯面变异 + RR | 0.276 / 1.065 | 0.373 / 1.268 | +0.14% / −0.79% | 1,738,010 |
+
+原灯面参考均值为红墙 0.371202、木台 0.532459。相容邻居的近似 95% 区间为红墙 [−1.40%, +2.24%]、木台 [−7.58%, +8.84%]。单次变异为红墙 [−4.10%, +4.39%]、木台 [−6.94%, +5.37%]。都未检出偏差，木台仍无法排除几个百分点的变化。两个方案都没有候选专用遮挡查询。相容邻居的三个采样帧总共多 9 次最终连接，单次变异三帧逐帧都与基线计数相同。
+
+| 配对 | GPU 平均 ms | GPU P95 ms | GPU 等效 FPS |
+| --- | ---: | ---: | ---: |
+| 当前 RR → 相容邻居 | 6.291 → 7.299 | 6.668 → 7.663 | 158.95 → 137.00 |
+| 当前 RR → 单次灯面变异 | 6.052 → 6.167 | 6.567 → 6.605 | 165.23 → 162.16 |
+
+相容邻居增加约 1.01 ms，红墙与木台波动 P95 分别升 9% 和 16%。插桩的近灯直射滞后一帧块协方差在红墙升约 14%、木台升约 39%。此实现保留作负结果。单次灯面变异的木台波动 P95 降约 22%，红墙 P95 近似持平，红墙的时间 RMS 升约 7%。原始近灯块 RMS 与基线接近，成片波动改善没有对应大幅降低的原始直射方差。变异的 GPU 平均差 +0.115 ms，第一对 +0.237 ms、第二对 −0.008 ms，短测难将小差值精确归于接入成本。按用户复核结论，单次变异已否决，仅保留实验记录。两个方案都还能看见块斑，生产默认继续沿用既有路径。
+
+本地 `artifact/hybrid-ray-reconstruction` 的 `compare-di-research.html` 包含 48 帧同步对比。`di-research` 保存原始画面、读回、日志和两个配对结果 JSON；`install-di-research.py`、`run-di-research.ps1`、`measure-di-research.py` 记录独立适配和采集。只有所影响的 `near_mesh_light_occlusion` 以 Vulkan release 重跑，未一般化到运动、玻璃或其他场景。
+
+Orion Junkins、Markus Kettunen、Daqi Lin、Ravi Ramamoorthi、Chris Wyman（HPG 2026）的《Compatibility-Guided Neighbor Selection for ReSTIR》与 NVIDIA RTXDI PT 文档用于核对几何评分、参数和选择顺序。Rohan Sawhney、Daqi Lin、Markus Kettunen、Benedikt Bitterli、Ravi Ramamoorthi、Chris Wyman、Matt Pharr（TOG 2024）的《Decorrelating ReSTIR Samplers via MCMC Mutations》§3–4 用于核对变异时点、Metropolis–Hastings 接受及权重转换。两项均独立适配现有 Tileink 储样，没有移植论文仓库代码。 [相容邻居论文与作者](https://orion-junkins.github.io/CGNS/) · [RTXDI PT 说明](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirPT.md) · [储样变异论文](https://research.nvidia.com/labs/prl/publication/sawhney2024decorrelating/)
+
 ## 离屏原型归档
 
 [源代码补丁](hybrid-ray-reconstruction.patch)保存测过的混合 RR、旧引导对照、命中距离桥接、DI 复用扰动及受控采集入口。在含本报告的干净检出中执行 `git apply --check docs/native/experiments/hybrid-ray-reconstruction.patch` 后，可在独立副本应用补丁。用本机可选的 DLSS SDK 按 `build/rr/CMakeLists.txt` 构建 RR 桥接库，将 `TILEINK_DLSS_RR` 指到该库的绝对路径，`TILEINK_RTXDI_INCLUDE` 指到独立安装的 RTXDI 头文件目录。SDK 和逐帧采集产物留在本地。

@@ -52,26 +52,21 @@ struct Api {
 }
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
-fn load() -> Option<Api> {
-    let (name, key) = ("tileink_sr", "TILEINK_DLSS_SR");
-    let path = match std::env::var_os(key) {
-        Some(path) => std::path::PathBuf::from(path),
-        None => std::env::current_exe()
-            .ok()?
-            .parent()?
-            .join(libloading::library_filename(name)),
-    };
+static NGX: std::sync::OnceLock<Option<Api>> = std::sync::OnceLock::new();
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn load_at(path: &std::path::Path) -> Option<Api> {
     if !path.is_absolute() || !path.is_file() {
         return None;
     }
     // SAFETY: trusted application-specified bridge. The ABI is pinned by
     // build/dlss/abi.h. No library or runtime is loaded from the working directory.
     unsafe {
-        let lib = libloading::Library::new(&path)
+        let lib = libloading::Library::new(path)
             .map_err(|e| eprintln!("{}: {e}", path.display()))
             .ok()?;
         let version = lib
-            .get::<unsafe extern "C" fn() -> u32>(format!("{name}_version").as_bytes())
+            .get::<unsafe extern "C" fn() -> u32>(b"tileink_sr_version")
             .ok()?;
         if version() != 3 {
             return None;
@@ -84,8 +79,8 @@ fn load() -> Option<Api> {
                 *lib.get(b"tileink_dlss_features").ok()?,
                 *lib.get(b"tileink_dlss_size").ok()?,
             ),
-            record: *lib.get(format!("{name}_record").as_bytes()).ok()?,
-            destroy: *lib.get(format!("{name}_destroy").as_bytes()).ok()?,
+            record: *lib.get(b"tileink_sr_record").ok()?,
+            destroy: *lib.get(b"tileink_sr_destroy").ok()?,
             _library: lib,
         })
     }
@@ -93,9 +88,17 @@ fn load() -> Option<Api> {
 fn api() -> Option<&'static Api> {
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     {
-        use std::sync::OnceLock;
-        static NGX: OnceLock<Option<Api>> = OnceLock::new();
-        NGX.get_or_init(load).as_ref()
+        NGX.get_or_init(|| {
+            let path = match std::env::var_os("TILEINK_DLSS_SR") {
+                Some(path) => std::path::PathBuf::from(path),
+                None => std::env::current_exe()
+                    .ok()?
+                    .parent()?
+                    .join(libloading::library_filename("tileink_sr")),
+            };
+            load_at(&path)
+        })
+        .as_ref()
     }
     #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
     {
@@ -118,6 +121,21 @@ impl Drop for Runtime {
     }
 }
 impl crate::NativeContext {
+    /// Load a host-selected DLSS Super Resolution bridge before the first probe.
+    /// The `TILEINK_DLSS_SR` override takes priority when set.
+    ///
+    /// # Safety
+    /// The host must trust this absolute path and its dependent libraries.
+    /// The bridge must implement the ABI in `build/dlss/abi.h`.
+    #[must_use]
+    #[cfg(any(feature = "dx12", feature = "vulkan"))]
+    pub unsafe fn preload_dlss_super_resolution(path: &std::path::Path) -> bool {
+        if std::env::var_os("TILEINK_DLSS_SR").is_some() || NGX.get().is_some() {
+            return false;
+        }
+        load_at(path).is_some_and(|api| NGX.set(Some(api)).is_ok())
+    }
+
     /// Availability is probed once on this logical device. Each viewport
     /// gets an independent upscaler and history at its actual resolution.
     #[must_use]

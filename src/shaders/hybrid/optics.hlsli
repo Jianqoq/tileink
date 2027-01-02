@@ -1,3 +1,13 @@
+#if HY_DEFER_MATTE || HY_FINISH_MATTE
+#define HY_MATTE_BASE (HY_IR_BASE+HY_REUSE_SLOTS*HY_IR_STRIDE+36u)
+#define HY_MATTE_BYTES 112u
+#define HY_MATTE_CAPACITY TI_RAW(5u).x
+// The front counter of the rear receiver list is unused. This path also
+// runs only with filtering off, so it cannot overlap a receiver dispatch.
+#define HY_MATTE_COUNT 0u
+#endif
+
+#if !HY_FINISH_MATTE
 #if HY_SAMPLES && !HY_SOFTWARE
 // When radiance is cheap to recover at a world hit, marching the whole
 // depth buffer before also tracing the ray can cost more than the reuse.
@@ -127,6 +137,34 @@ float hy_survival(HySurface next,float3 beta) {
 bool hy_split_glass(HySurface m) {
     return (m.boundary&2u)!=0u && m.transmit>0 && m.metal<1 && hy_trace_specular(m);
 }
+#if HY_DEFER_MATTE
+// Keep the two diffuse segments, but group their execution after the
+// interface walk. See Laine et al. and the lamp-town wavefront experiment.
+bool hy_defer_matte(uint2 p,TiHit h,HySurface m,float3 v,uint layers,
+                    float3 beta,float3 direct,float3 partial) {
+#if defined(__spirv__)
+    // The optical walker reaches this point under divergent control flow.
+    // Reserve per invocation without relying on subgroup reconvergence.
+    uint index;
+    next_queue.InterlockedAdd(HY_MATTE_COUNT,1u,index);
+#else
+    uint count=WaveActiveCountBits(true),rank=WavePrefixCountBits(true),start=0;
+    if(WaveIsFirstLane())next_queue.InterlockedAdd(HY_MATTE_COUNT,count,start);
+    uint index=WaveReadLaneFirst(start)+rank;
+#endif
+    if(index>=HY_MATTE_CAPACITY)return false;
+    uint offset=HY_MATTE_BASE+index*HY_MATTE_BYTES;
+    next_queue.Store4(offset,uint4(asuint(h.position),h.obj));
+    next_queue.Store4(offset+16u,uint4(asuint(m.g),h.prim));
+    next_queue.Store4(offset+32u,uint4(asuint(m.n),p.x+p.y*HY_SIZE.x));
+    next_queue.Store4(offset+48u,asuint(float4(hy_diffuse(m),partial.x)));
+    float3 matte=hy_matte_weight(m,saturate(dot(m.n,v)));
+    next_queue.Store4(offset+64u,asuint(float4(matte,partial.y)));
+    next_queue.Store4(offset+80u,asuint(float4(beta,partial.z)));
+    next_queue.Store4(offset+96u,uint4(asuint(direct),layers));
+    return true;
+}
+#endif
 float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool transmit,bool joint,bool sampledSheet,
                  bool rearOwned,uint route,inout uint pending,out float3 sharp,
                  inout uint seed,out float distance,out float source,out float2 link,out float2 receiverResponse
@@ -189,6 +227,7 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
     // ray cannot cycle forever (D90).
     uint maxStep=HY_OPTICAL_BOUNCES-1u;
     uint crossed=0;
+    bool openRefraction=transmit && (m.boundary&6u)==6u;
     bool refracted=transmit && (m.boundary&6u)==2u;
     bool mayReflectAfterSolid=refracted && m.rough<0.001f;
     bool reflectNext=false;
@@ -538,11 +577,28 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
         }
         // A curved receiver seen directly behind the sheet cannot use a
         // piecewise constant world-cell mean without showing cell edges.
-        if(glossy || address!=0u || matte){
+        // An open interface does not enter the closed-medium branch. When
+        // there are no receiver reuse slots, shade the rear diffuse hit locally.
+        // Keep its direct-light proposal, including the visible-emitter split.
+        bool rearMatte=openRefraction && HY_REUSE_SLOTS==0u && TI_RAW(0u).w!=0u &&
+            through && crossed>0u && !enclosed && !knownDiffuse && !glossy && !follow &&
+            media.depth==0u && m.transmit==0 && m.back==0 && any(hy_diffuse(m)>0);
+#if HY_DEFER_MATTE
+        bool oneRoute=true;
+#if HY_SPLIT_GLASS
+        oneRoute=pending==0u;
+#endif
+        // The terminal receiver owns the raw transmission pixel. Leave
+        // side routes, resolved links and the reflected lobe in this walk.
+        if(rearMatte && transmit && route==0u && oneRoute && !reuse &&
+           !solidReflection && !traceEmitters && address==0u &&
+           hy_defer_matte(p,h,m,v,maxCross-crossed,beta,direct,result))return 0;
+#endif
+        if(glossy || address!=0u || matte || rearMatte){
             uint extra=hy_seed(p,glossy?0x925c893fu:0x936a870cu);
             bool sampled;
             float3 indirect;
-            uint mode=glossy?HY_GLOSSY:(matte?HY_TRANSMITTED_MATTE:HY_MATTE);
+            uint mode=glossy?HY_GLOSSY:((matte || rearMatte)?HY_TRANSMITTED_MATTE:HY_MATTE);
             if(traceEmitters)mode=HY_VISIBLE_EMITTERS;
             if(terminal)mode=HY_SPECULAR_LIGHT;
             if(mixedReflection)mode=HY_REFLECTED_MIXED;
@@ -763,6 +819,33 @@ void hy_shade(uint2 p,bool spec,bool glass,bool joint,bool sampledSheet) {
     // path uses the spare channel for the diffuse fraction.
     else if(glass)TI_STORE(p,float4(t,combined?diffuseFraction:0));
 }
+#endif
+#if HY_FINISH_MATTE
+void hy_optics(uint2 launch) {
+    uint index=hy_task_index(launch);
+    if(index>=min(next_queue.Load(HY_MATTE_COUNT),HY_MATTE_CAPACITY))return;
+    uint offset=HY_MATTE_BASE+index*HY_MATTE_BYTES;
+    uint4 a=next_queue.Load4(offset),b=next_queue.Load4(offset+16u);
+    uint4 c=next_queue.Load4(offset+32u),d=next_queue.Load4(offset+96u);
+    float4 albedo=asfloat(next_queue.Load4(offset+48u));
+    float4 matte=asfloat(next_queue.Load4(offset+64u));
+    float4 beta=asfloat(next_queue.Load4(offset+80u));
+    uint2 p=hy_coord(c.w);
+    TiHit h=(TiHit)0;
+    h.position=asfloat(a.xyz);h.normal=asfloat(b.xyz);h.obj=a.w;h.prim=b.w;
+    HySurface m=(HySurface)0;
+    m.g=h.normal;m.n=asfloat(c.xyz);m.eta=1.f;m.live=1;
+    bool sampled;
+    float3 indirect;
+    float distance;
+    float3 extra=hy_extend(h,m,0,hy_seed(p,0x936a870cu),HY_TRANSMITTED_MATTE,d.w,
+                          sampled,indirect,distance,p,0,~0u,albedo.xyz,matte.xyz);
+    float3 direct=asfloat(d.xyz)+extra;
+    float3 partial=float3(albedo.w,matte.w,beta.w);
+    partial+=beta.xyz*direct;
+    TI_STORE(p,float4(hy_clean(partial),0));
+}
+#else
 void hy_optics(uint2 launch) {
     uint index=hy_task_index(launch);
 #if HY_CONTINUE
@@ -782,3 +865,4 @@ void hy_optics(uint2 launch) {
     hy_shade(p,resume||(item&HY_SPEC)!=0u,(item&HY_GLASS)!=0u,resume,(item&HY_SAMPLED_SHEET)!=0u);
 #endif
 }
+#endif

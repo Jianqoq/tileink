@@ -40,9 +40,9 @@ bool ti_path_material(inout TiHit hit,float3 view,float diameter,inout TiFootpri
     dn[0]=dn[1]=0;
     [unroll]for(uint i=0;i<16;i++)m[i]=0;
     uint row=objects.Load(88+80*hit.obj);
-#if !(TI_TERMINAL_VISIBILITY && (TI_LINEAR_PAGE))
+#if !(TI_TERMINAL_VISIBILITY && TI_LINEAR_PAGE) && !TI_BOUND_MATERIAL_ROWS
     // QueryCache validates every index. Terminal visibility also proves
-    // the bound palette covers the scene, including indirect hits.
+    // the bound palette covers the scene, as does the hybrid frame proof.
     if(row>=TI_ROWS(0).y){
         uv=0;
         return false;

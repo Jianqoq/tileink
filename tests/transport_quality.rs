@@ -576,13 +576,23 @@ fn capture(
     if cfg!(feature = "quality-hybrid") {
         let mut renderer = hybrid::Renderer::new(ctx);
         renderer.set_environment(environment.clone())?;
+        let raw = std::env::var_os("TILEINK_QUALITY_HYBRID_RAW").is_some();
+        let denoiser = if raw {
+            hybrid::Denoiser::Off
+        } else {
+            hybrid::Denoiser::Nrd
+        };
         let mut cfg = hybrid::Settings {
             intersection: hybrid::Intersection::Hardware,
             environment: case.sky,
-            shadows: hybrid::Denoiser::Nrd,
-            specular: hybrid::Denoiser::Nrd,
-            diffuse: hybrid::Denoiser::Nrd,
-            anti_aliasing: hybrid::AntiAliasing::SuperResolution(SuperResolution::Dlaa),
+            shadows: denoiser,
+            specular: denoiser,
+            diffuse: denoiser,
+            anti_aliasing: if raw {
+                hybrid::AntiAliasing::Off
+            } else {
+                hybrid::AntiAliasing::SuperResolution(SuperResolution::Dlaa)
+            },
             ..Default::default()
         };
         let gi = std::env::var("TILEINK_QUALITY_GI").unwrap_or_else(|_| "orca-sharc".into());
@@ -601,6 +611,11 @@ fn capture(
                 "hybrid-nrc"
             }
             _ => return Err(format!("Unknown snapshot GI mode {gi:?}").into()),
+        };
+        let output = if raw {
+            format!("{output}-raw")
+        } else {
+            output.to_owned()
         };
         if let Some(r) = &mut cfg.reflections {
             r.max_optical_bounces = std::num::NonZeroU32::new(BOUNCES);
@@ -641,13 +656,16 @@ fn capture(
         }
         let has_mesh_light = case.objects.iter().any(|o| matches!(o.kind, Kind::Emit));
         if active.anti_aliasing != cfg.anti_aliasing
-            || active.specular != hybrid::Denoiser::Nrd
-            || (has_mesh_light && active.diffuse != hybrid::Denoiser::Nrd)
+            || active.specular != denoiser
+            || ((has_mesh_light || raw) && active.diffuse != denoiser)
+            || (raw && active.shadows != denoiser)
         {
-            return Err(format!("Missing NRD or DLAA bridge: {active:?}").into());
+            return Err(
+                format!("Requested denoising or antialiasing not active: {active:?}").into(),
+            );
         }
         if case.lod_switch.is_none() {
-            save(output, renderer.linear().ok_or("No hybrid output")?)?;
+            save(&output, renderer.linear().ok_or("No hybrid output")?)?;
         }
         if let Some((root, count)) = still {
             let dir = root.join(case.name).join(format!("{API}.{output}"));

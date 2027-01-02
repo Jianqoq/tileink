@@ -1629,6 +1629,635 @@ Tileink 配对帧率约 242 → 254 GPU FPS，Falcor 约 265 GPU FPS。两轮配
 
 另在最终着色调度上重测小灯表融合，用同一 Falcor 配对检查阶段收益能否进一步缩小全帧差。灯表准备从约 0.021 降到 0.010 ms。Tileink 整帧均值 / P95 为 3.908 / 4.292 → 3.799 / 4.106 ms，Falcor 的同组值为 3.800 / 4.104、3.810 / 4.083 ms。融合在两轮对 Tileink 的均值变化分别为 −0.235 和 +0.018 ms，阶段外波动明显。Tileink 各档 PNG 完全相同。融合未进入这次提交，后续评估仍以灯表阶段收益和灯数边界为准。原始配对数据在 `tileink-late-light-build/matched`。
 
+## 启用闭盒捷径后的整帧对照
+
+Tileink 新版为已推送的 `94b54a25d`，旧版为 `e54c8ccc1`。DX12 两个闭盒判定测试与相关三个程序化场景通过。六张原生 1080p 的 1／4 SPP 原始快照与验证过的基线逐字节相同。独立统计确认两套 DX12 程序均加载 Agility 620 并自动选择 DXC 1.8.2502.8。RTX 4090 驱动 621.47。Bistro 和小房间使用 1080p、1 SPP 和六次反弹，每块先预热 60 帧，之后计 120 个 GPU 帧。原始档保持五候选与 MIS，关闭轮盘、SER、重建和累积。常用档为 RR F 和轮盘，轮盘阈值 0.25。
+
+| 小房间，GPU 平均 / P95 ms | Tileink 关闭闭盒捷径 | Tileink 开启闭盒捷径 | Falcor 五候选 |
+| --- | ---: | ---: | ---: |
+| 空窗 | | 4.403 / 4.723 | 3.382 / 3.737 |
+| 理想玻璃，粗糙度 0 | 3.720 / 4.109 | 3.625 / 4.008 | 2.909 / 3.204 |
+| 粗玻璃，粗糙度 0.20 | 3.856 / 4.143 | 3.779 / 4.023 | 3.826 / 4.188 |
+
+两种玻璃各跑两轮反序，其前后 PNG 分别逐字节相同。空窗沿用无闭合介质的队列，原始 1 SPP 固定场景的玻璃单次 RayGen 省去了续段队列。空窗和玻璃档的整帧差因此包含调度差异。Falcor 空窗、理想玻璃、粗玻璃的平均阴影查询分别约为每像素 4.37、3.46、4.97 条，续追分别约为 4.74、5.36、5.36 条。粗玻璃条件下两套程序处于同一速度档。理想玻璃和空窗仍存在可测的差距。
+
+| Bistro DX12，全帧 GPU | 平均 ms | P95 ms | 等效 FPS |
+| --- | ---: | ---: | ---: |
+| Tileink 旧版，原始全路径 | 27.655 | 28.597 | 36.16 |
+| Tileink 新版，原始全路径 | 26.121 | 28.047 | 38.28 |
+| Tileink 旧版，RR F 与轮盘 | 10.995 | 11.629 | 90.95 |
+| Tileink 新版，RR F 与轮盘 | 10.926 | 11.571 | 91.53 |
+| Falcor 9.0，五候选 LightTileRIS | 93.598 | 96.641 | 10.68 |
+| Falcor 9.0，默认 LightBVH | 90.097 | 92.312 | 11.10 |
+
+Tileink Bistro 使用 7,386,522 个三角形和 191,446 个 OMM 三角形。Falcor 使用此前修正材质的同机位 glTF 导出，7,381,366 个实例化三角形，65 个点灯，649 张无压缩纹理，驱动 SDK 为随附的 Agility 717。两边使用各自的贴图表示、裁切与解析灯模型。Falcor 的五候选和默认灯采样都启用 MIS，使用独立硬件首交、MinimalPayload、关闭 SER、重建、累积与轮盘。场景内存约 15,016 MiB，Tileink 原始档的 GPU 使用量峰值约 4,218 MiB。两个显存指标的口径不同。Falcor 五候选的 `tracePass` 约 92.916 ms。Tileink 新版常用档 `Ray transport` 约 8.333 ms，`RTXPT Ray Reconstruction` 为 2.569 ms。`Ray transport` 内的计时标记包含 `sampling_step`。闭盒捷径只对几何证明成立的原始路径生效，常用档的 0.069 ms 变化是单次配对结果。 [Bistro glTF 输入和材质恢复](hybrid-render-graph.md#falcor-实际运行)
+
+Bistro 第一次启动旧版时缺少其独立构建目录内的自动 DXC 缓存，补齐相同的 DXC 后重测。第一次生成 Falcor 脚本时命令行引号转义失败，改用脚本文件后完成。数据保存在 `tileink-glass-release`，分为 `bistro`、`falcor`、`tileink-room`。
+
+### 灯桥镇同机位有玻璃和空窗
+
+Vulkan 客户端，RTX 4090／621.47，原生 1920 × 1080。用 `94b54a25d` 的渲染核心构建 Lumenfold。JNI 绑定另外使用同一工作区已有的 SDK 加载适配，包含 RTXDI 头路径和 NRD／DLSS 预加载。长路径首次使 DXC 无法打开着色器临时文件，换短构建目录后完成。用两套独立的存档副本保留相同光源、相机轨迹、折射后场景和资源包。空窗组只移除 `x=12` 的 34 块玻璃窗格。靠近段每组 174 帧，远处 114 帧。采样排除截图及之后五帧。混合组日志确认 ReSTIR DI + ReSTIR GI、SIGMA、漫射与镜面 REBLUR、DLAA，自适应关闭。全路径组日志确认 1 SPP、6 跳、RayGen、RR F。表中测的是客户端帧间隔。
+
+| 同一机位 | 空窗 FPS / P95 ms | 有玻璃 FPS / P95 ms | 有玻璃增加的平均帧时 ms |
+| --- | ---: | ---: | ---: |
+| 混合，贴窗 | 96.682 / 11.603 | 47.967 / 21.818 | 10.505 |
+| 混合，远处 | 101.596 / 10.635 | 65.774 / 17.568 | 5.361 |
+| 全路径，贴窗 | 135.896 / 8.230 | 100.971 / 10.710 | 2.545 |
+| 全路径，远处 | 137.168 / 7.969 | 118.397 / 9.256 | 1.156 |
+
+两个窗前配置的玻璃开销仍不同。本轮的帧时差包含所有渲染阶段和游戏客户端开销。近窗混合光追的阶段归因沿用此前的单项消融证据，本轮未另拆玻璃接收面、光学和重建耗时。客户端日志和截图分别在 `tileink-glass-release/minecraft` 和 `mc`。 [灯桥镇近窗阶段消融](lumenfold-hybrid-noise.md#近窗接收面照明的成本拆分)
+
+### 灯桥镇同场景的 Falcor Vulkan 回放
+
+从上述两份灯桥镇存档的第 601 帧导出实际网格、纹理图集、材质和灯光。两个快照的相机矩阵与视野一致，空窗组少了 34 块前窗玻璃。Falcor 9.0（`759aad033`）通过独立的 glTF 转换器导入地形和方块。恢复自发光强度、Alpha 裁切阈值、薄玻璃透射、IOR 和粗糙度，前窗材质粗糙度为 0.04。导入时保留独立材质以解决 Vulkan 的材质合并校验失败。 [Khronos glTF 2.0](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) · [KHR_materials_transmission](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_transmission) · [Falcor 9.0 PathTracer](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/docs/usage/path-tracer.md)
+
+第一次导入完整快照时，玩家头部在 Falcor 中挡住了相机。Lumenfold 对首交和次级光线使用不同的角色可见性掩码，回放导入给角色使用默认实例掩码。该轮画面无效。正式计时从两边的快照各移除相同的 168 个角色与第一人称网格三角形，核对导入后三角形数量和两种窗户的最终 PNG。
+
+同一 RTX 4090／621.47，Vulkan，原生 1080p、1 SPP、最多 6 次表面反弹、五个直接光候选及 MIS。双方关闭 RR、NRD、DLAA、轮盘和累积，预热 60 帧后分别统计 120 帧。Falcor 使用硬件首交与 MinimalPayload RayGen，临时试验插件沿用小房间的五候选 LightTileRIS 方案。Tileink `94b54a25d` 的这条 Vulkan 原始路径选择 Compute 队列，走六次 `sampling_step`。Falcor 计 `onFrameRender` 的 GPU 时间，Tileink 计整帧 GPU 提交。两边各用自己的 BSDF、可见性和发光面提议，glTF 只映射共有的材质属性。这组数据用于对照静态场景的原始路径开销。
+
+| 灯桥镇贴窗 | 实例化三角形 | Falcor 平均 / P95 ms | Falcor GPU FPS | Tileink 平均 / P95 ms | Tileink GPU FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 有玻璃 | 614,316 | 7.787 / 8.180 | 128.42 | 19.471 / 20.121 | 51.36 |
+| 空窗 | 613,418 | 7.847 / 8.229 | 127.44 | 19.896 / 20.621 | 50.26 |
+
+Falcor 的有玻璃首交较空窗多 0.071 ms，`tracePass` 少 0.134 ms。另取三帧单独统计光线，平均每像素的续追从空窗 4.46 条增至 4.97 条，阴影查询从 2.39 条减至 2.01 条，总数从 6.85 条变为 6.99 条。整帧均值只差 0.060 ms。本次计时没有观察到 Falcor 的近窗掉帧。Tileink 的六次 `sampling_step` 在两组分别合计 18.997 ms 和 19.434 ms，主要差额位于光线续追阶段。两套实现的采样和调度都不同，这次横向计时无法单独归因给阴影、求交或着色。
+
+原始数据位于 `tileink-glass-release/minecraft`。Falcor 的 `falcor-terrain-vulkan/{glass,open}` 包含整帧与逐阶段记录、独立的光线计数和最终 PNG。Tileink 的 `tileink-terrain-{glass,open}` 及同名日志包含 PNG、线性输出和逐阶段计时。Falcor 的场景资源统计约 89.6 MiB，Tileink 的设备使用量快照为 633 MiB，两项来自不同计数口径。试验后恢复 Falcor 的临时插件和着色器，核对 `PathTracer.dll` 的哈希与运行前一致。
+
+### Vulkan 原始纹理路径的自动 RayGen
+
+沿用灯桥镇同机位、有玻璃与空窗的两份静态快照。Tileink 基线为 `94b54a25d`。此前已测 DX12 无贴图介质的单次 RayGen，这轮验证带纹理图集、Alpha 裁切、自发光网格和光学材质程序的 Vulkan 路径。Khronos 的 Vulkan 指南区分了 RayGen 中的内联 RayQuery 与通过独立命中着色器的光追管线。Falcor MinimalPayload 使用后者。Tileink 继续用自己的内联求交和灯光采样，在原有调度器上试验保持整条路径在单次派发内，另测单次 Compute 和保留队列的 RayGen。 [Khronos Vulkan Guide](https://docs.vulkan.org/guide/latest/extensions/ray_tracing.html) · [Juha Sjoholm，NVIDIA，2022](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Falcor 9.0 PathTracer](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/docs/usage/path-tracer.md)
+
+| Vulkan 贴窗，GPU 平均 / P95 ms | 有玻璃 | 空窗 |
+| --- | ---: | ---: |
+| 原 Compute 队列 | 19.439 / 20.066 | 19.895 / 20.631 |
+| 单次 Compute | 19.831 / 20.308 | 21.006 / 21.581 |
+| 单次 RayGen | 14.707 / 15.267 | 15.438 / 16.149 |
+| 同单次 RayGen 特化的 Compute | 20.018 / 20.627 | |
+| 保留切段队列的 RayGen | 15.982 / 17.008 | |
+| 正式选择逻辑，显式 Compute | 19.642 / 20.904 | 20.194 / 21.446 |
+| 正式选择逻辑，自动取 RayGen | 14.626 / 15.127 | 15.523 / 16.193 |
+
+同一 RTX 4090／621.47，每组 60 帧预热与 120 帧计时，1080p、1 SPP、6 跳、五候选和 MIS。关闭降噪、轮盘、薄片直射和累积，预算固定。正式选择逻辑使贴窗从 50.91 到 68.37 GPU FPS，空窗从 49.52 到 64.42 GPU FPS。按同一快照之前的 Falcor 原始 Vulkan 计时，贴窗仍差 6.84 ms。设备使用量快照由 633 增到 667 MiB。独立原型的带队列 RayGen 使用 801 MiB，未保留。
+
+第一次接入自动选择沿用了 DX12 的无自定义材质程序限制，日志显示两档都回到了 Compute。正式选路对 Vulkan 保留原有程序、贴图和 Alpha 查询，去掉这个只用于 DX12 特化的限制。选路仍要求单样本、固定预算、单图集页、NEE-AT、无体积散射，设备支持 RayGen 派发。显式 Compute、4 SPP 和有独立重建引导的路径沿用各自的调度。RayGen 的图像噪声分布有变化，贴窗原型的线性 RGB 全图均值变化各通道均小于 0.05%，不能据单帧均值判断局部时序质量。正式回放资料在 `tileink-glass-release/minecraft/dispatch-verified-*`。
+
+Vulkan Release 单线程选路测试通过。原工作目录的 Cargo 文件扫描遇到拒绝访问，在同一提交和生产改动的隔离目录完成测试及 Release Clippy。Clippy 报告 23 条警告。正式回放确认两档自动使用 RayGen、两档的显式 Compute 请求生效、4 SPP 回到 Compute。
+
+### Falcor NRD 的灯桥镇纹理和玻璃边噪点
+
+Falcor 9.0 自带的 NRD 插件只在 DX12 注册，所载 NRD.dll 文件版本为 3.1.0.0。沿用上面的地形、相机和灯光，基于 `PathTracerNRD.py` 将原始路径和官方 NRD 输出拆开计时。五候选、MIS、原生 1080p、1 SPP、六次表面反弹，固定设置，关轮盘、累积、SER、RR 与 DLAA。主漫反射／镜面用 REBLUR，官方的 delta 反射与透射各用 RELAX。该版 `PackRadiance` 的打包返回值原来被丢弃，试验写回检查过有效性的 RGB 与归一化距离。其旧版 REBLUR 的 RGB 解包函数返回原值。第一次试验拼装时缺少 SDK 头文件要求的两个预处理选项，编译失败，修正后复测。 [Falcor 9.0 NRD 图](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/scripts/PathTracerNRD.py) · [NVIDIA NRD 的引导与主表面替换](https://github.com/NVIDIA-RTX/NRD#interaction-with-primary-surface-replacements)
+
+导出的 glTF 已指定最近邻，Falcor 材质实际仍选用线性默认采样。回放在导入后的材质上绑定最近邻、零级 Clamp 采样器，木纹和书脊像素边缘恢复。首次 C++ 挂接误用了场景接口指针，改为调用具体场景的材质访问器后完成。重复计时的主要目的为验证修复有无改变工作量，两组玻璃图的比例和灯位置以场景相机记录为准。
+
+| Falcor DX12，GPU 平均 / P95 ms | 有玻璃 | 空窗 |
+| --- | ---: | ---: |
+| NRD，导入默认采样器 | 10.142 / 10.388 | 9.490 / 9.864 |
+| NRD，恢复最近邻 | 10.089 / 10.395 | 9.746 / 10.027 |
+
+试验将满足 Falcor 现有镜面粗糙度分类的薄片透射分到窗后接收面引导，保持主照明 BSDF 和反射采样。窗框底边噪点仍明显。再用同机位四帧的图层做消融，底边 `x=160..1419, y=1030..1064` 的相邻帧显示亮度平均绝对变化为反射 33.11／255、透射 6.19／255、残余 0.42／255。分层单独显示经过色调映射，不能把这些显示域数字相加。线性图显示未滤波的 delta 反射自发光相邻帧变化为 0.09874，乘过反射率的 RELAX 反射为 0.00736，普通 REBLUR 镜面为 0.00037。噪声主要来自玻璃反射路径命中灯面的自发光绕过了 NRD。分层导出用于定位信号，额外输出的帧不计入性能表。PNG、EXR 与统计在本机 `tileink-glass-release/minecraft/falcor-terrain-nrd-*`。
+
+反射试验保留相机首交的自发光，在 Resolve 中保留实际 delta 反射路径命中的自发光，将其与反射辐射和真实命中距离交给既有 NRD，合成时取消额外叠加的引导射线自发光。没有额外光线或修改滤波参数。窗框底边的连续密集颗粒明显减少，局部仍有噪声。全帧平均／P95 为有玻璃 10.118／10.381 ms，空窗 9.615／9.873 ms。运行后恢复 Falcor 插件和着色器。
+
+Tileink 用相同场景快照离屏创建 DX12 设备，启动核对实际加载 Agility 620。固定 ReSTIR DI 五候选、ReSTIR GI 两段、最多 6 次光学事件、反射粗糙度 0.80，漫射和镜面使用现有 NRD REBLUR。关闭自动画质、RR、DLAA 与动态曝光，太阳用硬阴影。首次给 ReSTIR GI 配置 6 超过混合管线允许的 4 段，拒绝启动。修正后先核对有效降噪配置；硬方向光本来无需 SIGMA，最终显式关闭该阴影降噪。两边都用原生 1080p、相同机位和资源导出，但 Falcor 跑全路径加旧版 NRD，Tileink 跑混合光追加自己的 NRD，计时只用于判断这两套实配在该玻璃上各自的帧时增量。Falcor 的 glTF 材质没有 Lumenfold 自定义水和光学程序。
+
+| DX12 固定设置，GPU 平均 / P95 ms | 有玻璃 | 空窗 | 有玻璃增加的平均帧时 |
+| --- | ---: | ---: | ---: |
+| Falcor 反射自发光走 NRD | 10.118 / 10.381 | 9.615 / 9.873 | 0.503 ms |
+| Tileink 混合，漫射及镜面 REBLUR | 15.112 / 15.543 | 8.263 / 8.666 | 6.849 ms |
+
+Tileink 有窗和空窗分别为 66.17 与 121.02 GPU FPS，两档的设备使用量快照均为 2,159 MiB。日志和图片位于 `tileink-glass-release/minecraft/tileink-hybrid-nrd-dx12-*`。
+
+### Falcor 窗底天空倒影的能量检查
+
+沿用 Falcor 9.0、DX12、RTX 4090、灯桥镇同一静态 1080p 机位、五个灯候选和六次反弹。固定 1 SPP，关闭 RR、DLAA、轮盘和 SER。用同一 Falcor 场景的 520 SPP 累积图确认窗底蓝灰色是实际反光。诊断图额外累积 288 帧的原始路径、未降噪分层重组和降噪输出，用于统计线性亮度。试验架构和 Falcor 自带 NRD 3.1 的有效视深约定保留在该版本随附 `NRDSettings.h` 及官方示例。分层统计参考 Alexey Panteleev 对主表面替换与分信号重建的说明，以及 NVIDIA NRD 的材质解调与命中距离约定。 [Falcor 官方 NRD 示例图](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/scripts/PathTracerNRD.py) · [Panteleev，2020](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [NVIDIA NRD 集成说明](https://github.com/NVIDIA-RTX/NRD#interaction-with-primary-surface-replacements)
+
+同时把实际透射路径的发光送进既有 NRD，窗底四帧平均相邻显示亮度变化从 7.43 到 7.31（8 位刻度），差异很小。只把 Falcor 的相机抖动从归一化坐标转成 NRD 约定的像素单位，静态窗底的线性均值也几乎不变。诊断图初次导出在撤销已标记输出后仍尝试读取先前的输出，保留了首张完整帧。随后的单帧导出完成。
+
+窗底线性亮度区域为 `x=160..1419, y=1030..1064`。上一个候选把着色路径除以实际命中材质系数，合成时却乘了独立引导射线命中的材质系数。两条射线命中不同时，分层在送进 NRD 前已经丢了约三分之一的能量。用单位系数验证两个 delta 信号，窗底重组亮度与同帧原始路径一致。普通表面的材质解调不参与试验。
+
+| Falcor 窗底平均线性亮度 | 路径参考 | 分层重组，NRD 前 | NRD 后 |
+| --- | ---: | ---: | ---: |
+| 上一轮候选 | 0.1996 | 0.1315 | 0.1140 |
+| delta 使用单位系数 | 0.1996 | 0.1996 | 0.1232 |
+| 再向 NRD 提供有效的远处天空引导 | 0.1996 | 0.1996 | 0.1830 |
+
+在抓取的一帧中，使用单位系数后，窗底约 67% 的反射输入亮度落在 NRD 有效深度之外。反射引导的天空未命中分支原来使用 65504，有效范围是 10000。远处引导原型使同一帧中因超出范围而跳过的反射输入降到零，恢复了可见倒影。该原型仍有明显的蓝色散粒，单帧不能作为最终画质结果。此次试验仅在本地 Falcor 副本里工作，原始数据在 `tileink-glass-release/minecraft/falcor-terrain-nrd-energy-d3d12` 和 `falcor-terrain-nrd-sky-guide-d3d12`。
+
+复用已有引导射线，单独计算光滑薄片介质一次反射或透射后的天空发光的试验，窗底降噪前重组均值为 0.2939，高于同帧序列原始路径的 0.1996。均值校验未通过，未保留候选。数据位于 `falcor-terrain-nrd-exact-sky-d3d12`。降噪试验结束后恢复 Falcor 插件和着色器。
+
+### 灯桥镇关闭降噪和抗锯齿
+
+同一有窗和空窗快照、同机位、RTX 4090／621.47、DX12、原生 1920 × 1080。关闭 NRD、RR、DLAA、其他抗锯齿、自动曝光和自动画质。Falcor 与 Tileink 全路径使用 1 SPP、六次反弹、五个灯候选、MIS、无轮盘及居中首交。Falcor 的导入材质绑定最近邻采样，两边用自己的材质实现和显示曲线。Falcor 使用 MinimalPayload 和 Agility 717。Tileink 核对实际加载 Agility 620，当前环境的 DXC 路径指向 1.8.2502.8。这份带自定义材质的 DX12 快照自动选择 Compute。
+
+Tileink 混合管线固定 ReSTIR DI 五候选、ReSTIR GI 两段、最多六次光学事件和反射粗糙度上限 0.80。自动预算控制器未接入回放，三项自适应倍率都未启用。GI 储样复用是估计器的一部分。Falcor 全路径和 Tileink 混合路径的反弹预算含义不同。未改动加载器里的游戏设置。
+
+| 整帧 GPU 平均 / P95 ms | 有窗 | 空窗 |
+| --- | ---: | ---: |
+| Falcor 全路径，GPU 计时器预热后 | 6.229 / 6.702 | 6.203 / 6.533 |
+| Tileink 全路径 | 21.539 / 22.100 | 21.413 / 22.267 |
+| Tileink 混合光追 | 7.395 / 7.672 | 6.425 / 6.771 |
+
+Tileink 每组预热 60 帧、计时 120 帧。Falcor 首次启动计时器后读到约 35 ms 的启动尖峰，保留首轮有窗／空窗均值 7.036／6.635 ms。复测以相反场景顺序运行，预热场景和 GPU 计时器，120 个采集槽中有 119 条有效帧时。同一批的 Falcor RenderGraph 有窗／空窗均值为 6.056／6.033 ms。Tileink 的设备用量快照为全路径 598 MiB、混合光追 1,690 MiB。Falcor 的约 89.7 MiB 是场景资源统计，无法与整设备快照直接比较。
+
+原始 PNG 和 GPU 日志保存在 `tileink-glass-release/minecraft` 下的 `falcor-terrain-native-raw-*` 和 `tileink-*-native-raw-d3d12-*`。`town-native-raw-dx12-comparison.png` 使用首轮单帧和等像素局部。三个 1 SPP 输出都存在明显噪点。Falcor 的窗底蓝灰倒影和 Tileink 混合模式中较暗的窗后区域在原始管线已经有差异。临时回放首次编译用了错误的缓存类型导入，改用公开默认设置后编译完成。
+
+### 灯桥镇 Falcor 与 Tileink 混合光追对照
+
+用前述同机位快照在 DX12、RTX 4090／621.47、原生 1920 × 1080 重新测试有窗和空窗。Falcor 9.0 从 `RTXDIPass` 建了独立的实验图。首交后用原有的 RTXDI 储样算直接光。漫射额外生成一次几何候选，再在接收面用时空储样重新选样、复验遮挡。候选最多两段漫射，历史上限八、一个空间邻居、半径 12 像素。光学支路使用 Falcor 的材质实例，分别取样反射和透射，最多六次光学事件。此 GI 原型只支持当前测试的静态场景与固定相机，只有初始候选遵循完整的面积 PDF。邻域复用用选择后的可见性校验，结果可能有偏。RTXDI 本地灯四候选、天空一候选及方向光一候选对应 Tileink 的五候选加硬方向光。Tileink 用同一测试二进制重跑现有混合图，保持 ReSTIR GI 两段、最多六次光学事件和 0.80 反射粗糙度上限。两边都关闭抗锯齿和自动曝光，Tileink 关闭自动画质。这组对照覆盖类似的阶段预算，Falcor 的 GI 储样和光学求值由独立原型实现。 [Falcor 9.0 RTXDI 示例](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/scripts/RTXDI.py) · [NVIDIA RTXDI ReSTIR GI 说明](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [Ouyang、Liu、Kettunen、Pharr 与 Pantaleoni，2021](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing) · [Pharr、Jakob 与 Humphreys，薄片介质](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)
+
+| 关闭降噪，GPU 平均 / P95 ms | 有窗 | 空窗 |
+| --- | ---: | ---: |
+| Falcor 混合原型 | 4.152 / 4.512 | 4.080 / 4.366 |
+| Tileink 混合 | 7.447 / 7.868 | 6.529 / 6.868 |
+
+Falcor 场景和计时器预热后记录 119 个有效 GPU 帧。Tileink 预热 60 帧，记录 120 个 GPU 帧。Falcor 的候选阶段有窗／空窗约 1.357／1.684 ms，合并了光学追踪、漫射储样重建和直接光合成的阶段为 1.106／0.656 ms。Tileink 的独立光学阶段为 3.830／0.348 ms。阶段边界不同，只比较各自的有窗、空窗增量。两边都能看到穿过窗的灯和书架，Tileink 无降噪图的窗后下半部明显更暗，Falcor 在墙和窗边仍有可见颗粒及块状边缘。Falcor 使用附带 Agility 717，Tileink 实际加载 620，DXC 1.8.2502.8。隔离原型的补丁、脚本和 PNG 位于 `tileink-glass-release/minecraft`，图为 `town-hybrid-raw-dx12-comparison.png`。
+
+再用同样的静态快照加 NRD。Falcor 加载随附 NRD 3.1，前景漫射／镜面使用 REBLUR，透射有合法接收面时单独使用 RELAX。透射引导复用本帧光学追踪命中的法线与虚拟视深，没有额外追光。机位与场景都静止，因此这里的透射只验证零运动。没有有限接收面的天空透射直接合成。修复 REBLUR 打包函数返回值被丢弃，并在合成时屏蔽无效透射接收面。初次编译漏导入 Falcor 的八面体法线函数，补齐后两组通过。Tileink 加载现有 NRD 桥，漫射与镜面为 REBLUR，实际报告的抗锯齿与阴影降噪均为 Off。 [Falcor NRD 参考图](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/scripts/PathTracerNRD.py) · [NVIDIA NRD 主表面替换与重建引导](https://github.com/NVIDIA-RTX/NRD#interaction-with-primary-surface-replacements)
+
+| 开启 NRD，GPU 平均 / P95 ms | 有窗 | 空窗 |
+| --- | ---: | ---: |
+| Falcor 混合原型 | 5.793 / 6.109 | 5.399 / 5.792 |
+| Tileink 混合 | 15.167 / 15.684 | 8.136 / 8.500 |
+
+有窗时，Falcor 前景和透射 NRD 阶段合计约 1.44 ms。Tileink 的 `Hybrid optics / Transmission receivers` 单独约 6.71 ms，漫射、镜面滤波阶段合计约 1.12 ms。开启 NRD 同时改变了 Tileink 的窗后着色调度。没有单独统计各档的阴影射线与完整光路数量，不能从这组整帧差值推导纯滤波开销。Tileink 设备使用量快照由 1,690 MiB 到 2,159 MiB，Falcor 未采同口径显存。
+
+NRD 明显减少两边墙面和天花板的散粒。Falcor 的有窗图在窗缝附近出现明显亮带，窗底仍有蓝色颗粒。Tileink 的窗后照明比关闭 NRD 时明亮，玻璃边缘和高亮块周围仍有颗粒。`town-hybrid-nrd-dx12-comparison.png` 用两组 1080p 采集帧制作整图和原像素局部。Falcor 编译与回放后恢复原插件、源文件和运行时着色器。原型的静态接收面引导、两套降噪器版本及材质资产转换的差异仍影响画质和计时。
+
+#### 原始玻璃的反射资格和界面模型
+
+沿用上面的 DX12 有窗快照，关闭降噪、抗锯齿与自动画质。快照差分确认朝向摄像机的窗格有 `x=12.4375` 与 `x=12.5625` 的两层外向表面，间距为八分之一格。清玻璃透射率为 1、折射率为 1.5、粗糙度为 0.04。Lumenfold 原材质为有朝向的折射界面，光学着色依次处理两层。Falcor 原型导入对每个面都设置了 `thinSurface=True`，光滑透射支路直接沿入射方向继续。Falcor StandardBSDF 也把小于 0.08 的粗糙度按 delta 波瓣处理。两边的方向分布因此不同。 [Tileink 有朝向的折射界面](../../../src/shaders/sampling/scene/media.hlsli#L171) · [Falcor 材质属性与 delta 波瓣](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Rendering/Materials/StandardMaterialInstance.slang#L136) · [Pharr、Jakob 与 Humphreys，薄片介质](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)
+
+原型判断镜面支路时只读 `specularReflectionAlbedo`。Falcor 的这个字段是 `(1 − specularTransmission) × specular`，所以纯透射材质被原型拒绝，即使 BSDF 仍有菲涅尔反射波瓣。把纯玻璃支路的资格改成实际波瓣后，反射物体和窗底蓝灰倒影重新出现。再单独把窗格材质恢复成前后两面分别折射，窗边与书架方向发生可见变化。原始／恢复反射／恢复两面折射的整帧 GPU 平均与 P95 为 4.152／4.512、4.926／5.206、5.124／5.453 ms。额外成本含实际追踪原来漏掉的反射，原始 4.152 ms 工况的光路覆盖不完整。没有统计光线数量或移动情况。`town-hybrid-glass-interfaces-dx12.png` 含两版消融、Falcor 原样和 Tileink 原样。其余反光强度和窗后照明的匹配未验证。临时更改只针对 Falcor 原型，回放结束后恢复插件、源文件和着色器。
+
+#### 两面折射修正后的反射与透射分解
+
+RTX 4090 上沿用上节的 DX12 灯桥镇快照和原生 1080p 固定机位，保持 NRD、抗锯齿和自动画质关闭。Falcor 分别导出原型入口追踪的反射和透射，Tileink 使用两种原生光学诊断视图。比较在 Tileink 内部使用线性帧，同一帧序号下做前后差分。两套原型的合成、照明和资产转换仍有差异，跨渲染器的分层显示仅用于定位。
+
+Falcor 9.0 的 StandardBSDF 在启用 delta 波瓣时将 GGX α 小于 0.0064 的表面当作理想镜面。窗格粗糙度 0.04 对应 α = 0.0016。即使两面折射和菲涅耳波瓣资格已经修正，Falcor 原型仍将它按零粗糙度处理，Tileink 保留了非零散射。这个差异确定了两套材质的方向分布不同，尚未测定它能解释哪些特定倒影或亮度差异。 [NVIDIA GameWorks，Falcor 9.0 StandardBSDF](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Rendering/Materials/BSDFs/StandardBSDF.slang#L145-L164)
+
+Tileink 在这一配置没有创建窗后接收面复用槽。该快照的玻璃是有朝向的开放折射界面，窗后普通漫射表面因此也进不了封闭介质或薄片的后接收面间接光分支。隔离试验仅对这类窗后命中调用 Tileink 已有的漫射续追。初版还改变了部分灯面的直接光采样，未用于归因。最终对照保留窗后接收点原有的直接光取样，线性及显示反射层逐像素一致。右下窗后墙（`x=1460..1579, y=620..859`）合成线性平均亮度从 0.05377 增至 0.06051（约 13%）。实测定位到这块区域偏暗的一个来源，反射光路仍有差异。
+
+对照图为 `tileink-glass-release/minecraft/town-hybrid-glass-optical-split-dx12.png`。隔离构建的一次 DXC 临时路径过长，通过缩短构建中间路径重试，随后恢复测试副本的源码。未计性能、未跑 Vulkan 或移动轨迹、未采用隔离着色器。有关介质方向分布和理想界面的判断参考 Pharr、Jakob 与 Humphreys（2023）《Physically Based Rendering》第四版。 [Dielectric BSDF](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF) · [Specular Reflection and Transmission](https://pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission)
+
+#### Falcor 透射材质的低粗糙度与 Tileink 对齐
+
+在 Falcor 9.0 副本的 StandardBSDF 中，镜面透射材质从 Tileink 混合光追取同一约定。感知粗糙度低于 0.001 时用理想波瓣，其余以 `α = roughness²` 采样可见 GGX 法线。波瓣枚举、采样及粗糙度信息使用同一个结果，不透明标准材质保留 Falcor 原有的波瓣判定。低粗糙度的 GGX 法线分布用半角向量的切向分量计算，避免同一窄波瓣在单精度下因 `h.z` 舍入为 1 丢失宽度。用单精度算例核对 0、0.0009、0.001、0.0011、0.04、0.08 和 0.20。导入后在 Falcor 材质上核对了 0.04 的设定。 [Tileink 理想波瓣判定](../../../src/shaders/hybrid/common.hlsli#L235) · [Tileink 可见 GGX 采样](../../../src/shaders/hybrid/secondary_ray.hlsli#L10) · [Pharr、Jakob 与 Humphreys，2023，微表面粗糙度](https://pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory)
+
+先单改材质，保留原型着色用于消融。对齐版同时在 Falcor 混合原型中明确玻璃一次反射的光源归属。光学射线负责能直接命中的发光几何和天空，RTXDI 的镜面项负责解析灯，透射保留自身命中的自发光。这样切到连续波瓣后，第一段玻璃射线照常记录真实倒影，也不会再为同一几何灯的同一个玻璃镜面项重复加权。原型着色文件和回放脚本独立保留，退出时恢复 Falcor 原有的 RTXDI 插件和入口。Falcor 的三处材质着色器修改保留在本地副本，并同步到 Release 运行目录。Tileink 的渲染源码没有改动。
+
+RTX 4090，DX12，灯桥镇同一固定机位、原生 1080p，关降噪、抗锯齿和自动画质。各档 119 个有效 GPU 帧。旧版、仅材质、最终对齐的有窗 GPU 均值／P95 分别为 5.378／5.700、5.362／5.668、5.297／5.710 ms。最终空窗为 4.480／4.920 ms。短测没有发现有意义的实测开销差别。没有统计额外射线数。并排检查整图、反射和透射，倒影局部锐度和噪声发生变化，Tileink 左侧红白倒影与 Falcor 窗底蓝灰倒影的差别仍可见。此轮仅对齐玻璃波瓣规则和原型光源归属，未对齐两个引擎的具体命中、材质程序、灯光与后续间接光，亦未测试移动或 Vulkan。图为 `tileink-glass-release/minecraft/town-falcor-tileink-glass-roughness-dx12.png`。
+
+#### 灯桥镇玻璃差异的首交验证
+
+沿用固定机位、DX12、原生 1080p 的两套混合光追。NRD、抗锯齿和自动画质关闭，继续使用前一节对齐过的透射粗糙度。用隔离着色器读回相机首交、反射首交、首次折射命中及最终透射接收点。另用原捕获的三角形、原图集中的合法遮罩、相机参数及折射率 1.5 在 CPU 上按几何法线追中心光线，验证菲涅耳反射的几何方向和斯涅尔折射路径。读取的是确定机位的光路位置和分层单帧，未将降噪、时间累积或不同曝光的显示值作为真值。RTX 4090，Falcor 以 EXR 读回，Tileink 以线性浮点 PNG 前的缓冲读回。
+
+最主要的偏差来自 Falcor 9.0 的独立 glTF 适配。导出把含 alpha 的整张 atlas 接到底色，玻璃没有显式选择 MASK。Falcor 的 StandardMaterial 基类分析底色纹理后，依据 `alphaRange.min < alphaThreshold` 自动选 MASK，默认阈值为 0.5。Lumenfold 的窗格标记为保留两面的有朝向介质，纹素 alpha 只控制染色与自发光覆盖。Falcor 原导入把低 alpha 的大部分玻璃当成孔洞，可能跳过前面、后面或两面。在诊断副本中仅把这批经源材质标记为连续窗格的玻璃设为 `Opaque` alpha 模式并把遮罩阈值置 0，保持 specular transmission 为 1。原有植被等镂空材质仍按遮罩处理。这里 Opaque 只表示求交阶段保留几何，折射继续执行。 [Khronos glTF 2.0 Alpha Coverage](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage) · [Falcor 9.0 BasicMaterial](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Scene/Material/BasicMaterial.cpp#L691-L714)
+
+以 Tileink 首交的前玻璃平面 `x=12.4375`、`13.03<y<14`、`5.05<z<7.95` 选出 793,314 个像素。世界坐标的欧氏距离容差为 0.003 个世界单位。原导入只有 151,946 个像素在同一首交位置，约 80.85% 跳过这层前玻璃。保留玻璃几何后 793,314 个像素全部匹配。典型红条像素 `(480,867)` 在原 Falcor 中直接命中窗后 `x=14` 的物体。恢复后，Falcor 和 Tileink 的首次反射命中同一块 `y=11` 的外侧表面，CPU 中心光线得到 `(8.661,11,2.810)`，该点图集纹素为红色。像素 `(160,620)` 在原 Falcor 中跳过后界面，射线击中 `x=15`。恢复后先命中 `x=12.5625` 的后表面，再命中 CPU 和 Tileink 所见的 `z=3` 墙面。Falcor 的微表面随机样本与 Tileink 各自独立，未要求随机角度逐像素相等。
+
+分层消融显示，首交保留单独恢复了红白倒影、若干窗框边和明暗分界。第二个输入差异是原 Falcor 使用独立的白色透射色，Lumenfold 按图集 alpha 将线性染色与白色混合。只在诊断副本给 Falcor 补了同一逐纹素透射色，使用每面透射色的平方作为贴图输入，以抵消 Falcor 双界面材质内部的平方根。它主要改变透射颜色，第一层反射的结构基本保留。GPU 输出 `town-glass-alpha-root-cause-dx12.png` 给出三组 Falcor 消融与原 Tileink；CPU 和两套 GPU 的代表命中见 `physical-glass-endpoints.txt`。Falcor 的首交问题解释了原对照玻璃结构的主要差距。
+
+Tileink 在这个无闭合体积的原始配置依然省略了部分开放界面的内部反射分支，也存在前节验证过的无 NRD 窗后漫射续追缺口。保留几何之后，Falcor 在 `(480,867)` 的透射采样实际走过后表面的一次内部反射，最终返回窗外，属于平行玻璃板的有效路径。两套原型的后续光照、发光处理与色调映射仍有差异。结论限定于这张图的玻璃几何、红白倒影和前后折射，并未验证全图光照或其他场景哪个更接近参考。没有采用隔离诊断代码，也没有更改 Tileink 成片。 [Pharr、Jakob 与 Humphreys，2023，折射与菲涅耳](https://pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission) · [平行介质界面](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF#ThinDielectricBSDF)
+
+#### 保留玻璃导入修复后的 DX12 帧率对照
+
+将连续窗格与逐纹素染色保留在 [Lumenfold 导入脚本](../../../tests/falcor/lumenfold_glass.py)，由 [Falcor 混合光追回放](../../../tests/falcor/lumenfold_hybrid_dx12.py) 使用。对照图集按每次捕获重新生成，两面分别折射，覆盖率参与染色，保留已有纹素遮罩。Falcor 保持 0.04 的 GGX 参数，使用本地 `TileinkTownHybrid` 的 RTXDI、漫射储样与光学着色。原生 1080p，固定曝光，关闭 NRD、抗锯齿及自动画质。两份快照的相机、垂直 FOV、灯光、图集尺寸与材质定义一致。按区块与原始四边形记录逐项核对，空窗仅移除目标窗所在区块的 449 个玻璃四边形。两档导入的三角形数为有窗 614,316、空窗 613,418。
+
+RTX 4090／621.47 只进行 DX12 混合光追离屏回放。Tileink 实际加载 Agility 620，自动使用普通 DXC 路径，当前混合阶段没有选择可重排的续追编译入口。Falcor 的 Mogwai 随附 Agility 717 和 DXC 1.8.2505.28。Falcor 主帧 GPU 区间和 Tileink 同帧 GPU 提交区间之和包含输出阶段，应用层的区间边界不同。每档 72 帧预热、120 个有效时间戳，P95 为第 114 小的有效帧时。Falcor 第一次在开启性能采集后立即记录，首批记录含重复的启动跨度。复测先开启 Profiler 预热最后 12 帧，以下采用稳定复测。线性 EXR 和 PNG 的复制发生在计时之后。
+
+| DX12 混合光追 | Falcor GPU 平均 / P95 ms | Falcor GPU FPS | Tileink GPU 平均 / P95 ms | Tileink GPU FPS |
+| --- | ---: | ---: | ---: | ---: |
+| 有窗 | 5.439 / 5.776 | 183.85 | 7.318 / 7.848 | 136.64 |
+| 空窗 | 4.226 / 4.461 | 236.64 | 6.352 / 6.620 | 157.44 |
+
+Falcor 装窗增加 1.213 ms，Tileink 增加 0.967 ms。保留玻璃之后，Falcor 的帧时优势在有窗时为 1.879 ms、空窗时为 2.126 ms。Falcor 的方向、环境和局部光候选分池，Tileink 采用五个混合候选，间接光储样、次级着色和贴图采样的执行不同。数据描述两套混合管线在该机位的实际配置，没有用于比较等光线数量或同一估计器的效率。未分别统计阴影线和完整路径数量。
+
+并排图片使用同一固定曝光和 ACES 曲线从两套线性输出转换。红白条纹倒影、窗格边界和主要折射物的位置接近。Falcor 隔玻璃看青色亮方块时还有可见颗粒；Tileink 的亮方块较干净，右侧窗后墙在显示图中更沉。空窗时两边的灯和书架位置一致，Tileink 的书脊与青色台面纹素更分明。灯、纹理和噪声差异保留在原生图像，未用参考图打分。 [Falcor 有窗](../../../tests/falcor/lumenfold.glass.dx12.hybrid.png) · [Falcor 空窗](../../../tests/falcor/lumenfold.open.dx12.hybrid.png) · [Khronos glTF 2.0 Alpha Coverage](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage) · [NVIDIA GameWorks Falcor 9.0](https://github.com/NVIDIAGameWorks/Falcor/releases/tag/9.0)
+
+原始资料在 `tileink-glass-release/minecraft/falcor-town-glass-aligned-warm-d3d12`、`tileink-town-glass-aligned-benchmark-d3d12-*` 与 `town-hybrid-dx12-glass-aligned-comparison.png`。未改 Tileink 渲染实现，未跑其他后端或全路径。
+
+复查窗格偏暗：在青色灯块中心，选择 CPU 两面折射后命中自发光面且空窗两套回放都足够亮的 79 个采样像素。用原图集染色与两次菲涅耳透射计算中心光线，预计亮度保留的中位数约 42.1%。实际有窗／空窗同像素的线性亮度保留中位数为 Falcor 41.4%、Tileink 40.7%，两者接近同一个含染色的解析近似。这组数据仅验证直视灯块的主要透射分量，使用各自一张原始帧。右窗后墙仍有独立照明差异，上节消融已经验证 Tileink 的窗后漫射续追缺项。 [Pharr、Jakob 与 Humphreys，平行介质界面](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF#ThinDielectricBSDF)
+
+#### 修复无接收面复用时的开放玻璃漫射续追
+
+灯桥镇的玻璃用开放折射界面表示。主 ReSTIR GI 合法性检查跳过透射首交。在 NRD 接收面复用没有分配的模式，窗后普通表面也落在封闭介质续追和薄片接收面之外，过去只计算接收面的显式直射。修复让 GI 已开启、光线实际透过开放界面并到达未被其他分支积分的正面漫射接收点时运行现有的 `HY_TRANSMITTED_MATTE`。续追使用当前光路上的实际命中，保留原直射的灯光取样和首个可见发光归属，避免重复计算。原来的玻璃前倒影、染色、接收面复用和降噪设置沿用。 [NVIDIA RTXDI 团队，ReSTIR GI 集成](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [Pharr、Jakob 与 Humphreys，2023，路径追踪的显式采灯与方向采样](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer)
+
+新场景 `glass_open_diffuse_bounce` 使用同一面白墙、红地板、方向灯与半幅开放玻璃。DX12 Release 单线程、ReSTIR GI、NRD 和抗锯齿关闭。玻璃后白墙的采样区域（`x=390..829, y=225..559`）线性平均亮度为基线 0、修复后 0.02261、Cycles 参考 0.02618。Cycles 5.3.1 用 RTX 4090 OptiX、8192 SPP 和 OIDN 精确预过滤只烘焙一次。原始图已经恢复该光路，仍有采样颗粒和相对参考的亮度残差。关闭 GI 的新场景结果、`vitrine_open` 与 `vitrine_clear` 的无降噪 PNG 逐字节一致。现有 `glass_refracted_receiver_motion` 恢复了受影响的窗后照明。第一次基线快照落回系统 SDK 616，补齐签名运行库后在 SDK 620 重跑，表和画面对照只采用后续同配置验证。
+
+灯桥镇同一静态 DX12 机位、RTX 4090／621.47，1080p，Agility 620，固定质量、无 NRD、无抗锯齿。每组 72 帧预热、120 帧 GPU 时间戳。右侧窗后墙 `x=1460..1579, y=620..859` 线性平均亮度从 0.05561 到 0.06200（约 +11.5%）。空窗同一矩形的亮度一致。另用无降噪的反射分层回放复核，修复前后的线性反射输出逐字节一致。未单独计数阴影查询或完整光路。新增工作主要落在光学着色阶段，空窗保留了场景其余玻璃。数值仅代表这一段贴窗视角的原始渲染配置。
+
+| DX12 GPU 平均 / P95 ms | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| 有窗 | 7.388 / 7.673 | 12.643 / 13.123 |
+| 空窗 | 6.589 / 6.904 | 6.697 / 6.933 |
+
+Release Clippy、格式检查、图库脚本验证和受影响的 DX12 快照已完成。没有重烘焙旧场景或测 Vulkan。这一版保留实际漫射续追，没有引入时域接收面缓存。图和原始测量位于 `tileink-glass-release/minecraft/raw-open-glass-test/`。 [新场景渲染](../../../tests/transport_quality/glass_open_diffuse_bounce/dx12.hybrid-restir-gi-raw.png) · [固定 Cycles 参考](../../../tests/transport_quality/glass_open_diffuse_bounce/cycles.png)
+
+#### Falcor 混合管线的窗后续追和三角形灯采样
+
+沿用修复玻璃导入后的 Falcor 9.0 RTXDI 混合原型。Tileink 基线为 `94b54a25d` 加上节的开放玻璃修复及现有工作树。RTX 4090／621.47、DX12、灯桥镇同机位、1920 × 1080、72 帧预热和 120 帧计时。关闭 NRD、抗锯齿和自动画质。Tileink 已加载 Agility 620，Falcor 使用 Agility 717。测的是离屏 GPU 帧时。空窗只移除目标窗格，其余几何保留。
+
+本地 Falcor 混合原型的 `hybridOpticalLobe` 在透射到不透明表面后运行 `hybridSecondaryDirect` 和一段 `hybridContinuation`。次级直接光从局部、无限远及环境候选形成一个储样，再测试胜出连接的遮挡。Falcor RTXDI 的 `EmissiveLight` 对面积均匀取样并转换到方向 PDF。Tileink 的 `hy_follow_one` 在窗后调用 `HY_TRANSMITTED_MATTE`，最多两段普通漫射续追，另保留末端 delta 到发光面的连接。Tileink 的 `hy_secondary_ray` 还会在稳定角度范围内对三角形做立体角取样。两套程序的储样历史、遮挡规则和编译器不同，也没有逐条计数阴影线与续追线。以下只将 Tileink 内的单项消融归因给相应改动。 [NVIDIA GameWorks Falcor 9.0](https://github.com/NVIDIAGameWorks/Falcor/tree/759aad033ff610fb0d82c74f7e0a508d0096d5f2) · [Falcor EmissiveLight](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Rendering/RTXDI/PolymorphicLight.slang)
+
+| DX12 隔离对照 | 有窗平均 / P95 ms | 有窗光学阶段 ms | 空窗平均 / P95 ms |
+| --- | ---: | ---: | ---: |
+| Falcor 混合原型 | 5.439 / 5.776 | 3.686 含 GI 解析 | 4.226 / 4.461 |
+| Tileink 当前基线 | 12.737 / 13.149 | 9.160 | 6.697 / 6.933 |
+| 窗后只保留一段漫射续追 | 10.579 / 10.994 | 6.962 | 同样的空窗工作，未重复运行 |
+| 两段续追，每次着色在主灯和池中选一条可见性查询 | 13.649 / 14.109 | 9.982 | 6.982 / 7.263 |
+| 原始射线区间走硬件近交，端点冲突时用原有候选过滤重查 | 13.847 / 14.321 | 10.095 | 7.427 / 7.701 |
+| 次级网格灯只按面积取样 | 11.887 / 12.724 | 8.297 | 6.540 / 6.892 |
+| 次级网格灯在八个三角形直径外按面积取样，保留原近场算法 | 13.588 / 14.097 | 9.947 | 6.938 / 7.179 |
+| GI 候选只计算其使用的漫射响应，保留球形灯重采样 | 12.914 / 13.366 | 9.306 | 6.864 / 7.228 |
+| 光学命中与材质求值共用顶点加载，屏幕投影前保留几何重建 | 12.828 / 13.571 | 9.199 | 7.099 / 7.355 |
+| 仅对窗后第二段漫射续追使用带权轮盘 | 12.594 / 13.060 | 9.015 | 6.744 / 6.984 |
+
+减一段续追省 2.159 ms，同时使右侧窗后墙的线性平均亮度下降约 4.6%。带权轮盘保留期望能量，均值收益仅 0.143 ms，接近两次基线间的波动。硬件近交加回退的有窗线性输出与基线逐字节一致，触发回退时多一次遍历，整帧回退。共用顶点加载亦未提速。Falcor 空窗 GI 候选 1.629 ms，Tileink 为 2.763 ms，后续 GI 重采样另用 0.647 ms。该差距不能由玻璃的新光路解释。
+
+在同一 Tileink 构建系中只改网格灯的条件采样，面积方案让有窗 GPU 平均时少 0.850 ms，空窗少 0.158 ms。有窗全图线性亮度均值从 0.37950 到 0.37893，窗后墙从 0.06200 到 0.06244，木顶从 0.06298 到 0.06340。三张额外帧中这两个区域的平均逐像素显示亮度标准差几乎不变。这是该机位的成片对照，无法替代近灯方差测试，也不说明哪张整图更接近真实光照。
+
+用同一个直角三角形（两直角边长各一单位）、同一平行漫射接收面和无遮挡常量发光做确定性积分。两种条件采样的解析期望相同。接收点在灯面投影为 `(0.3, 0.3)`。积分使用 144 × 144 点 Gauss–Legendre 配方，面积采样与立体角采样的单样本标准差在距离 0.1 时分别为 6.623 和 0.994。在距离 8 时分别为 0.0000255 和 0.00000638，面积方案的标准差约为均值的 0.33%。该数值是隔离的几何项和接收余弦的方差，不是灯桥镇整幅画面的噪声比例。八个直径外的试验依据平面三角形的方向密度雅可比正比距离立方。按上界切换估计没有降低帧时，保留原算法。其余回退候选均未合入。只验证 DX12 固定机位。
+
+另用 DX12 Release 单线程重跑 `near_mesh_light_occlusion` 与 `glass_dark_rough_receiver`，每案每档保存 16 张原始信号固定机位 PNG，复用既有场景及参考。红墙的平均逐像素时域标准差为 32.10 → 32.21（RGB8 显示亮度），木台为 29.96 → 29.78。玻璃后青色与暖色区域均变化不到 0.1%。近灯小场景红墙和台面显示亮度均值下降约 2.4% 与 2.7%。此测量涵盖主直接光、间接光和光学合成，未把近灯小场景里每次次级灯光抽样的信号单独导出。验证没有观察到整个近灯场景去噪前的显著闪动差异，不能据此批准全局更换采样器。保留当前采样器，面积版作为独立性能对照。
+
+研究依据包括 Yaobin Ouyang、Shiqiu Liu、Markus Kettunen、Matt Pharr、Jacopo Pantaleoni（2021）的 ReSTIR GI、NVIDIA RTXDI 团队的 GI 接入说明、Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的三角形灯与路径追踪章节、Christoph Peters（2021）的凸多边形灯 BRDF 重要性采样，以及 NVIDIA 对 GPU 射线遍历和活跃状态的技术建议。按 PBRT 分别计算面积与立体角的 PDF 和方差。未移植 Falcor、PBRT 或 Peters 的源代码，也未引入其 BRDF 采样近似。诊断和显示数据位于 `tileink-glass-release/minecraft/falcor-optical-perf`。 [ReSTIR GI](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing) · [RTXDI](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [PBRT Triangle Meshes](https://pbr-book.org/4ed/Shapes/Triangle_Meshes) · [PBRT A Better Path Tracer](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [Peters](https://momentsingraphics.de/Siggraph2021.html) · [NVIDIA Practical Tips](https://developer.nvidia.com/blog/practical-tips-for-optimizing-ray-tracing/) · [NVIDIA RTXPT](https://github.com/NVIDIA-RTX/Whitepapers/tree/main/pt_performance_whitepaper)
+
+#### 采用面积采样后的同机位复测
+
+按新的取舍，将混合管线次级命中的三角形灯统一改为面积采样。ReSTIR GI、NRC、ORCA + SHaRC、光学续追和镜面虚拟接收点都使用原有 `ti_replay`。它沿用 Tileink 的平方根重心映射，所取的分布与 Falcor 的折叠映射相同。两边都把面积 PDF 转换为接收点的方向 PDF。仍按 Tileink 的原贴图、覆盖率和发光端点规则估计，也保留已有双面灯支持。原首交 ReSTIR DI 的储样与重放入口保持原实现。 [Falcor 9.0 EmissiveLight](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Rendering/RTXDI/PolymorphicLight.slang) · [Pharr、Jakob、Humphreys，PBRT 4e](https://pbr-book.org/4ed/Shapes/Triangle_Meshes)
+
+同上节的 1080p DX12 灯桥镇静态机位、RTX 4090／621.47，Tileink 加载 Agility 620，固定反弹、灯光预算、材质和随机序列。72 帧预热、计时 120 帧。NRD、抗锯齿和自动画质关闭。设备显存读回均为 1693 MiB。首轮有窗先测基线、空窗先测面积版，继承了会话里的 DXC 1.8.2502.8 路径。自动发现复测先清除显式路径。工作进程的沙箱缓存没有编译工具，第一次启动在编译前停止。在隔离工作树的标准缓存装入经过逐文件散列核对的同一套本机 DXC 后，反序重测。
+
+| DX12 离屏 GPU | 原有立体角方案平均 / P95 ms | 面积方案平均 / P95 ms | GPU FPS |
+| --- | ---: | ---: | ---: |
+| 有窗，自动发现 DXC | 12.936 / 13.780 | 11.736 / 12.263 | 77.3 → 85.2 |
+| 空窗，自动发现 DXC | 6.730 / 6.990 | 6.616 / 6.990 | 148.6 → 151.1 |
+| 有窗，继承同版本 DXC 路径 | 12.985 / 13.791 | 11.754 / 12.228 | 77.0 → 85.1 |
+| 空窗，继承同版本 DXC 路径 | 6.893 / 7.163 | 6.532 / 6.798 | 145.1 → 153.1 |
+
+自动发现组的有窗光学阶段 9.292 → 8.167 ms，空窗 GI 候选 2.772 → 2.694 ms。新实现和上一节的面积对照在有窗及空窗的线性输出逐字节一致。Release 单线程 DX12 重跑新旧两版。`glass_open_diffuse_bounce` 和 `large_triangle_gi_reuse` 的 PNG 逐字节相同。`glass_dark_rough_receiver`、`textured_mesh_light` 与 `near_mesh_light_occlusion` 的原始噪声分布发生变化，显示图全图平均 RGB8 通道差分别为 0.136、4.336 和 1.078。前一节 16 帧的近灯对照显示红墙和木台的闪动接近。此次切换针对这部分 GPU 成本，未观测到墙斑的大幅改善。未测 Vulkan 或实际游戏移动。
+
+在独立计数构建中，对相同导入几何分别统计从光学波瓣出发的最近命中、可见性查询和材质命中。Tileink 读第 11 帧，Falcor 读第 8 帧，各用自己的随机序列。Falcor 只在执行反射和透射期间累加，重置计数前已计算首交直射与 GI 解析。材质列统计 Tileink 的次级求值入口与 Falcor 的命中属性加载，两列都描述命中的数量，不表示每次着色的成本。Tileink 的最近命中入口不包括阴影查询。计数版不用于 GPU 时间对照。
+
+| 每个输出像素的光学工作 | Tileink 有窗 | Falcor 有窗 | Tileink 空窗 | Falcor 空窗 |
+| --- | ---: | ---: | ---: | ---: |
+| 最近命中查询 | 3.478 | 3.600 | 0.259 | 0.267 |
+| 阴影查询 | 3.302 | 2.026 | 0.282 | 0.187 |
+| 材质命中 | 3.456 | 3.469 | 0.257 | 0.262 |
+
+Tileink 有窗的光学最近命中每像素还执行 6.974 次非不透明候选回调。当前实现用显式候选过滤保护出发面、相邻三角形和灯光端点。Falcor 对原生实心几何不走这一类候选回调，使用自己的出发点偏移与缩短可见性线段。此前的近挡片测试表明这两个端点规则不能直接互换。源码中 Tileink 还分别给主方向光和次级灯估计查遮挡，并对部分中间介质界面采灯。Falcor 的次级着色将各类灯放入同一个候选选择并验证一次。仅以这一帧的计数无法分摊两种端点处理、采灯次数及活跃状态的耗时。
+
+单独移除面积版光学与 GI 候选阶段的次级可见性，保留原选灯、材质和光路方向，仅在诊断中把相应样本当作可见。有窗全帧 11.754 → 8.074 ms，光学 8.174 → 4.822 ms，P95 12.228 → 8.400 ms。空窗全帧 6.532 → 5.165 ms，GI 候选 2.623 → 1.506 ms，P95 6.798 → 5.515 ms。这是包含编译器活跃状态变化的消融上界，产生漏光，从未进入正式代码。计数支持优先检查光学阴影工作和每条查询的成本。它不能把全部差距归因于次级光路数量。Falcor 诊断首次构建触发依赖项目的 MSVC PDB 不匹配。改为使用已有 Falcor 库，只构建 RTXDI 插件后完成；恢复插件和临时着色器。
+
+本轮独立诊断沿用 Microsoft DXR 1.52 的内联候选和端点语义，以及 Louis Bavoil（NVIDIA，2025）关于跨查询活跃状态的分析。Falcor 的着色器用自身的硬件查询入口，Tileink 只替换现有采样调用。原始计数、对照帧和面积复测日志在 `tileink-glass-release/minecraft/falcor-secondary-work`。 [Microsoft DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#rayquery) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+#### DX12 次级查询和无闭合介质特化
+
+基线为 `94b54a25d` 加前述窗后漫射修复、面积采样和已有工作树。灯桥镇同机位 1080p 离屏，RTX 4090／621.47、Agility 620、自动发现 DXC 1.8.2502.8。固定反弹、灯光和其他设置，关闭 NRD、抗锯齿和自动画质，每档 72 帧预热、120 帧 GPU 计时。本轮只测 DX12。
+
+Tileink 的 DX12 加速结构提交三角形。光学和 ReSTIR GI 的内联查询现在用已有的 `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` 模板，省掉 `Proceed` 之后的图元类型判断。原始距离区间、alpha 裁切、出发面和发光端点规则照常应用。参考 Microsoft DXR 1.52 的模板标志以及 Juha Sjoholm（NVIDIA，2022）的遍历建议，使用 Tileink 原有三角形查询入口。 [Microsoft DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#ray-flags) · [NVIDIA RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/)
+
+第二项复用全路径已有的 `TI_OPEN_ONLY`。宿主材质表确认没有闭合体积时，DX12 硬件光学和后接收面着色器不包含介质入栈、退栈和栈内搜索。薄片和有朝向的开放界面仍走各自原有的折射率、菲涅耳和经过的几何。点材质的区域钩子依旧执行，含闭合体积的场景保留通用路径。此前 Bistro 的空栈优化在着色器内按命中动态分支。本轮检查由宿主完成，编译时去除整套不可能执行的状态。依据的是 Pharr、Jakob、Humphreys（2023）的介质边界与薄片模型，以及 Louis Bavoil（NVIDIA，2025）对跨调用活跃状态的分析。未移植外部代码。 [PBRT 4e Dielectric BSDF](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+首先独立试验次级遮挡累计到零直接返回。对照有窗 11.654 → 11.675 ms，空窗 6.563 → 6.598 ms，线性帧逐字节相同。这个候选未采用。只跳过程序化图元的两轮有窗为 11.654 → 11.421 和 11.646 → 11.235 ms，空窗为 6.563 → 6.490 和 6.526 → 6.424 ms。无介质栈单项在有窗为 11.646 → 11.395 ms，空窗为 6.526 → 6.601 ms。有窗光学阶段 8.096 → 7.817 ms，空窗光学 0.630 → 0.614 ms。所有隔离候选的灯桥镇线性帧都与基线相同。只测了完整派发时间，没有使用硬件候选周期或寄存器计数，也没有改变任何发射预算。
+
+正式版合用两项。两轮按相反顺序运行，每次独立启动。P95 取单次实际时间序列的第 95 百分位。下表单位 ms，每行同一工况的基线和正式版线性末帧逐字节相同。
+
+| DX12 工况 | 整帧均值，原版 → 正式版 | P95，原版 → 正式版 | 光学阶段，原版 → 正式版 | ReSTIR GI 候选，原版 → 正式版 |
+| --- | ---: | ---: | ---: | ---: |
+| 有窗，基线先跑 | 11.647 → 11.227 | 12.150 → 12.050 | 8.122 → 7.688 | 0.876 → 0.894 |
+| 有窗，正式版先跑 | 11.690 → 11.120 | 12.321 → 11.609 | 8.116 → 7.589 | 0.919 → 0.862 |
+| 空窗，基线先跑 | 6.577 → 6.399 | 6.873 → 6.686 | 0.635 → 0.649 | 2.663 → 2.549 |
+| 空窗，正式版先跑 | 6.598 → 6.407 | 6.905 → 6.775 | 0.633 → 0.645 | 2.659 → 2.551 |
+
+两轮的帧时均值折合有窗 85.7 → 89.5 GPU FPS，空窗 151.8 → 156.2 GPU FPS。空窗的收益主要来自 GI 候选，光学均值轻微增加，单阶段尾部也随调度波动。设备显存使用量读回为原版 1693 MiB、正式版 1675 MiB，该读数不等同于峰值。
+
+DX12 Release 单线程复测 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion`、`vitrine_clear`、`near_mesh_light_occlusion`、`omm_leaf_reflection`，各案前后 PNG 逐字节一致。叶片对照实际映射了 32 个 OMM 三角形。复用已有参考图。目视对照灯桥镇窗后墙、书架及顶灯。后接收面的开放和闭合着色器编译单测通过，仓库格式检查和 Release Clippy 通过，保留现有警告。原始着色器、配对帧和日志在 `tileink-glass-release/minecraft/falcor-secondary-optimize`。
+
+#### 混合续追的共用阴影循环与纯平移特化
+
+基线为 `94b54a25d` 加上一节已采用的三角形查询和开放介质特化，以及相同的窗后漫射、面积采样工作树。灯桥镇 DX12 1080p 同机位，RTX 4090／621.47、Agility 620、自动选择 DXC 1.8.2502.8，每档预热 72 帧、计时 120 帧。保持采样和反弹预算，关闭 NRD、抗锯齿及自动画质。空窗仅移除目标窗格。
+
+共用阴影调用的候选让主灯、局部或环境光按原顺序和原随机维度进入同一个循环内调用点。仍独立测试原有的每条阴影线。这个实验与之前把两组灯改为只测一次遮挡的候选不同，目的是减少跨调用状态和代码展开。两种窗格的线性末帧逐字节相同。有窗平均／P95 由 11.035／11.515 ms 变为 11.208／11.727 ms，空窗由 6.424／6.768 ms 变为 6.836／7.085 ms。空窗 GI 候选由 2.545 增至 2.995 ms，整项撤下。未测机器寄存器、波活动率或查询等待，不据此断定热点增大的具体硬件原因。参考 Samuli Laine、Tero Karras、Timo Aila（2013）的 GPU 波前执行和 Louis Bavoil（NVIDIA，2025）的光追活跃状态分析。 [Laine 等](https://research.nvidia.com/publication/2013-07_megakernels-considered-harmful-wavefront-path-tracing-gpus) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+纯平移方案检查所有已绑定实例，包括可能被次级光线命中的画外实例。线性变换严格是单位阵时，边和法线已经处于世界朝向，顶点位置只需加平移。沿用 Tileink 已有着色器特化，仅接入 DX12 硬件光学与 ReSTIR GI 候选。判定缓存按场景身份重建，有任意旋转、缩放、镜像、GPU 实例变换或流式槽位就走通用路径。Falcor 9.0 的 `Scene::getVertexData` 读取一般仿射矩阵与逆转置矩阵用于属性求值。Tileink 使用本项目已有的几何优化与精度规则，未移植外部着色器。参考 Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的点、向量及法线变换。 [Falcor 9.0 `Scene.slang`](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Scene/Scene.slang#L487) · [PBRT 4e，Applying Transformations](https://pbr-book.org/4ed/Geometry_and_Transformations/Applying_Transformations)
+
+筛选轮确认灯桥镇两个工况都选择纯平移变体。正式接线后按相反顺序复测。数值为 GPU 毫秒，所有对应线性末帧逐字节相同。
+
+| DX12 工况 | 整帧平均，基线 → 候选 | P95，基线 → 候选 | 光学，基线 → 候选 | ReSTIR GI 候选，基线 → 候选 |
+| --- | ---: | ---: | ---: | ---: |
+| 有窗，候选先跑 | 11.296 → 10.699 | 11.733 → 11.232 | 7.706 → 7.351 | 0.868 → 0.689 |
+| 有窗，基线先跑 | 11.216 → 10.774 | 11.728 → 11.251 | 7.670 → 7.425 | 0.865 → 0.684 |
+| 空窗，候选先跑 | 6.397 → 5.810 | 6.637 → 6.301 | 0.602 → 0.586 | 2.540 → 1.959 |
+| 空窗，基线先跑 | 6.413 → 5.737 | 6.723 → 5.996 | 0.646 → 0.570 | 2.563 → 1.933 |
+
+两轮平均折合有窗 88.8 → 93.1 GPU FPS，空窗 156.1 → 173.2 GPU FPS。回放设备用量读回 1675 → 1657 MiB，没有采集峰值。两项都保留原始光路、遮挡和灯光设置，没有新增阴影线或完整路径。日志和图像位于 `tileink-glass-release/minecraft/falcor-goal-optimize`。
+
+正式构建两档的灯桥镇显示末帧也逐字节相同。DX12 Release 单线程复测 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion`、`vitrine_clear`、`double_shell` 和 `omm_leaf_reflection`，前后五张 PNG 均逐字节相同。叶片场景实际映射 32 个 OMM 三角形。严格纯平移判定与光学着色器编译单测通过，`cargo fmt`、Release Clippy 和 diff 检查通过。Clippy 保留仓库已有警告。本轮只测离屏 DX12 固定画质，未测游戏内开关、Vulkan 或启用重建的 FPS。
+
+在已采用纯平移特化的基线上，先排除和起点或发光端点完全相同的三角形，再读取该候选的重心坐标。其他候选仍经过所有端点、折边和 alpha 检查。依据 Microsoft DXR 1.52 的内联候选语义，独立调整 Tileink 读候选属性的顺序。两档线性末帧逐字节一致。有窗全帧平均／P95 从 10.800／11.302 到 10.784／11.282 ms，光学 7.427 → 7.458 ms。空窗全帧从 5.734／5.957 到 5.768／6.011 ms，候选生成 1.937 → 1.946 ms。收益未脱离基线波动，撤下。数据为同一目录的 `endpoint-first-*`。 [DXR 候选属性](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#rayquery-candidatetrianglerayt)
+
+#### 硬方向灯和次级光源提前选择
+
+沿用灯桥镇纯平移正式版、同机位硬方向光、固定 1080p 混合光追与 DX12 计时配置。角半径为零的主灯不必生成光锥方向。第一项将零角半径编译成常量，仍推进原有两个随机维度，保留主灯与其他光源的两套独立照明和所有遮挡。比较光学与 GI 候选一起采用，以及仅光学采用两档。前者有窗全帧均值／P95 为 10.660／11.063 → 10.514／10.960 ms，空窗为 5.756／6.020 → 5.770／6.039 ms。后者按反序测试有窗 10.683／11.138 → 10.575／11.081 ms，空窗 5.868／6.212 → 5.848／6.371 ms，仅光学阶段空窗平均 0.570 → 0.598 ms。四组线性末帧均逐字节一致。有窗小幅提速，空窗表现不一致，保留隔离档，没有增加正式着色器变体。参考 Pharr、Jakob、Humphreys（2023）的定向光模型及 Bavoil（2025）的活跃状态分析。 [PBRT 4e，Distant Lights](https://pbr-book.org/4ed/Light_Sources/Distant_Lights) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+第二项在材质着色和样本生成以前选择灯组。对符合条件的硬方向主灯与其他灯各给一半概率，按被选组的概率倒数加权。无背面透光且方向灯不能照亮接收半球时只选其他灯。保留原采样维度、面积采样和真实阴影。之所以重新试验一次可见性，是因为先前试验先生成并计算了两组样本，没省去另一组的材质求值。当前试验独立使用 Pharr、Jakob、Humphreys（2023）的离散灯光采样估计，参考 Falcor 9.0 RTXDI 混合原型的单次次级可见性安排，以及 Benedikt Bitterli 等（2020）的 ReSTIR 工作来区分灯组选择和储样复用。每个实际参与选择的顶点最多执行一条灯光阴影查询，本轮未插桩统计全帧实际减少的条数。 [PBRT 4e，Light Sampling](https://pbr-book.org/4ed/Light_Sources/Light_Sampling) · [ReSTIR](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Falcor 9.0 RTXDI](https://github.com/NVIDIAGameWorks/Falcor/tree/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/RenderPasses/RTXDI)
+
+提前选择有窗全帧 10.784／11.301 → 10.409／10.946 ms，光学 7.412 → 7.108 ms。空窗全帧 5.783／6.043 → 5.701／6.062 ms。四张连续显示帧的有窗全图逐像素亮度标准差平均从 15.766 到 16.381，木顶 38.909 → 39.048，窗后暖墙 61.823 → 61.760，窗栏下侧墙 22.690 → 23.341。线性末帧全图均值 0.379279 → 0.379545，暖墙均值 0.318501 → 0.321998。有限样本与重采样使这些均值不能作为无偏性检验。新增原始闪动和空窗 P95 未改善，本轮未采用。保持原光照分组和完整预算，后续只有能降低附加选组方差时再验证。记录在 `falcor-goal-optimize` 同一目录的 `delta-key-*`、`preselect-light-group-*`。
+
+#### 宿主验证次级材质行范围
+
+基线为 `94b54a25d` 加上述纯平移正式版和同一工作树。使用相同灯桥镇 1080p 同机位、固定采样和反弹，关闭抗锯齿、自动画质和 NRD，RTX 4090／621.47、DX12 Agility 620、自动选择 DXC 1.8.2502.8。各次预热 72 帧、计时 120 帧。Microsoft HLSL `Texture2D::GetDimensions` 明确返回纹理尺寸。结合 DXR 几何候选的实例身份和 Louis Bavoil（NVIDIA，2025）的活跃状态分析，检查了每次材质命中读取相同的材质表行数是否必要。Tileink 查询缓存已验证每个实例的材质行，帧阶段只需比较当前绑定材质表的行数与缓存验证范围。范围覆盖时，DX12 光学和 ReSTIR GI 候选取消重复的每次命中边界分支。未通过这一条件时继续原检查。保留相同的材质行、光线、阴影及颜色求值。没有移植外部着色器。 [Microsoft HLSL GetDimensions](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sm5-object-texture2d-getdimensions) · [Microsoft DXR 1.52](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#rayquery) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+| DX12 工况 | 整帧平均，基线 → 候选 ms | P95，基线 → 候选 ms | 光学，基线 → 候选 ms |
+| --- | ---: | ---: | ---: |
+| 有窗，候选先跑 | 10.683 → 10.474 | 11.227 → 10.880 | 7.335 → 7.153 |
+| 有窗，基线先跑 | 10.704 → 10.368 | 11.175 → 10.807 | 7.372 → 7.073 |
+| 空窗，候选先跑 | 5.778 → 5.771 | 6.032 → 6.037 | 0.567 → 0.570 |
+| 空窗，基线先跑 | 5.742 → 5.747 | 6.013 → 5.990 | 0.567 → 0.561 |
+
+两轮平均有窗从 93.5 到 96.0 GPU FPS，空窗约 173.6 GPU FPS。每组的线性末帧逐字节一致。正式复测设备用量读回均为 1657 MiB，未测峰值。原始图像和阶段日志为同一目录的 `bound-material-rows-*` 和 `bound-final-*`。
+
+保留宿主判定。DX12 Release 单线程再次重跑 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion`、`vitrine_clear`、`double_shell`、`omm_leaf_reflection`。五张 PNG 与纯平移正式版逐字节一致，沿用已存在的 Cycles 参考图。纯平移资格和着色器编译单测、格式检查、Release Clippy 通过。Clippy 的警告与此前相同。
+
+以此为基线单独验证先测主方向光遮挡，再求受光 BSDF。只调整光学次级着色。先按两侧半球和材质可贡献的范围筛查方向，保留原可见性和正贡献判断。该保守筛选可能对实际贡献为零的样本额外查遮挡，未计全帧附加查询数。与旧 Bistro 试验的局部网格灯不同，本轮只检验独立主灯。参考 Pharr、Jakob、Humphreys（2023）的直接光估计及 Juha Sjoholm（NVIDIA，2022）的 RTX 遍历建议。两档线性末帧逐字节一致。有窗平均／P95 10.537／11.001 → 10.726／11.307 ms，光学 7.205 → 7.397 ms。空窗 5.760／6.053 → 5.740／5.980 ms。有窗回退，未采用。数据在 `key-shadow-first-*`。 [PBRT 4e，A Better Path Tracer](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [NVIDIA RTX 实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Bistro 可见性前移对照](bistro-render-graph-timing.md)
+
+#### 灯桥镇混合光追的静态 BLAS 分组反向对照
+
+先前 Falcor 反向对照只覆盖十一张静态网格的小房间全路径。灯桥镇合并前共有 902 张非实例化静态网格，因此在同一 Falcor 9.0 RTXDI 混合原型复测 `RTDontMergeStatic`。使用现有的玻璃导入、折射着色、机位与灯光配置。在独立运行目录从本地原型构建 RTXDI 插件，保留原 Falcor 安装。RTX 4090／621.47、DX12、Agility 717 与 Slang、原生 1080p、无 NRD、抗锯齿或自动画质。每次预热 60 帧，再预热 GPU 计时 12 帧，使用 120 个计时帧。有窗对照顺序反转复测，空窗按拆分后合并的顺序跑一轮。保持三角形、材质、相机、光源候选与光学配置。Falcor 的 `SceneBuilder::createMeshGroups` 负责选择组织方式。Juha Sjoholm（NVIDIA，2020、2022）的构建建议用于区分 AABB 重叠与实例数量的影响。 [Falcor 9.0 SceneBuilder](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Scene/SceneBuilder.cpp#L1832-L1947) · [Sjoholm，Creating Optimal Meshes](https://developer.nvidia.com/blog/creating-optimal-meshes-for-ray-tracing/) · [NVIDIA RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/)
+
+| Falcor DX12 工况 | 合并平均／P95 ms | 拆分平均／P95 ms | 拆分增加的平均时间 ms | 光学与 GI 解析均值，合并 → 拆分 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 有窗，合并先跑 | 5.492／5.811 | 6.150／6.435 | 0.658 | 3.703 → 4.161 |
+| 有窗，拆分先跑 | 5.473／5.780 | 6.124／6.443 | 0.651 | 3.669 → 4.140 |
+| 空窗，拆分先跑 | 4.059／4.382 | 5.030／5.355 | 0.971 | 0.824 → 0.914 |
+
+两档均为 905 个 BLAS 几何段，实测物理 BLAS 为合并 4 个、拆分 905 个。有窗仍为 614,316 三角形，空窗 613,418。有窗的 BLAS 分配从 9,938,688 到 11,182,080 字节，TLAS 26,496 到 183,424 字节。空窗的 GI 候选从 1.547 到 2.180 ms，贡献了大部分可见差距。合并与拆分生成的显示末帧有少量像素差异。按每三行、三列各取一像素，RGB8 MAE 有窗 0.0054、空窗 0.0011，P99 均为 0。同组有窗的两次运行各自逐字节一致。未插桩统计遍历内部步骤或每条路径的交点变化。
+
+这组差值是 Falcor 自身在相同灯桥镇的分组收益，不能直接从 Tileink 整帧时间里扣除。Tileink 回放包有 617 个无演员的地形条目，分布于 260 个平移位置，且相同位置在包内相邻。其中无 alpha 裁切且材质表无自发光的 318 个条目分布于 255 个位置，按同位置合并时最多去掉 63 个条目。该计数还未应用所有端点和遮挡元数据的约束，不能当作 Tileink 物理 BLAS 复测。当前 Tileink 多几何组记录把同一个字段用于共享实例索引，普通实例则用它存放 alpha 裁切和 OMM 信息。分组条件不能直接套到这批有遮罩的几何。当前保留 Tileink 的几何布局。报告与成片在 `falcor-goal-optimize/blas-layout`。
+
+另做 Tileink 固定机位 TLAS 消融。在已通过材质边界检查优化的基线上，关闭标准 DX12 TLAS 的 `ALLOW_UPDATE`，保持 `PREFER_FAST_TRACE`。诊断构建收到更新请求时改为完整重建，本轮两个固定回放都没有收到这种请求。测试原因是先前关闭更新的试验仅覆盖 11 个物理实例，这次场景较大。RTX 4090／621.47 与相同 Agility 620、DXC、1080p、预算和计时，改动不涉及 BLAS 或材质。线性末帧逐字节一致。有窗平均／P95 10.623／11.071 → 10.553／11.056 ms，光学 7.292 → 7.206 ms。空窗 5.767／6.005 → 5.764／6.030 ms，设备读回 1657 MiB。收益不足以推广到动态构建，撤下。记录在 `static-tlas-*`。 [Microsoft DXR 1.52，更新标志](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#acceleration-structure-build-flags)
+
+## Tileink 同位置 BLAS 消融
+
+在尚未采用场景级组织策略的 `94b54a25d` 加本轮已验证的 DX12 续追、平移及材质行特化上，从同一版本隔离出 BLAS 组织差异。只合并相邻且变换和实例遮罩相同的地形条目，按三角形几何段保留裁切。这里刻意未用世界包围盒选择候选，一次对照用来衡量实例层的代价。首次编译漏将物理记录转换为固定切片，修正后才采集。独立实现，另见上节的 NVIDIA 建议和 Falcor 对照。
+
+RTX 4090／621.47、DX12、Agility 620、DXC 1.8.2502.8，灯桥镇原生 1080p 同机位，关闭 NRD、抗锯齿、自动画质。五个 ReSTIR DI 候选，ReSTIR GI 两次漫射反弹，六次光学事件，反射粗糙度上限 0.80。保持原始逻辑图元和光线预算，617 个实例记录变为 260 个。
+
+| 工况 | 整帧平均／P95 ms | 光学平均 ms | ReSTIR GI 候选平均 ms |
+| --- | ---: | ---: | ---: |
+| 有窗原版 | 10.5180／11.0397 | 7.1815 | 0.6722 |
+| 有窗同位置合并 | 10.0440／10.7448 | 6.8474 | 0.5626 |
+| 空窗原版 | 5.7238／5.9617 | 0.5594 | 1.9014 |
+| 空窗同位置合并 | 5.4151／5.6545 | 0.5046 | 1.7761 |
+
+两组进程的 GPU 使用量均为 1657 → 1654 MiB。四个连续显示帧的 RGB8 MAE 有窗 0.324–0.329，空窗 4.815–4.828。线性成片平均亮度有窗 0.378933 → 0.378942，空窗 0.665957 → 0.665984。随后在同一个二进制中启停分组，逐像素比较到第 24 帧，两场景的首交对象、材质、深度与直接光完全一致。间接光原始 RGB MAE 有窗 0.00000453，空窗第 1 帧 0.00000078、第 24 帧 0.00005985。空窗误差会随 GI 历史积累扩大，须用更完整的布局和独立光路检查验证。该同位置消融只保存在隔离回放。原始图、分层和日志位于 `falcor-goal-optimize/chunk-blas-*` 与 `chunk-probe-*`。
+
+## Tileink DX12 场景级 BLAS 组织
+
+在同位置消融的同一个基线上改为根据世界空间包围盒组织可编辑的刚性网格。对空间中明显重叠且实例遮罩一致的独占网格建多几何 BLAS，允许不同的局部变换。松散网格按具有紧致包围盒的连续索引范围拆分，维持原始索引缓冲。投影重叠、合并后的范围膨胀上限与拆分的面积余量是 Tileink 独立选择的代价规则。运动、共享实例、可独立更新的 LOD、OMM、镜像变换和原生集群沿用各自的构建途径。物理几何段映回逻辑对象与原图元，保留材质、着色和历史的身份。实际着色阶段只有重映射命中访问该表。 [Sjoholm，NVIDIA，2020 与 2022](https://developer.nvidia.com/blog/creating-optimal-meshes-for-ray-tracing/) · [NVIDIA RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Pharr、Jakob、Humphreys，PBRT 第四版，2023](https://pbr-book.org/4ed/Primitives_and_Intersection_Acceleration/Bounding_Volume_Hierarchies) · [DXR 1.52](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#d3d12_raytracing_geometry_triangles_desc)
+
+与同位置试验相同的灯桥镇和画质配置，同一个二进制在开启与关闭间交替，共四组配置，每组计时最后 120 帧。未额外发射阴影射线或续追路径。两次按关闭、开启、开启、关闭的顺序运行。有窗物理实例 617 → 413，空窗 617 → 411。报告的进程 GPU 使用量 1657 → 1653 MiB，候选加速结构 BLAS 分配分别为 36,232,320 和 36,172,672 B。
+
+| 工况 | 原布局平均／P95 ms | 场景级布局平均／P95 ms | 原布局 FPS → 场景级布局 FPS | 光学平均 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 有窗第一轮 | 10.6642／11.2138 | 9.9994／10.5165 | 93.77 → 100.01 | 7.3016 → 6.7587 |
+| 有窗第二轮 | 10.5505／11.0500 | 9.9687／10.4673 | 94.78 → 100.31 | 7.2110 → 6.7394 |
+| 空窗第一轮 | 5.7381／6.0170 | 5.5898／5.8501 | 174.27 → 178.90 | 0.5649 → 0.5357 |
+| 空窗第二轮 | 5.7296／5.9781 | 5.5822／5.8378 | 174.53 → 179.14 | 0.5653 → 0.5384 |
+
+线性成片平均亮度有窗 0.378933 → 0.378927，空窗 0.665957 → 0.666067。四个显示帧的 RGB8 MAE 有窗 0.306–0.311，空窗 4.735–4.756。空窗较大差异集中在未经重建的颗粒。分层回读第 24 帧，两种工况的首交对象、材质行、深度与直接光逐像素一致，间接光线性 RGB MAE 分别为 0.00000208 和 0.00003064。有窗独立反射和透射层的线性 RGB MAE 分别为 0.00000019 和 0.00000834。检查了整图、误差图和墙面分区。DX12 五个快照 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion`、`vitrine_clear`、`double_shell`、`omm_leaf_reflection` 与已验证基线逐字节一致，叶片用例保留 32 个 OMM 三角形。已有参考图直接复用。
+
+独立 GPU 查询测试同时放入重叠、不同变换的网格，以及由两片远处分开的四边形组成的宽网格。确认组合状态、出组后的距离和原始图元 ID。移动对象退出组，后续独立移动重用 TLAS 且新 BLAS 构建数为零。复杂场景边走边编辑的耗时仍需单独采样。首次集成遇到 `Rc<[T]>` 迭代和 HLSL 保留字编译错误，修正后才开始有效 A/B。原始图、分层、日志和对照图在 `falcor-goal-optimize/organized-*`。
+
+## 场景级 BLAS 后的次级着色与选灯查找
+
+基线为 `94b54a25d` 加此前的面积采样、DX12 材质行及几何特化、场景级 BLAS 组织和同一工作树。灯桥镇有窗和空窗，原生 1080p 同机位，RTX 4090／621.47，Agility 620，自动 DXC 1.8.2502.8。固定 ReSTIR DI 五候选、ReSTIR GI 两次漫射反弹、六次光学事件和 0.80 反射粗糙度上限。关闭降噪、抗锯齿与自动画质。各次预热 72 帧、计时 120 帧，正反序各测一轮。
+
+**共用命中和材质读取。** 在硬件光学续追中，推迟从重心坐标恢复的命中位置和几何法线，直接使用材质阶段已经取得的三个顶点。需要做屏幕投影的分支仍在投影前重建原位置。保留原来的位置锚定公式、贴图和射线。早期灯桥镇用立体角灯采样和分散的 BLAS 时此变体未提速，这次复查新的着色与遍历基线。Tileink 复用自己的 `TI_RESOLVE_AT_MATERIAL` 和 `ti_resolve_edges`。参考 Falcor 9.0 的 `Scene::getVertexData`，Microsoft DXR 1.52 的命中属性及 Louis Bavoil（NVIDIA，2025）的活跃状态分析。 [Falcor](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Scene/Scene.slang#L487) · [DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#rayquery-committedtrianglebarycentrics) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+**整数选灯区间表。** 用已分配分布纹理第零行的空闲位置存 128 个票数区间的首末灯号，保留原 24 位积分票数、输入随机数、候选序号与概率。区间首末灯相同时直接读原始票数，其余情况限制原来的页内二分。没有增配纹理，重建分布时增加一次准备派发。参考 George Marsaglia、Wai Wan Tsang、Jingbo Wang（2004）的离散表查找与 Pharr、Jakob、Humphreys（2023）的 Alias 对照。Tileink 独立实现整数逆 CDF 区间限制，没有替换抽签算法。第一次运行漏了派发入口的结束括号，修正后重新配对。 [Marsaglia、Tsang、Wang](https://doi.org/10.18637/jss.v011.i03) · [PBRT Alias Method](https://pbr-book.org/4ed/Sampling_Algorithms/The_Alias_Method)
+
+| DX12 试验 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 |
+| --- | ---: | ---: |
+| 共用读取，基线先跑 | 9.9425／10.3485 → 10.0008／10.7131 | 5.6021／5.9433 → 5.4761／5.6955 |
+| 共用读取，候选先跑 | 10.1382／10.8216 → 9.8186／10.2062 | 5.5429／5.8286 → 5.4704／5.7006 |
+| 选灯区间，基线先跑 | 9.8766／10.4479 → 10.0070／10.4888 | 5.5047／5.7928 → 5.5841／5.8737 |
+| 选灯区间，候选先跑 | 9.9239／10.2861 → 9.9964／10.3946 | 5.4690／5.7037 → 5.6145／5.8440 |
+
+两项的有窗及空窗线性回读均分别逐字节一致。选灯区间表在两个工况都回退，生产版保留原二分。共用读取第一轮有窗结果随短测顺序波动，因此预热后再次用同一二进制跑正反序对照。设备读回在共用读取为 1653 → 1650 MiB，选灯区间表为 1653 MiB。未增减阴影查询或完整光路。原始日志在 `falcor-goal-optimize/optics-material-geometry-*` 与 `optical-ticket-guide-*`。
+
+| 共用读取复测 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 | 有窗光学平均 ms |
+| --- | ---: | ---: | ---: |
+| 预热，正序 | 9.6402／9.6911 → 9.4920／9.5365 | 5.3102／5.3473 → 5.2991／5.3371 | 6.5331 → 6.3809 |
+| 预热，反序 | 9.6421／9.6891 → 9.4842／9.5345 | 5.3300／5.3688 → 5.3017／5.3412 | 6.5382 → 6.3756 |
+
+两轮线性末帧逐字节一致。有窗平均约 103.7 → 105.4 GPU FPS，空窗约 188.0 → 188.7 GPU FPS。保留 DX12 硬件光学阶段的共用读取。会在材质求值以前把命中投影到屏幕的提议池继续走原有的读取顺序。SPIR-V 维持原有编译配置。
+
+正式范围再用同机位、同工具链按候选、基线、基线、候选顺序复测。各次仍预热 72 帧，再计时 120 帧。
+
+| 正式版 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 | 有窗光学平均 ms |
+| --- | ---: | ---: | ---: |
+| 候选先跑 | 9.9199／10.3219 → 9.8687／10.3260 | 5.5408／5.8348 → 5.4708／5.7764 | 6.7138 → 6.6321 |
+| 基线先跑 | 9.9803／10.4591 → 9.9575／10.5421 | 5.4503／5.7928 → 5.4543／5.7487 | 6.7508 → 6.7001 |
+
+有窗光学每轮少 0.05–0.08 ms，整帧平均少 0.02–0.05 ms，长帧没有改善。空窗光学每轮少 0.01–0.02 ms，整帧平均变化受短测波动影响。有窗和空窗的四份线性末帧分别逐字节一致，显存读回 1653 → 1650 MiB。DX12 Release 单线程复测 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion`、`vitrine_clear`、`double_shell` 和 `omm_leaf_reflection`，五张 1080p PNG 与场景级 BLAS 基线逐字节一致。开放和封闭介质、固定和色散 IOR 两项光学编译测试通过。`cargo fmt` 检查和 Release Clippy 通过，Clippy 沿用已有的警告。日志及图像位于 `falcor-goal-optimize/optic-material-final-*` 和 `optic-final-host`。
+
+**不透明候选省去裁切元数据查询。** DX12 光学和 GI 的内联候选循环还要检查射线起点和终点。实验在已有的几何映射记录中附带构建器确认的不透明标记，由候选的几何编号取标记，仅跳过已知不存在的裁切读取。仍执行自交、光源端点与可见性判断，分数覆盖和 OMM 沿用已有处理。借鉴 Juha Sjoholm（NVIDIA，2022）对不透明与非不透明几何的划分，按 Microsoft DXR 1.52 验证候选几何编号及图元域。记录编码为 Tileink 独立实现。 [NVIDIA RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/#non-opaque-geometries) · [DXR 候选几何编号](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#rayquery-candidategeometryindex)
+
+| 不透明标记 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 |
+| --- | ---: | ---: |
+| 正序 | 9.6304／9.6727 → 9.5852／9.6256 | 5.3291／5.3668 → 5.3124／5.3402 |
+| 反序 | 9.6371／9.6891 → 9.5966／9.6379 | 5.2948／5.3330 → 5.3220／5.3596 |
+
+同一工作树、机位、工具链和固定预算。线性末帧逐字节一致，读回均为 1653 MiB。未增减阴影查询或完整光路。有窗节省约 0.04 ms，空窗方向不一致，GI 候选阶段额外花费约 0.015–0.019 ms。因此该变体只保留实验，记录在 `falcor-goal-optimize/organized-opaque-candidates-*`。
+
+## 场景级 BLAS 的可压缩空间
+
+在 `94b54a25d` 加场景级组织和已验证的次级命中读取上，同时读取普通和组织后 BLAS 的 DXR `COMPACTED_SIZE`。之前的构建标志和小缓冲试验保持原有组，且组织后的 BLAS 没有出现在大小回读里。此次只把已允许压缩的组织后 BLAS 加到隔离回读，未实际换地址或复制加速结构。每个值按 DXR 的 256 B 地址粒度向上对齐。沿用 RTX 4090／621.47、Agility 620、DXC 1.8.2502.8、1080p、同机位和固定画质。本轮测量仅需构建和完成 GPU 查询，未用该诊断构建比较帧时或图像。参考 Jiho Choi（NVIDIA，2021）的异步压缩流程和 Microsoft DXR 1.52 的返回值与压缩要求。诊断复用 Tileink 的批量查询。 [Choi，Acceleration Structure Compaction](https://developer.nvidia.com/blog/tips-acceleration-structure-compaction/) · [DXR 压缩大小](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#d3d12_raytracing_acceleration_structure_postbuild_info_compacted_size_desc)
+
+| 工况 | 普通 BLAS 数量，分配 → 可压缩大小 B | 组织后 BLAS 数量，分配 → 可压缩大小 B | 两类总差额 |
+| --- | ---: | ---: | ---: |
+| 有窗 | 126，5,270,656 → 1,857,280 | 287，30,961,664 → 10,125,056 | 23.13 MiB |
+| 空窗 | 126，5,216,384 → 1,838,592 | 285，30,956,288 → 10,122,752 | 23.09 MiB |
+
+进程显存读回均为 1650 MiB。表中差额对应分配宽度，实际显存变化还取决于分配对齐、旧资源的滞留时间和缓冲复用。记录在 `falcor-goal-optimize/organized-compaction-sizes-*`。
+
+随后在同一独立回放第 65 帧执行组织后 BLAS 的 `COMPACT` 复制，保持所有逻辑命中编号，重写需要更新的物理 TLAS 地址。其余普通 BLAS 继续用原分配。避开复制帧，比较每次预热 72 帧后的 120 帧。第一档诊断把源缓冲保留到视口结束，用来验证切换后的遍历和图像。有窗的组织后 BLAS 宽度从 30,961,664 变为 10,125,056 B，空窗从 30,956,288 变为 10,122,752 B。该档进程显存读回 1650 → 1661 MiB，包含同时持有的源缓冲和压缩副本。
+
+| 持有源缓冲的复制试验 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 |
+| --- | ---: | ---: |
+| 候选先跑 | 9.8284／10.2973 → 9.7470／10.1386 | 5.4470／5.7733 → 5.5396／5.7969 |
+| 基线先跑 | 9.9036／10.3834 → 9.9084／10.5032 | 5.4113／5.6750 → 5.4369／5.6832 |
+
+线性末帧在每个工况都与基线逐字节一致。没有增减射线或候选数。整帧收益不稳定，随后在复制提交的 GPU fence 退休时释放旧源缓冲，用相同配置反序复测。原始回读在 `falcor-goal-optimize/organized-compaction-copy-*`。
+
+| 复制后退休源缓冲 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 |
+| --- | ---: | ---: |
+| 候选先跑 | 9.7484／10.1632 → 9.8404／10.3025 | 5.5606／5.8501 → 5.5113／5.7969 |
+| 基线先跑 | 9.7946／10.4970 → 9.7392／10.1110 | 5.5726／5.8491 → 5.4677／5.6965 |
+
+两档进程显存读回均为 1650 → 1629 MiB。每个工况的线性末帧逐字节一致。空窗整帧少 0.05–0.10 ms，有窗正反序方向不一致。该实验在固定机位手动调度复制，未覆盖编辑时的交互停顿、流式构建、显存峰值或 Vulkan。帧时目标优先，压缩保留隔离回放与数据。原始回读位于 `falcor-goal-optimize/organized-compaction-retire-*`。
+
+## 复查灯桥镇次级阴影与命中解码
+
+基线为 `94b54a25d` 加面积采样、DX12 开放介质／纯平移特化、场景级 BLAS 布局和共用材质命中读取。RTX 4090／621.47、DX12 Agility 620、自动 DXC 1.8.2502.8、固定 1080p 同机位、五个 DI 候选、两次 GI 漫射反弹、六次光学事件，关闭 NRD、抗锯齿和自动画质。帧时使用 72 帧预热和其后 120 帧，按候选、基线、基线、候选交替。所有优化变体沿用原采样、端点、遮挡和完整反弹预算。
+
+**按光路重新计数。** 另用独立构建把计数写到光学记录，从合成输出回读第 72 帧。沿用此前的计数办法，分别统计主方向灯、其他选中光源、全遮挡和实际窗后扩展。最近命中指着色器调用，候选指交给着色器的三角形，无法推算硬件节点访问。未将该构建用于看图或计时。显示缓冲只在诊断构建承载数据。原始读回在 `falcor-goal-optimize/town-optical-work-current-*`。
+
+| 光学阶段每帧工作 | 有窗 | 空窗 |
+| --- | ---: | ---: |
+| 涉及光学着色的像素 | 1,383,767 | 111,346 |
+| 最近命中查询 | 7,212,076 | 537,973 |
+| 最近命中候选 | 11,106,620 | 712,845 |
+| 材质求值 | 7,165,000 | 533,172 |
+| 主方向灯阴影查询，完全遮挡 | 3,439,958，3,076,388 | 297,618，273,616 |
+| 其他灯阴影查询，完全遮挡 | 3,403,444，3,265,050 | 286,773，277,725 |
+| 阴影候选 | 7,350,752 | 680,713 |
+| 窗后漫射扩展调用 | 1,255,891 | 111,344 |
+| 由该扩展发出的最近命中查询 | 2,443,234 | 211,518 |
+
+本帧的阴影连接中，有窗完全遮挡约 92.67%，空窗约 94.34%。这只量出遮挡比例，尚未量哪些查询可以共享同一个挡物。当前有窗的最近命中候选约 5.36 次／像素，早期面积采样档为 6.97 次／像素。两次计数对应不同帧与不同完整工作树，不能把差值单独归给 BLAS。
+
+**常量窗后漫射模式。** 将原来传运行时模式的窗后续追按 `HY_TRANSMITTED_MATTE` 单独编译，剩余模式走原函数。两段普通漫射及终末发光连接仍使用原随机序列与材质。参考 Samuli Laine、Tero Karras、Timo Aila（NVIDIA，2013）的宽着色器分歧讨论与 Louis Bavoil（NVIDIA，2025）关于光追状态的分析。候选只独立调整 Tileink 的调用点。相较以前只改续追存活概率，这次没有改变任何样本。 [Laine 等](https://research.nvidia.com/publication/2013-07_megakernels-considered-harmful-wavefront-path-tracing-gpus) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+**ReSTIR GI 二值可见性。** 将已存在的 Vulkan 终点判定扩展到隔离 DX12 变体，单独编译首命中三角形循环。仍验证覆盖率、原图元端点及折边。没有已知终点时沿用原接收面误差范围。使用 Microsoft DXR 1.52 的首命中终止语义与 Pharr、Jakob、Humphreys（2023）的可见性谓词区分，复用 Tileink 自有实现。 [DXR 光线标志](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#ray-flags) · [PBRT 4e](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer)
+
+**共用组织后的命中编号读取。** 同一个物理几何命中对应一条包含逻辑对象和图元基址的记录。把两个结果显式作为一个 `uint2` 取出，避免从宏展开为两个有分支的读取。候选和已提交命中均保留原映射。使用 Microsoft DXR 1.52 的实例、几何与图元编号语义。参考 Bavoil 对着色器活跃状态的分析区分阶段时间与实际 load 数量，测量结果不作为硬件指令计数。与此前的标记试验不同，该候选不增加记录字段，也不省略裁切读取。 [DXR Inline Raytracing](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#inline-raytracing) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+| DX12 变体，基线 → 候选 | 有窗平均／P95 ms | 空窗平均／P95 ms |
+| --- | ---: | ---: |
+| 常量漫射，候选先跑 | 9.7372／10.1519 → 9.7778／10.2646 | 5.5811／5.8378 → 5.4873／5.7672 |
+| 常量漫射，基线先跑 | 9.7430／10.1693 → 9.6960／10.2052 | 5.4444／5.6832 → 5.5080／5.7979 |
+| 二值 GI，候选先跑 | 9.6778／10.1233 → 9.8109／10.2646 | 5.5674／5.8767 → 5.5295／5.9402 |
+| 二值 GI，基线先跑 | 9.6656／10.0567 → 9.6920／10.1120 | 5.5532／5.8808 → 5.5001／5.8542 |
+| 所有几何阶段共用编号，候选先跑 | 10.0594／10.7264 → 9.7997／10.2574 | 5.4758／5.8266 → 5.5678／5.8511 |
+| 所有几何阶段共用编号，基线先跑 | 9.8918／10.3455 → 9.7404／10.2134 | 5.4738／5.7221 → 5.6372／5.8665 |
+
+同一工况的线性末帧逐字节一致。常量漫射显存读回为 1650 → 1710 MiB，整帧没有稳定收益。二值 GI 的有窗结果回退，空窗 GI 重采样仅少约 0.007 ms。两者只保留隔离试验。共用命中编号的有窗光学为 6.7781 → 6.5746 和 6.6567 → 6.5391 ms，空窗整帧回退，因此复查只用于光学阶段。原始计时分别在 `falcor-goal-optimize/transmitted-matte-constant-mode-*`、`gi-binary-endpoint-*` 与 `organized-query-pair-decode-*`。
+
+| 只在光学阶段共用编号 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 | 有窗光学平均 ms |
+| --- | ---: | ---: | ---: |
+| 候选先跑 | 9.7409／10.1356 → 9.8340／10.3414 | 5.4638／5.7334 → 5.4785／5.8143 | 6.5578 → 6.5850 |
+| 基线先跑 | 9.7406／10.2932 → 9.7941／10.2339 | 5.4838／5.6842 → 5.4818／5.6791 | 6.5546 → 6.5809 |
+
+复查没有重复先前的光学收益，两个工况线性末帧逐字节一致，显存均为 1650 MiB。共用编号只保留实验。数据在 `falcor-goal-optimize/organized-query-pair-optics-*`。
+
+#### 同一主方向灯的遮挡三角形复用率
+
+旧的 Bistro 试验混合不同光源且排除了出发实例。这里单独在高度遮挡的灯桥镇复核固定主方向光。保存当前线程上一次被同一主灯确认的全遮挡三角形，再尝试八个 lane 内第一个仍活动、持有记录的邻居。每次用当前线段重做三角形求交，限定无裁切的材质，严格排除射线原图元，允许同一实例里的其他图元继续走 `ti_self` 检查。交点须远离三角形边、平行区和射线起点。两次复核之后仍执行原 DXR 查询，两者均遮挡才计入潜在命中。独立实现，只用原逻辑几何和同帧状态。参考 Eric A. Haines、Donald P. Greenberg（1986）与 Andrew Pearce、David Jevans（1991）的遮挡缓存，Tomas Möller、Ben Trumbore（1997）与 Sven Woop、Carsten Benthin、Ingo Wald（2013）的三角形求交和边界约束。Microsoft HLSL 的 `WaveReadLaneAt` 要求选取活动 lane。 [Haines 与 Greenberg](https://erich.realtimerendering.com/LightBuffer.pdf) · [Pearce 与 Jevans](https://graphicsinterface.org/wp-content/uploads/gi1991-15.pdf) · [Möller 与 Trumbore](https://www.tandfonline.com/doi/abs/10.1080/10867651.1997.10487468) · [Woop 等](https://jcgt.org/published/0002/01/05/) · [Microsoft](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/wavereadlaneat)
+
+| 同机位第 72 帧末帧 | 主灯测试 | 本线程命中 | 同波邻居额外命中 | 硬件可见但预测遮挡 | 合计通过率 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 有窗 | 3,439,958 | 51,118 | 7,174 | 0 | 1.6946% |
+| 空窗 | 297,618 | 3,423 | 560 | 0 | 1.3383% |
+
+主灯总查询数与先前独立计数吻合。比例的分母是主方向灯阴影线，有窗潜在命中占该帧全部光学阴影线约 0.85%。这些线段没有实际从生产遍历中移除，也不计入完整光路的减少。无跨帧数据和新增查询。该相邻方式覆盖率低，保留诊断。此结果不覆盖按光源平面位置索引的邻域方案、其他灯、运动或 Vulkan。原始图层为 `falcor-goal-optimize/town-sun-blocker-coherence-*`，插桩构建不用于帧时与画质评估。
+
+## 用实例掩码隔开阴影端点
+
+基线为 `94b54a25d` 加同一工作树的面积采样、开放介质与纯平移变体、场景级 BLAS 和次级命中读取。RTX 4090／621.47、DX12 Agility 620、自动 DXC 1.8.2502.8。灯桥镇 1080p 同机位、HDR 原始输出、固定五个 DI 候选、两次 GI 漫射反弹、六次光学事件，关闭 NRD、抗锯齿和自动画质。计时 72 帧预热、其后 120 帧，以候选、基线、基线、候选顺序比较。
+
+Falcor 9.0 的原生不透明遮挡可以由 DXR 在首个确认命中时终止。Tileink 需要判断原始射线的源图元、发光图元及折边。旧的硬件近交加回退实验没有先从硬件候选中隔离端点。本次在隔离构建利用 DXR 八位掩码中的四个空闲位给实心物理组分区。为每个逻辑对象保存其全部物理分区位，包含拆分后的所有部分。首段仅访问与源对象和灯面都无关的分区。全段沿用原始 `TMin`／`TMax`。首段只在确认严格区间内的实心挡物后返回零可见性。原低位仍负责相机、介质、直接光与次级光可见性。裁切图元、可能带透射的阴影路径与未确认区间仍经原验证。第一档未击中时重查所有原分区。第二档分三个实心区和一个其余区，确定未命中时回退只查首段没有覆盖的区，若命中落在端点边界则回退全范围。两档分别用同一分区布局的普通查询作对照。参考 Microsoft DXR 1.52 的掩码、首命中及区间规范、Juha Sjoholm（NVIDIA，2022）的不透明几何指南和 NVIDIA GameWorks Falcor 9.0 的内联阴影。实例映射和回退逻辑为 Tileink 独立实现。 [DXR 实例掩码](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#instance-masking) · [NVIDIA RTX 指南](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [Falcor 9.0](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Scene/RaytracingInline.slang#L330)
+
+| DX12 变体 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 | 有窗光学平均 ms |
+| --- | ---: | ---: | ---: |
+| 四个区，回退全范围，候选先跑 | 9.8620／10.3076 → 10.1668／10.5390 | 5.4200／5.6873 → 5.5371／5.8348 | 6.6392 → 6.9447 |
+| 四个区，回退全范围，基线先跑 | 9.7502／10.1396 → 10.0720／10.4673 | 5.4891／5.7897 → 5.5415／5.8327 | 6.5614 → 6.8999 |
+| 三个区，回退剩余区，候选先跑 | 9.7840／10.2666 → 10.3833／10.8820 | 5.5316／5.8429 → 5.4925／5.8122 | 6.5658 → 7.1404 |
+| 三个区，回退剩余区，基线先跑 | 9.7059／10.1038 → 10.2071／10.6414 | 5.5438／5.8593 → 5.5916／5.7498 | 6.5347 → 7.0066 |
+
+两种窗格均为 617 个逻辑物体，原掩码 13，79 个预留记录的原掩码为零。两档的线性末帧分别与对照及先前未分区基线逐字节一致。四区案例显存读回约 1650 MiB，三区 1650 → 1653 MiB。独立计数的四区变体有窗共评估 6,843,402 条光学阴影，硬件首段确认 2,334,072 条（34.11%）。空窗为 584,391 条，首段确认 160,060 条（27.39%）。两档余下分别增加 4,509,330 和 424,331 次阴影查询，相对于原单次查询。计数帧没有把硬件原查询非零的可见性误判为遮挡。未增加完整光路。两个时序变体的有窗光学阶段都回退，因此仅保留实验。记录在 `falcor-goal-optimize/dxr-shadow-buckets-*` 和 `dxr-shadow-disjoint-buckets-*`。
+
+## 点采样裁切的二值遮挡
+
+同一灯桥镇回放有 26 条光追裁切材质记录，全部使用硬阈值，且已通过 `Opacity::point_cutouts` 的整页最近采样和相同记录检查。这些记录不走原来的块压缩裁切特化。保留原区间、端点、折边、纹素和透明轮廓，首个通过这些条件的实心挡物即可返回零可见性。分数覆盖继续累积透过率，有真实薄片染色的分支在此判断之前处理。参照 Khronos 3D Formats Working Group（2021，glTF 2.0.1）的 `MASK` 与 `BLEND` 区别、Pharr、Jakob、Humphreys（2023）的二值可见性谓词及 Microsoft DXR 1.52 的首命中语义。实际证明来自 Tileink 自己的材质表和 `ti_coverage`，没有采用其他引擎的遮挡代码。 [Khronos glTF 2.0.1](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage) · [PBRT 4e](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#ray-flags)
+
+预检用新宿主字段显式区分全二值和含分数覆盖，记录显示灯桥镇满足全二值资格。有窗整帧为 9.8917／10.5277 → 9.7562／10.3557 和 10.1994／10.7981 → 9.5514／9.9809 ms。空窗为 5.3917／5.6545 → 5.4819／5.8092 和 5.4464／5.7795 → 5.4416／5.7293 ms。预检中的材质证明日志每帧生成，因此移除日志并收窄到已有点采样裁切证明后重测。新档只改 DX12 光学和 ReSTIR GI 使用的完全二值遮挡。
+
+| DX12 点采样裁切 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 | 有窗光学平均 ms |
+| --- | ---: | ---: | ---: |
+| 候选先跑 | 9.4145／9.4587 → 9.3620／9.4095 | 5.3095／5.3432 → 5.2810／5.3135 | 6.3135 → 6.2684 |
+| 基线先跑 | 9.4340／9.4833 → 9.3770／9.4228 | 5.2891／5.3228 → 5.2813／5.3125 | 6.3306 → 6.2741 |
+
+同一工况的线性末帧逐字节一致。两场显存读回 1650 → 1647 MiB。未增加完整光路或阴影查询。记录在 `falcor-goal-optimize/binary-opacity-palette-*` 与 `point-opacity-termination-*`。
+
+正式构建最初让光学与 ReSTIR GI 候选同时使用简化，并用上一轮对照二进制再交错回放。有窗整帧 9.8466／10.3291 → 9.6414／10.0669 和 9.7979／10.2636 → 9.6459／10.0792 ms，光学阶段分别少 0.1484 和 0.1253 ms。空窗整帧 5.4313／5.6842 → 5.4970／5.8092 和 5.4398／5.6852 → 5.5489／5.8163 ms，差值主要出现在 GI 候选阶段。此轮所有线性末帧逐字节一致。虽然预检的空窗结果较好，正式对照两轮方向一致地回退，因此收窄到光学阶段。宽范围正式版同时通过两项开放／闭合及固定／色散 IOR 编译单测和 DX12 Release Clippy，后者保留既有警告。原始计时为 `falcor-goal-optimize/point-opacity-final-*`。
+
+收窄后用相同对照重新交错。两轮空窗分别从 5.4879／5.7979 到 5.4615／5.7129 ms，从 5.4255／5.6975 到 5.4020／5.6576 ms。两轮有窗分别从 9.6420／9.9850 到 9.6944／10.0956 ms，从 9.9244／10.5882 到 9.7750／10.5544 ms，短测方向不同。两档线性末帧逐字节一致，设备显存读回 1650 → 1647 MiB。DX12 Release 单线程重跑 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion`、`vitrine_clear`、`double_shell` 和 `omm_leaf_reflection`，五个 1080p PNG 与上轮逐字节一致。叶片场景实际映射 32 个 OMM 三角形。记录在 `falcor-goal-optimize/point-opacity-optics-final-*` 和 `point-optics-host-*`。跨进程短测不足以证明 GI 候选的延迟来自此次宏改动，另用同一二进制隔离作用阶段。
+
+### 同一二进制分开测光学与 GI 候选
+
+沿用上述 1080p DX12 固定画质与灯桥镇机位。将基线、仅光学、仅 ReSTIR GI 候选、两段同开四种编译结果放进同一回放程序。每种跑两轮，第二轮反序，单轮预热 72 帧并计时 120 帧。另用 `omm_leaf_reflection` 的镜面和裁切卡片测试不同几何，用全页最近采样的硬阈值图集满足相同材质证明。该临时变体与原 BC7／OMM 正式回归分开，首次没有启用阶段计时的试跑未计入下表。表中为两轮均值及两轮 P95 的均值，后者并非合并帧的 P95。
+
+| 场景 | 启用范围 | 整帧平均／P95 ms | 光学平均 ms | GI 候选平均 ms |
+| --- | --- | ---: | ---: | ---: |
+| 灯桥镇有窗 | 基线 | 9.9331／10.4167 | 6.6980 | 0.5902 |
+| 灯桥镇有窗 | 仅光学 | 9.7645／10.2682 | 6.5613 | 0.5928 |
+| 灯桥镇有窗 | 仅 GI 候选 | 9.9183／10.3921 | 6.6845 | 0.5903 |
+| 灯桥镇有窗 | 两段 | 9.7843／10.3362 | 6.5674 | 0.5887 |
+| 灯桥镇空窗 | 基线 | 5.4450／5.6832 | 0.5238 | 1.8052 |
+| 灯桥镇空窗 | 仅光学 | 5.4646／5.7374 | 0.5230 | 1.8076 |
+| 灯桥镇空窗 | 仅 GI 候选 | 5.4899／5.7641 | 0.5239 | 1.8299 |
+| 灯桥镇空窗 | 两段 | 5.4237／5.6873 | 0.5218 | 1.8031 |
+| 镜面／最近采样裁切 | 基线 | 4.4531／4.7340 | 2.4175 | 0.1006 |
+| 镜面／最近采样裁切 | 仅光学 | 4.4899／4.7780 | 2.4238 | 0.1009 |
+| 镜面／最近采样裁切 | 仅 GI 候选 | 4.5558／4.9393 | 2.4634 | 0.1013 |
+| 镜面／最近采样裁切 | 两段 | 4.4481／4.7447 | 2.4011 | 0.1006 |
+
+初次跨二进制空窗慢 0.07–0.11 ms 的结果未在两段同开时复现。单开 GI 时空窗 GI 候选多 0.025 ms，在已开光学的基础上再开 GI 则少 0.005 ms。镜面裁切小场景的 GI 候选差异小于 0.001 ms，整帧差异主要来自光学阶段和其他开销。上述结果不足以把早先的整帧回退归因于 GI 着色器内的提前返回，也没有建立拓展到 GI 的可重复收益。空窗首交直接落在室内不透明接收面，GI 候选基线耗时约为有窗的三倍。有窗的仅光学档在这次隔离复测中省下 0.137 ms 光学时间和 0.169 ms 整帧时间。保留 DX12 光学阶段的二值提前结束，GI 候选保留原查询实现，照常检查遮挡并继续原有光照计算。尚未验证其他镜头和 GPU。每个场景的末帧在四种范围间一致，灯桥镇比较线性读回，小场景比较 PNG。日志为 `falcor-goal-optimize/point-alpha-scope-measured-*`。
+
+## 方向灯光平面上的保守遮挡格
+
+上一轮按相邻线程复核同一遮挡三角形，有窗的主灯阴影命中共享率仅 1.69%。本轮查同一个阴影方向上的空间相干性。在固定硬方向灯的平面上投影静态、全覆盖、不透射且参与直接光遮挡的三角形。仅当三角形严格覆盖整格加边界裕量时保留其最靠背光侧的深度。射线起点严格落在证实遮挡的深度后方、且来源与遮挡属于不同逻辑物体时才可以提前返回。格边、同物体、裁切和未知区域继续原 DXR 查询。通过玻璃染色的光路仍按原实现处理，主阴影的最近距离也沿用原实现。仅挂在光学阶段对主方向灯的次级遮挡查询。
+
+参考 Andrew Pearce 与 David Jevans（1991）按空间索引复用遮挡证明、Eric A. Haines 与 Donald P. Greenberg（1986）的光源缓冲思想（出处见 Pharr、Jakob、Humphreys 2023 的文献综述），以及 Microsoft DX12 Tier 3 `SV_InnerCoverage` 对全覆盖的定义。试验使用 Tileink 捕获几何和独立 CPU 三角形边函数，未采用外部实现或 DX12 保守光栅化。用最小而非中心深度证明整格，避免把只覆盖部分格的表面用作完全挡光。 [Pearce 与 Jevans](https://graphicsinterface.org/wp-content/uploads/gi1991-15.pdf) · [PBRT 4e，Optimizing Visibility Testing](https://pbr-book.org/4ed/Light_Sources/Further_Reading#OptimizingVisibilityTesting) · [Microsoft SV_InnerCoverage](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sv-innercoverage)
+
+Tileink `94b54a25d` 加本报告保留的场景级 BLAS、面积采样、共用命中读取及 DX12 光学二值裁切。沿用灯桥镇有窗、空窗固定 1080p 同机位和固定画质，RTX 4090／621.47、DX12 Agility 620、自动 DXC 1.8.2502.8，关闭 NRD、抗锯齿和自动画质。五个 DI 候选、两次 GI 漫射反弹和六次光学事件。CPU 每份网格 512 × 512、每格 0.125 世界单位，用捕获相机在光平面的投影确定覆盖范围。首档每份 2,097,232 字节，两个工况各用约 2 秒离线构建。宿主在回放时验证 617 条源对象映射、掩码和挡光候选材质。该验证仅适用于这两份冻结捕获。从网格中得不到证明时照常查询，未修改原始光路或阴影候选预算。
+
+| 第 72 帧独立验证，每帧 | 有窗 | 空窗 |
+| --- | ---: | ---: |
+| 光学主灯阴影查询 | 3,439,958 | 297,618 |
+| 原 DXR 确认完全遮挡 | 3,076,388 | 273,616 |
+| 网格证明完全遮挡 | 1,408,782（40.95%） | 160,587（53.96%） |
+| 网格证明遮挡但原查询仍有透光 | 0 | 0 |
+
+计数版保留所有原 DXR 查询，数字是独立末帧可替代的阴影线，非完整路径或 FPS。原来的按线程复用试验验证同一帧、同一机位。正式计时版省去通过证明的查询，另以基线、候选、候选、基线重复实测。每轮预热 72 帧并计时 120 帧。各工况线性末帧逐字节一致。
+
+| DX12 工况 | 整帧平均／P95 ms，基线 → 网格 | 光学平均 ms，基线 → 网格 |
+| --- | ---: | ---: |
+| 有窗，基线先跑 | 9.8264／10.2707 → 9.9283／10.4970 | 6.6312 → 6.6944 |
+| 有窗，候选先跑 | 9.6495／10.0588 → 9.8813／10.3199 | 6.4771 → 6.6572 |
+| 空窗，基线先跑 | 5.5561／5.8409 → 5.4751／5.7211 | 0.5242 → 0.5205 |
+| 空窗，候选先跑 | 5.4688／5.6668 → 5.4541／5.7037 | 0.5220 → 0.5222 |
+
+显存读回 1647 → 1652 MiB。空窗光学时间基本持平，有窗目标阶段两轮回退。只确认首档的整段代价抵消了更少的 DXR 阴影调用，没有硬件计数拆分格查找、线程等待和 RT 单元吞吐。该档留在隔离回放，数据在 `falcor-goal-optimize/sun-cell-occlusion-*`。
+
+第二档按灯方向绝对值最大的轴投影，着色器从相机及灯方向生成局部坐标，只读取一条格记录。每个工况的网格仍为 512 × 512，证明覆盖 214,566 格，离线构建约 1.6 秒。独立第 72 帧有窗的 3,439,958 条主灯阴影线中验证 1,707,063 条（49.62%），空窗的 297,618 条中验证 193,665 条（65.07%），两档无误判。另对照把格检查放在主灯材质求值前，证实遮挡时同时跳过本次主灯的着色。完整采样预算和其他灯维持原有规则。
+
+| DX12 工况 | 基线平均／P95 ms | 单次读取，平均／P95 ms | 着色前检查，平均／P95 ms | 光学平均 ms，三档 |
+| --- | ---: | ---: | ---: | ---: |
+| 有窗，基线先跑 | 9.7313／10.2636 | 9.9446／10.3219 | 9.9574／10.4305 | 6.5410／6.7213／6.7327 |
+| 有窗，候选先跑 | 9.7663／10.2369 | 9.8929／10.3619 | 10.0153／10.4284 | 6.5606／6.6928／6.7710 |
+| 空窗，基线先跑 | 5.5212／5.8266 | 5.4634／5.6730 | 5.4327／5.8112 | 0.5232／0.5215／0.5219 |
+| 空窗，候选先跑 | 5.4376／5.6832 | 5.5277／5.8081 | 5.4373／5.6658 | 0.5198／0.5236／0.5218 |
+
+各工况的线性末帧逐字节一致，显存读回仍为 1647 → 1652 MiB。更轻的查找与更早的阴影决策都未复现可采用的提速。不引入缓存、资源和额外维护，只保留回放。原始数据为 `falcor-goal-optimize/sun-cell-single-load-*`。计数仅覆盖硬方向灯和两份冻结捕获，不能推广到面灯、动态几何、其他机位或后端。
+
+## 组织后实心几何的候选重复标志
+
+Microsoft 的 DXR 几何标志说明，关闭 `NO_DUPLICATE_ANYHIT_INVOCATION` 允许构建器用多个包围盒覆盖同一个长图元。该实验只在隔离的灯桥镇原始回放对已确认无裁切的多几何 BLAS 部件关闭此标志。允许构建器选择新的物理布局，沿用图元、端点、阴影射线和反弹配置。普通 BLAS 和带裁切的部件继续保持原标志。此诊断仅覆盖不执行透明层累计的固定画质路径。若推广，仍须考虑会对同一薄片累计透过率的调用者。参考 Microsoft DXR 1.52 和 NVIDIA Juha Sjoholm（2022）的构建建议。 [Microsoft 几何标志](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_raytracing_geometry_flags) · [NVIDIA RTX 指南](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/)
+
+使用宽范围点裁切正式版为基线，RTX 4090／621.47、DX12 Agility 620、自动 DXC 1.8.2502.8，同一 1080p 固定画质灯桥镇和两轮反序的 72 帧预热、120 帧计时。两档不增减完整光路或阴影查询预算。
+
+| 组织后实心几何允许重复候选 | 有窗平均／P95 ms，基线 → 候选 | 空窗平均／P95 ms，基线 → 候选 |
+| --- | ---: | ---: |
+| 候选先跑 | 9.7066／10.1786 → 9.6411／10.0864 | 5.6978／6.5597 → 5.5127／5.7610 |
+| 基线先跑 | 9.7417／10.1980 → 9.6851／10.0844 | 5.4342／5.6986 → 5.5666／5.8511 |
+
+有窗光学阶段少 0.021–0.046 ms。空窗两次方向不一致，设备显存读回 1647 → 1653 MiB。变体各自两次末帧一致，线性图跨变体有差异。RGB8 平均绝对通道差有窗 0.224、空窗 3.687；P99 分别为 5 与 54。平均线性 RGB 有窗 0.370984 → 0.370980、空窗 0.642732 → 0.642747。仅凭均值不能判断相交差异发生在哪些光路，这次没有分层验证。收益和质量证据不足以推广，候选留在 `falcor-goal-optimize/opaque-blas-repartition-*`。
+
 ## 来源与范围
 
 - Jim MacArthur、Martin Stich（NVIDIA，2020）《Profiling DXR Shaders with Timer Instrumentation》用于隔离构建的 GPU 全局计时器。诊断调用 NVIDIA NVAPI 头文件及 Windows 线程内扩展槽，未将外部头文件加入 Tileink。 [NVIDIA](https://developer.nvidia.com/blog/profiling-dxr-shaders-with-timer-instrumentation/)

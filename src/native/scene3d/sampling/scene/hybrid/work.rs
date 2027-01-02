@@ -8,16 +8,23 @@ pub(super) struct Work {
     buffer: Buffer,
     bytes: u32,
     pub slots: u32,
+    pub matte_capacity: u32,
 }
 
 // Keep the camera depth and eight containing object IDs after the
 // irradiance table. The two work lists and counters keep their offsets.
 const SENSOR_BYTES: u32 = 9 * 4;
+const MATTE_BYTES: u32 = 112;
 // The optional
 // tail stores current-frame irradiance for sharp optical paths. Each entry
 // contains six key words, two counts and six pairs of fixed-point sums.
 // Keep the list usable even on devices with no room for the tail.
-fn work_layout([w, h]: [u32; 2], reuse: bool, limit: u32) -> Result<(u32, u32)> {
+fn work_layout(
+    [w, h]: [u32; 2],
+    reuse: bool,
+    matte_budget_mib: u32,
+    limit: u32,
+) -> Result<(u32, u32, u32)> {
     const STRIDE: u32 = 80;
     let pixels = w
         .checked_mul(h)
@@ -38,7 +45,10 @@ fn work_layout([w, h]: [u32; 2], reuse: bool, limit: u32) -> Result<(u32, u32)> 
     } else {
         0
     };
-    Ok((bytes + slots * STRIDE, slots))
+    let bytes = bytes + slots * STRIDE;
+    let matte_bytes = (limit - bytes).min(matte_budget_mib.saturating_mul(1 << 20));
+    let matte_capacity = pixels.min(matte_bytes / MATTE_BYTES);
+    Ok((bytes + matte_capacity * MATTE_BYTES, slots, matte_capacity))
 }
 
 impl Work {
@@ -47,20 +57,21 @@ impl Work {
         device: &SamplingDevice,
         size: [u32; 2],
         reuse: bool,
+        matte_budget_mib: u32,
     ) -> Result<&'a Self> {
         let adapter = &device.context.adapter;
         let limit = adapter.limits().storage_buffer_bytes;
-        let (bytes, slots) = work_layout(size, reuse, limit)?;
-        if work
-            .as_ref()
-            .is_none_or(|w| w.bytes != bytes || w.slots != slots)
-        {
+        let (bytes, slots, matte_capacity) = work_layout(size, reuse, matte_budget_mib, limit)?;
+        if work.as_ref().is_none_or(|w| {
+            w.bytes != bytes || w.slots != slots || w.matte_capacity != matte_capacity
+        }) {
             let buffer = Buffer::new(adapter, bytes as usize).map_err(NativeError::Recording)?;
             *work = Some(Self {
                 clear: super::super::photons::clear_buckets([1, 1])?,
                 buffer,
                 bytes,
                 slots,
+                matte_capacity,
             });
         }
         work.as_ref()
@@ -97,18 +108,40 @@ mod tests {
         ] {
             let n = size[0] * size[1];
             let mandatory = 16 + n * 8 + SENSOR_BYTES;
-            assert_eq!(work_layout(size, false, u32::MAX).unwrap(), (mandatory, 0));
-            assert!(work_layout(size, true, mandatory - 1).is_err());
+            assert_eq!(
+                work_layout(size, false, 0, u32::MAX).unwrap(),
+                (mandatory, 0, 0)
+            );
+            assert!(work_layout(size, true, 0, mandatory - 1).is_err());
             for room in [0, 79, 80, 480, 1 << 27] {
                 let limit = mandatory + room;
-                let (bytes, slots) = work_layout(size, true, limit).unwrap();
+                let (bytes, slots, matte_capacity) = work_layout(size, true, 0, limit).unwrap();
                 assert!(slots == 0 || slots.is_power_of_two());
                 assert_eq!(slots > 0, room >= 80 && n >= 16);
                 assert!(5 * slots <= n && slots <= 1 << 17);
                 assert_eq!(bytes, mandatory + slots * 80);
+                assert_eq!(matte_capacity, 0);
                 assert!(bytes <= limit);
             }
         }
-        assert!(work_layout([u32::MAX, 2], true, u32::MAX).is_err());
+        assert!(work_layout([u32::MAX, 2], true, 0, u32::MAX).is_err());
+    }
+
+    #[test]
+    fn hybrid_matte_work_fits_the_buffer_and_caps_its_own_capacity() {
+        let size = [1920, 1080];
+        let mandatory = 16 + size[0] * size[1] * 8 + SENSOR_BYTES;
+        for budget in [0, 1, 64, 128] {
+            for room in [0, MATTE_BYTES - 1, 2 * MATTE_BYTES, 256 << 20] {
+                let (bytes, slots, capacity) =
+                    work_layout(size, false, budget, mandatory + room).unwrap();
+                assert_eq!(slots, 0);
+                assert_eq!(capacity, room.min(budget << 20) / MATTE_BYTES);
+                assert_eq!(bytes, mandatory + capacity * MATTE_BYTES);
+            }
+        }
+        let (bytes, _, capacity) = work_layout([2, 7], false, 128, u32::MAX).unwrap();
+        assert_eq!(capacity, 14);
+        assert_eq!(bytes, 16 + SENSOR_BYTES + 14 * (8 + MATTE_BYTES));
     }
 }

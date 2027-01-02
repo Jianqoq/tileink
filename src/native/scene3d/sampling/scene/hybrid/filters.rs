@@ -3,15 +3,13 @@ use super::{NrdSettings, Result, invalid};
 
 /// User controls for hybrid denoising.
 ///
-/// Select each NRD channel in `Settings`. The AO footprint is independent
-/// of the lighting denoisers.
+/// Select each NRD channel in `Settings`.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct FilterSettings {
     pub nrd: NrdSettings,
     /// Retained for source compatibility with older hosts.
     pub shadow: ShadowFilter,
     pub direct: DiffuseFilter,
-    pub ao: AoFilter,
     pub reflection: ReflectionFilter,
     /// Retained for hosts that serialized the former probe prefilter option.
     pub local_probe_mix: bool,
@@ -33,11 +31,7 @@ impl FilterSettings {
         if !self.nrd.valid() {
             return Err(invalid("invalid NRD limits, history lengths or blur radii"));
         }
-        if !self.shadow.valid()
-            || !self.direct.valid()
-            || !self.ao.valid()
-            || !self.reflection.valid()
-        {
+        if !self.shadow.valid() || !self.direct.valid() || !self.reflection.valid() {
             return Err(invalid("invalid spatial reconstruction settings"));
         }
         Ok(())
@@ -46,13 +40,12 @@ impl FilterSettings {
     pub(super) fn rows(&self) -> [[u32; 4]; FILTER_ROWS] {
         let s = self.shadow;
         let d = self.direct;
-        let a = self.ao;
         let r = self.reflection;
         let b = self.nrd.reblur;
         [
             [s.radius as f32, s.normal_cos, s.plane_pixels, s.falloff].map(f32::to_bits),
             [d.radius as f32, d.normal_cos, d.plane_pixels, d.falloff].map(f32::to_bits),
-            [a.radius as f32, a.normal_cos, a.plane_pixels, a.falloff].map(f32::to_bits),
+            [0; 4],
             [
                 r.radius as f32,
                 r.normal_cos,
@@ -155,39 +148,6 @@ impl DiffuseFilter {
     }
 }
 
-/// Spatial · Ambient occlusion controls.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AoFilter {
-    /// Pixel radius of the neighborhood. A larger radius reads more pixels. Range: 0–8.
-    pub radius: u32,
-    /// Minimum normal dot product. Higher values preserve sharper creases. Range: 0–0.999.
-    pub normal_cos: f32,
-    /// Limit distance from the receiver plane in pixel widths. Range: 0.01–8.
-    pub plane_pixels: f32,
-    /// Increase to give less weight to distant samples. Range: 0–16.
-    pub falloff: f32,
-}
-
-impl Default for AoFilter {
-    fn default() -> Self {
-        Self {
-            radius: 2,
-            normal_cos: 0.9,
-            plane_pixels: 1.0,
-            falloff: 0.25,
-        }
-    }
-}
-
-impl AoFilter {
-    fn valid(self) -> bool {
-        self.radius <= 8
-            && (0.0..=0.999).contains(&self.normal_cos)
-            && (0.01..=8.0).contains(&self.plane_pixels)
-            && (0.0..=16.0).contains(&self.falloff)
-    }
-}
-
 /// Spatial · Reflections controls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReflectionFilter {
@@ -266,7 +226,6 @@ mod tests {
         f.reflection.normal_cos = 1.;
         assert!(f.validate().is_err());
         f.reflection.normal_cos = 0.5;
-        f.ao.radius = 0;
         f.validate().unwrap();
     }
 }

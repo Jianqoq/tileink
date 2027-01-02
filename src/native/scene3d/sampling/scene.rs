@@ -50,6 +50,7 @@ pub(super) struct Layout {
     pub transport_masks: bool,
     pub clustered: bool,
     pub grouped: bool,
+    pub organized: bool,
     pub software: bool,
 }
 impl Layout {
@@ -78,6 +79,7 @@ impl Layout {
             && self.transport_masks == next.transport_masks
             && self.clustered == next.clustered
             && self.grouped == next.grouped
+            && self.organized == next.organized
             && self.software == next.software
     }
 }
@@ -94,6 +96,8 @@ mod lod;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod maintenance;
 mod membership;
+#[cfg(feature = "dx12")]
+mod organization;
 mod pose_groups;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod redirect;
@@ -346,6 +350,7 @@ impl QueryView {
             transport_masks: !self.opacity.transport_masks.is_empty(),
             clustered: self.geometry == RayGeometry::RtxMegaGeometry,
             grouped: self.map.groups.is_some(),
+            organized: self.map.organized(),
             software: false,
         }
     }

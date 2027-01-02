@@ -84,9 +84,10 @@ See the [3D research credits](docs/native/research-credits.md) for the full auth
 | Earlier experiments, including antialiasing, atmospheric and surface transport, path reuse, and GPU execution | [A1–A26](docs/native/research-credits.md#旧实验和技术报告的文献索引) |
 | Receiver-local light sampling for hybrid reflections | [Bistro receiver experiment](docs/native/experiments/bistro-hybrid-receiver-lighting.md#研究与署名) |
 | Indirect path reuse behind glass | [Rear receiver experiments](docs/native/experiments/rear-transmission-gi-reuse.md#资料与实现边界) |
-| Rough-glass GPU profiling and binary visibility | [GPU timer and DXR references](docs/native/experiments/rough-glass-path-profile.md#来源与范围) |
+| Rough-glass GPU profiling and binary visibility | [GPU timer and DXR references](docs/native/experiments/rough-glass-path-profile.md#来源与范围), [secondary shadow measurements](docs/native/experiments/rough-glass-path-profile.md#复查灯桥镇次级阴影与命中解码), and [DXR masking and point cutouts](docs/native/experiments/rough-glass-path-profile.md#用实例掩码隔开阴影端点) |
+| DX12 hybrid pipeline comparison and ambient occlusion | [Falcor stage comparison and GTAO](docs/native/experiments/falcor-hybrid-dx12-audit.md), and [conservative directional shadow coverage](docs/native/experiments/rough-glass-path-profile.md#方向灯光平面上的保守遮挡格) |
+| DXR mesh organization and secondary hit shading | [Scene-level BLAS organization](docs/native/experiments/rough-glass-path-profile.md#tileink-dx12-场景级-blas-组织) and [secondary hit experiments](docs/native/experiments/rough-glass-path-profile.md#场景级-blas-后的次级着色与选灯查找) |
 | Path tracing with exclusively mesh emitters | [Triangle emitter evaluation](docs/native/experiments/bistro-nee-at.md#纯三角形发光体的候选求值) |
-| Frame-time feedback and adaptive hybrid ray budgets | [Design sources and experiments](docs/native/experiments/adaptive-render-quality.md#控制与光路) |
 
 ## Maintaining this record
 

@@ -49,7 +49,7 @@ impl SceneStats {
         let mut mesh_refits = 0;
         for (i, mesh) in build.meshes.iter().enumerate() {
             let width = build.width(i);
-            if width == 0 {
+            if width == 0 || map.owns_mesh(i) {
                 continue;
             }
             let changed = build.meshes[i..i + width].iter().any(|m| m.refresh);
@@ -65,6 +65,18 @@ impl SceneStats {
         let writes = map.native.metadata.len();
         #[cfg(feature = "metal")]
         let writes = build.instances.len();
+        #[cfg(feature = "dx12")]
+        let writes = if let Some(records) = map.native.organized_records() {
+            mesh_builds += map.native.organized_builds();
+            records.len()
+        } else {
+            writes
+        };
+        let record_bytes = if map.organized() {
+            writes * 64
+        } else {
+            writes * 16 + usize::from(writes > 0) * 16
+        };
         Self {
             checked_instances: 0,
             update: if build.refit {
@@ -79,10 +91,7 @@ impl SceneStats {
                 .partition
                 .as_ref()
                 .map_or(0, |p| build.instances.len().min(p.count as usize)),
-            upload_bytes: bytes
-                + writes * 16
-                + usize::from(writes > 0) * 16
-                + usize::from(build.partition.is_some()) * 32,
+            upload_bytes: bytes + record_bytes + usize::from(build.partition.is_some()) * 32,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             scratch_reused: map.native.scratch_reused,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -327,6 +336,7 @@ impl QueryView {
             && !replace
             && !changed.is_empty()
             && self.map.groups.is_none()
+            && !self.map.organized()
             && self.motion.is_none()
             && self.inputs.iter().all(|m| m.pose.is_none())
             && changed.iter().all(|&(i, key)| {
@@ -385,6 +395,8 @@ impl QueryView {
             )
         };
         let mut build = Build {
+            #[cfg(feature = "dx12")]
+            organization: None,
             groups: self.map.groups.clone(),
             resident: moves,
             rebuild_meshes,
@@ -395,6 +407,16 @@ impl QueryView {
             count: self.map.count,
             refit,
         };
+        #[cfg(feature = "dx12")]
+        if let Some(previous) = self.map.native.organization() {
+            debug_assert!(!resize && !replace);
+            let mut layout = previous.clone();
+            for &(index, key) in rows {
+                layout.models[index] = key.model;
+            }
+            build.organization = Some(std::rc::Rc::new(layout));
+            super::top::rebuild(&mut build, &self.keys, n, 0);
+        }
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         if mesh_dirty_flags && retain && !replace && self.motion.is_none() {
             self.defer_idle_cuts(&mut build, rows);

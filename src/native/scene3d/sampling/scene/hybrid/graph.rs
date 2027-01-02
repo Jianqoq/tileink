@@ -79,7 +79,7 @@ impl Stage {
             Self::Geometry => "Hybrid geometry and reservoirs",
             Self::Direct => "Hybrid direct light",
             Self::Shadow => "Hybrid shadow denoise",
-            Self::Ambient => "Hybrid ambient and work queues",
+            Self::Ambient => "Hybrid contact shadows and work queues",
             Self::RestirGi => "Hybrid indirect / ReSTIR GI",
             Self::OrcaSharc => "Hybrid indirect / ORCA + SHaRC",
             Self::Nrc => "Hybrid indirect / NRC",

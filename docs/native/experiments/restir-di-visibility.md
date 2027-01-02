@@ -66,15 +66,15 @@
 | 研究 | 机制与 Tileink 试验状态 |
 | --- | --- |
 | NVIDIA RTX 团队，2026，[Real-Time Path Tracing in Games §10](https://github.com/NVIDIA-RTX/Whitepapers/blob/main/pt_performance_whitepaper/README.md#10-denoising-and-ray-reconstruction) | RR 前扰动历史与邻居选择，减少结构化误差。已在 RR 原型同场景测试。木台帧间 P95 降约 20%，红墙基本持平。 |
-| Orion Junkins、Markus Kettunen、Daqi Lin、Ravi Ramamoorthi、Chris Wyman，HPG 2026，[Compatibility-Guided Neighbor Selection for ReSTIR](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) | 按光路相容性选择供样邻居，兼顾方差和相关性。论文测试中时序协方差低 22%–49%，增量成本 2%–5%。当前只试过固定几何阈值拒绝供样，有木台回退。论文的邻居选择算法未在 Tileink 实测。 [几何阈值试验](lumenfold-hybrid-noise.md#restir-di-网格灯面几何复用检查) |
-| Rohan Sawhney、Daqi Lin、Markus Kettunen、Benedikt Bitterli、Ravi Ramamoorthi、Chris Wyman、Matt Pharr，TOG 2024，[Decorrelating ReSTIR Samplers via MCMC Mutations](https://research.nvidia.com/labs/prl/publication/sawhney2024decorrelating/) | 时间重采样后、空间重采样前，按目标分布和 Metropolis–Hastings 接受率扰动实际储样。作者报告单次变异即可降低短程关联。Tileink 只改过储样来源、邻域或加一条配对光线，尚未实现论文的变异与接受规则。 |
+| Orion Junkins、Markus Kettunen、Daqi Lin、Ravi Ramamoorthi、Chris Wyman，HPG 2026，[Compatibility-Guided Neighbor Selection for ReSTIR](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) | 按光路相容性选择供样邻居，兼顾方差和相关性。论文测试中时序协方差低 22%–49%，增量成本 2%–5%。固定几何阈值方案与后续的 32 选 4 加权试验均有木台回退。 [几何阈值试验](lumenfold-hybrid-noise.md#restir-di-网格灯面几何复用检查) · [RR 小场景试验](hybrid-ray-reconstruction.md#相容邻居和灯面储样变异) |
+| Rohan Sawhney、Daqi Lin、Markus Kettunen、Benedikt Bitterli、Ravi Ramamoorthi、Chris Wyman、Matt Pharr，TOG 2024，[Decorrelating ReSTIR Samplers via MCMC Mutations](https://research.nvidia.com/labs/prl/publication/sawhney2024decorrelating/) | 时间重采样后、空间重采样前，按目标分布和 Metropolis–Hastings 接受率扰动实际储样。作者报告单次变异即可降低短程关联。Tileink 后续按实际灯面 UV 做一次变异，RR 的木台波动 P95 降 22%，红墙基本持平。 [同灯小场景试验](hybrid-ray-reconstruction.md#相容邻居和灯面储样变异) |
 | Christoph Peters，SIGGRAPH 2021，[BRDF Importance Sampling for Polygonal Lights](https://www.momentsingraphics.de/Siggraph2021.html) | 漫射时直接从灯的投影立体角采样，减少近处灯面不同位置的权重差异。作者仍指出半影中有能见性方差。Tileink 试过用投影固角代理对面积样本重打分、同三角形配对及跨面配对，结果区域间有得有失；其完整灯面采样方案未在本场景测试。 [近场试验](lumenfold-hybrid-noise.md#红墙灯笼的近场选样试验) · [跨面试验](lumenfold-hybrid-noise.md#灯笼的跨灯面分层试验) |
 | Jakub Bokšanský、Daniel Meister，JCGT 2025，[Neural Visibility Cache for Real-Time Light Sampling](https://jcgt.org/published/0014/02/01/) | 用历史测得的可见性引导候选，保留概率支持和实际着色的可见性验证。作者的网络按灯或灯簇预测平均可见性。若区分同一网格灯内可见与遮挡的灯面，还需验证更细的提议粒度。Tileink 已测过初始胜者真实查挡和供样点可见性校正，尚未测过这种可见性引导。 |
 | Eric Heitz、Stephen Hill、Morgan McGuire，I3D 2018，[Combining Analytic Direct Illumination and Stochastic Shadows](https://research.nvidia.com/publication/2018-05_combining-analytic-direct-illumination-and-stochastic-shadows) | 将稳定的无遮挡照明与照明加权的可见性比值分开。Tileink 在 Bistro 全路径测试过局部配对加独立重建原型，柱脚和帧间波动退步；小面灯的无遮挡积分只在受控夹具验证。当前网格灯小场景尚未做该论文的完整估计。 [旧试验](shadow-reconstruction-trials.md) |
 
 本次也对照了两种需要改变更大范围采样架构的方案。Addis Dittebrandt、Vincent Schüßler、Johannes Hanika、Sebastian Herholz、Carsten Dachsbacher（2023）的随机方向混合模型直接改变候选分布、用随机 MIS 保持估计，未在 Tileink 测试。Markus Kettunen、Daqi Lin、Ravi Ramamoorthi、Chris Wyman（2023）的 Conditional ReSTIR 在完整路径内推迟复用以缓解斑块，主要针对复用后的间接路径，对本例近场直接光的落地成本更高。两项只作背景对照。 [Markov Chain Mixture Models](https://doi.org/10.1111/cgf.14881) · [Conditional ReSTIR](https://research.nvidia.com/labs/rtr/publication/kettunen2023conditional/)
 
-优先验证低改动的相容邻居选择，再验证一次实际灯面储样变异。两个对照都要把最终图的墙、台帧间波动和原始直射的块协方差与方差一起看，独立以原灯面面积积分核对均值。如果重采样仍频繁选中被挡灯面，再测有概率下限、能区分灯面块的可见性提议。排序来自本例分解，论文报告的收益和耗时均不是 Tileink 实测。
+按顺序验证了相容邻居选择和一次实际灯面储样变异，分别记录成片红墙、木台的帧间波动、原始直射块协方差与方差，并以原灯面面积积分核对均值。两项都还有残余斑，需要后续评估能区分灯面块、保留概率支持的可见性提议。论文报告的收益和耗时与上述 Tileink 配对短测分开记录。 [验证结果](hybrid-ray-reconstruction.md#相容邻居和灯面储样变异)
 
 ## 研究和署名
 

@@ -624,6 +624,77 @@ Vulkan Split RC 另复跑新增场景及 `glass_transmission_receiver_layers`，
 
 提交前用最终 0.85 构建再串行复测远近机位，保持相机方向和其余设置，只沿 X 移动 2.85 格。远处至近处的客户端帧率为 72.94 → 47.48 FPS，客户端 P95 为 14.84 → 22.29 ms。整帧 GPU 均值 13.468 → 20.802 ms，其中透射接收面 3.153 → 9.452 ms，剩余光学 3.227 → 5.932 ms，两处显存读数均为 3093 MiB。原始日志为 `far-receiver-fixed-85-profile.log` 与 `near-receiver-fixed-recheck-85-profile.log`。
 
+### 近窗接收面照明的成本拆分
+
+以 `f2de4721a` 为基线，沿用同一近窗机位、RTX 4090、Vulkan、原生 1080p DLAA、反射上限 0.85、ReSTIR DI + ReSTIR GI、SIGMA 和双路 REBLUR。分离后接收面处的直接光可见性和漫射光路续追。在隔离构建中分别移除其中一项或两项，保留实际玻璃求交、接收面材质、引导和独立反射。使用第 241–360 帧的 GPU 时间，截图在计时窗口外。这是移除光照工作的成本上界测试，结果会随编译产生的执行差异变化。
+
+复查了 [Bistro 等价优化对照](bistro-render-graph-timing.md#向全路径帧时靠拢的组合诊断)中的低覆盖玻璃轮盘和复用试验，灯桥镇贴窗时的玻璃覆盖和阶段分布不同。本轮沿用 Tileink 自己的光路。参考 Alexey Panteleev（NVIDIA，2020）的主表面替换确认折射的实际接收面，Evgeny Makarov（NVIDIA，2023）的屏幕样本复用核对同面和朝向约束，Yaobin Ouyang 等（2021）核对 ReSTIR GI 共享光路样本的前提，NVIDIA RTXPT 团队的 SHaRC 示例核对跨像素共享漫射光照的成本和空间近似。未接入其中任一替代着色路径。 [主表面替换](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [屏幕样本复用](https://developer.nvidia.com/blog/practical-tips-for-optimizing-ray-tracing/#screen-space-data-sampling) · [ReSTIR GI](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing) · [SHaRC 示例](https://github.com/NVIDIA-RTX/RTXPT/blob/main/Docs/intro/step-5.md)
+
+第一轮静态裁去后续反弹后，接收面阶段 9.887 → 3.408 ms，整帧 21.250 → 14.755 ms，客户端 46.51 → 66.74 FPS。静态裁去直接光的变体因 Vulkan 着色器缺少所需输出而拒绝提交，未用于计时。重试使用同一运行时分支守卫保留各路径的资源绑定。本轮只修改诊断副本。
+
+| 运行时对照 | 透射接收面 ms | 剩余光学 ms | GPU 整帧 ms | 客户端 FPS | 客户端 P95 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 两项照明全开 | 9.892 | 5.907 | 21.213 | 46.63 | 22.65 |
+| 去掉接收面直接光 | 6.160 | 5.951 | 17.506 | 56.35 | 18.93 |
+| 去掉接收面后续反弹 | 3.550 | 5.999 | 14.935 | 65.95 | 16.52 |
+| 去掉两项 | 1.507 | 6.041 | 12.869 | 76.24 | 14.48 |
+
+在该机位，后续反弹的单项整帧差为 6.278 ms，直接光的单项差为 3.707 ms。两项同时移除只省 8.344 ms，各差值受着色器控制流和共用资源影响，不能相加或当作单条射线的计时。四档显存读数均为 3093 MiB。对照图中只停后续反弹已经减弱搁板侧面的间接光，同时移除两项后窗内大面积变暗。原始日志为 `near-rear-guarded-*-profile.log`，第 160 帧画面对照为 `rear-lighting-cost-comparison.jpg`。
+
+以客户端帧时间计，关闭后续反弹的档距 70 FPS 仍多 0.88 ms。关闭两项的档距 70 FPS 的帧时只剩 1.17 ms 余额。保留照明的方案需要对后接收面的漫射光做有效样本复用，并缩短剩余光学追踪或接收面选灯的工作。画质和动态场景性能尚未验证。
+
+### 近窗漫射续追复用
+
+基线仍为 `f2de4721a`，沿用上一节近窗机位和 1080p DLAA、0.85 反射上限、ReSTIR DI + ReSTIR GI、SIGMA 和双路 REBLUR。在隔离的灯桥镇存档副本冻结世界。GPU 与客户端取第 241–360 帧，截图取第 160 帧。直接光、阴影求交和玻璃自己的反射在两种候选中都照常计算。只在玻璃后命中的不透明表面尝试复用漫射续追。
+
+同帧候选在同一 wave 配对相邻像素。两边各自追到接收面，检查对象、图元、法线、距离、剩余透射层和光源采样模式，并要求两边原本都选中漫射。满足条件时轮换提供续追的像素，另一侧按自己的材质和波瓣选择概率还原响应。此候选无额外显式纹理分配。
+
+| 同帧对照 | 透射接收面 ms | 剩余光学 ms | GPU 整帧 ms | 客户端 FPS | 客户端 P95 ms | MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 基线 | 10.039 | 5.830 | 20.924 | 47.31 | 22.14 | 3093 |
+| 同帧配对 | 10.152 | 5.871 | 21.098 | 46.91 | 22.24 | 3174 |
+| 基线复跑 | 9.545 | 5.724 | 20.383 | 48.50 | 21.55 | 3093 |
+
+对第一张基线的 RGB8 逐通道平均绝对差，基线复跑为 0.6304，候选为 0.6299，两者 P99 都是 5 个显示码值。这是单帧对照。候选在两次基线之间均无收益，未采用，也未追加移动测量。显存是驱动整帧读数，未归因到具体资源。未单独测有效配对率、阴影查询次数或完整光路数。日志和候选源在 `artifact/lumenfold-settings-ui/window-diagnostic/`，本组日志为 `near-rear-reuse-*-profile.log`。
+
+Evgeny Makarov（NVIDIA，2023）的《Practical Tips for Optimizing Ray Tracing》用于核对同表面漫射复用的法线和位置条件。Alexey Panteleev（NVIDIA，2020）的《Rendering Perfect Reflections and Refractions in Path-Traced Games》用于核对真实接收面及其重投影引导。Yaobin Ouyang、Shiqiu Liu、Markus Kettunen、Matt Pharr、Jacopo Pantaleoni（2021）的《ReSTIR GI: Path Resampling for Real-Time Path Tracing》和 NVIDIA RTXDI 的 GI 指南用于区分样本复用、有效历史和可见性校正。Microsoft 的 HLSL wave 文档用于限制配对只读活跃 lane。候选由 Tileink 独立实现，未移植外部示例或改动现有 RTXDI 重采样入口。 [Makarov](https://developer.nvidia.com/blog/practical-tips-for-optimizing-ray-tracing/#screen-space-data-sampling) · [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [Ouyang 等](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing) · [RTXDI GI 指南](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [WaveActiveBallot](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/waveballot) · [WaveReadLaneAt](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/wavereadlaneat)
+
+跨帧候选添加一张三平面 RGBA32F 纹理，原生 1080p 约 94.9 MiB。在同一屏幕像素记录薄玻璃后接收面的归一化漫射续追值、命中距离和接收面身份。按 8×8 小块分四相刷新。身份、法线、层数、位置或帧龄不匹配时走原续追。额外纹理在修正版本首次使用前清零。第一次提交因 DXC 将变量名 `point` 按 HLSL 修饰符解析而失败，未纳入计时。修改后使用同一构建的运行时开关交替执行下面四组对照。
+
+| 跨帧对照 | GPU 整帧 ms | GPU P95 ms | 客户端 FPS | 客户端 P95 ms | MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 基线 | 20.653 | 21.300 | 47.93 | 22.15 | 3093 |
+| 四相刷新 | 20.645 | 21.260 | 47.98 | 22.04 | 3272 |
+| 基线复跑 | 20.284 | 20.990 | 48.80 | 21.69 | 3093 |
+| 四相刷新复跑 | 20.697 | 27.253 | 47.82 | 27.54 | 3272 |
+
+修正后采集有整帧时间，没有阶段 GPU 计时。没单独计数有效历史命中、阴影查询或完整路径。与第一张基线相比，第 160 帧的整图 RGB8 平均绝对差为 0.0198、0.0253，基线复跑为 0.0265，P99 均为 1。固定机位画面差异在重复测量范围内。跨帧候选无可重复的提速，驱动报告用量增加 179 MiB，其中纹理以外的增加未归因。候选未采用，未继续测移动、场景内容变化或其他后端。本轮留下实验记录及隔离副本，没有把候选接回生产代码。日志为 `near-rear-refresh-*-r2-profile.log`。继续复用方向前，需要用阶段计时和有效复用率区分候选覆盖不足、着色器执行分歧和额外读写成本。
+
+### DX12 玻璃接收面的单比特 SER
+
+基于 `f2de4721a` 的隔离构建。Lumenfold 本机以 Vulkan 运行，按本轮要求改用共享 DX12 测试宿主，选择 `vitrine_clear` 和 `glass_receiver_roughness_budget` 的最终固定相机。RTX 4090、驱动 621.47，确认实际加载 Agility 620。原生 1920 × 1080、DLAA、ReSTIR DI + ReSTIR GI、漫射及镜面 REBLUR、反射粗糙度上限 0.85，六个光学事件。两场景使用局部灯，报告中的 SIGMA 关闭。每配置每场景在同一历史相位继续 60 帧作为预热，然后取 120 帧 GPU 时间戳，每帧等待完成，计时后保存线性输出转换的 PNG。GPU FPS 是整帧 GPU 均值的倒数。
+
+DX12 正式版的透射接收面在设备和资源支持时派发 RayGen。基线保持 DXC 1.8.2502.8 和 `lib_6_5`。纯 SER 对照的两版都以 DXC 1.9.2609.5 和 `lib_6_9` 编译该接收面派发，其他派发使用原编译器。参考全路径 `LocalResume` 的成功命中后重排，只在接收面漫射续追的最近命中已提交之后、解码几何和材质之前给 `MaybeReorderThread` 传一位末跳提示。另一版只在第一条续追光线命中后调用。两版保持当前随机数、光路、光源选择、阴影和接收面引导。未增加着色器表、阴影射线、额外求交或完整路径。反汇编核对了控制组的 SM 6.9 及候选的重排指令。首轮启动因隔离构建没有可发现的 DXC 缓存而失败。把两个本地编译器放入构建目标的自动发现目录后重试，未手动覆盖选择。此前启动的 Vulkan 探索在本轮收窄范围后停止，未收集 SER 对照。
+
+对照依据是 Microsoft《DirectX Raytracing Functional Spec》关于 RayGen 重排点和提示位的定义，以及 Louis Bavoil（NVIDIA，2025）对跨点活跃状态可能限制 SER 的诊断。Tileink 基于自身续段指令和现有内联遍历独立调整切点，未采用外部示例的命中程序。Vulkan 初步编译探索查阅了 Khronos《SPV_EXT_shader_invocation_reorder》和 Microsoft DirectXShaderCompiler 团队的《Inline SPIR-V》，分别用于核对提示指令和 HLSL 扩展声明。独立探针用 DXC 1.8 无法验证扩展能力号，1.9 可生成对应指令。 [Microsoft DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#maybereorderthread) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/) · [Khronos](https://github.khronos.org/SPIRV-Registry/extensions/EXT/SPV_EXT_shader_invocation_reorder.html) · [Inline SPIR-V](https://github.com/microsoft/DirectXShaderCompiler/wiki/Inline-SPIR%E2%80%90V) · [Tileink 全路径对照](bistro-rtxpt.md#105107续段重排集成表面缓存和画质核验)
+
+| 场景 | 后接收面派发 | 重复次数 | 接收面均值 ms | GPU 整帧均值 ms | GPU P95 ms | 显存 MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `vitrine_clear` | Compute，DXC 1.8 | 1 | 3.348 | 14.809 | 15.461 | 2237 |
+| `vitrine_clear` | 正式 RayGen，DXC 1.8 | 2 | 3.686 | 15.188 | 15.970 | 2336 |
+| `vitrine_clear` | RayGen，SER 关 | 3 | 3.850 | 15.282 | 16.025 | 2369 |
+| `vitrine_clear` | RayGen，SER 仅首个续追命中 | 1 | 4.601 | 16.145 | 17.088 | 2437 |
+| `vitrine_clear` | RayGen，SER 每个符合条件的续追命中 | 3 | 4.590 | 16.024 | 16.980 | 2438 |
+| `glass_receiver_roughness_budget` | Compute，DXC 1.8 | 1 | 0.390 | 5.893 | 6.232 | 2238 |
+| `glass_receiver_roughness_budget` | 正式 RayGen，DXC 1.8 | 2 | 0.496 | 6.226 | 6.572 | 2338 |
+| `glass_receiver_roughness_budget` | RayGen，SER 关 | 3 | 0.519 | 6.101 | 6.406 | 2370 |
+| `glass_receiver_roughness_budget` | RayGen，SER 仅首个续追命中 | 1 | 0.867 | 6.631 | 6.925 | 2439 |
+| `glass_receiver_roughness_budget` | RayGen，SER 每个符合条件的续追命中 | 3 | 0.755 | 6.420 | 6.777 | 2440 |
+
+多轮配置的均值和 P95 为各轮对应统计量的均值，显存为驱动报告的用量。SER 回退在交换顺序后复现。两个场景各十张输出的 PNG 分别逐字节相同。Compute 的单轮对照较快，未改正式阶段的选择。候选留在隔离目录。原始数据、出图及 DXIL 存于 `artifact/lumenfold-settings-ui/window-diagnostic/rear-ser-trial/`。
+
+相同的提示位不代表相同的活跃工作。全路径胜出位置在已经入队的独立续段。混合后接收面在同一个派发里还负责折射后的接收面定位、选灯、续追与引导。此处的重排在透射找面和前置直射之后，无法减掉这些工作。两个接收面续追模式在第一次迭代都不会设置末跳位，因此首个命中版的提示恒为零，仍有稳定的阶段回退。实际 `hy_extend` 分支中各线程的材质和后续采样可能不同。此轮确认的是添加重排的净成本，未用硬件计数器区分活跃状态搬运、寄存器分配、缓存及 wave 填充的各自影响。灯桥镇实际机位和移动画质不在本轮 DX12 对照范围。
+
 ### 灯桥镇玻璃自适应画质
 
 基于 `f2de4721a` 和本地 Lumenfold `codex/hybrid-gi`。逐像素 GI 的成片中，透射 REBLUR 接收面与玻璃前反射已经分流。自适应增加局部的漫射间接长度限制，适用于薄片和开放折射界面的后接收面。闭合体内部的传播、前景反射、实际透射方向和首个接收面的直接光及其遮挡依原实现求值。短路径保留已到达的照明贡献。预算接近最低时在调用嵌入漫射积分前跳过这段工作。

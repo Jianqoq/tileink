@@ -93,6 +93,7 @@ fn lighting_bindings_skip_material_and_mesh_slots() {
         transport_masks: false,
         clustered: false,
         grouped: false,
+        organized: false,
         software: false,
     };
     let mut names = vec!["opacity_maps", "path_maps"];
@@ -245,6 +246,8 @@ pub(super) fn configured_kernel<'a>(
         dx.push_str("\n#define TI_CLUSTERED_BLAS 1\n");
     } else if descriptors.grouped {
         dx.push_str("\n#define TI_POSE_GROUPS 1\n");
+    } else if descriptors.organized {
+        dx.push_str("\n#define TI_ORGANIZED_BLAS 1\n");
     }
     dx.push('\n');
     let mut metal = format!(

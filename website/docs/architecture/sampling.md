@@ -61,9 +61,11 @@ title: 独立采样
 
 启用逐像素 GI 和玻璃后接收面的 REBLUR 引导时，宿主可用 `hybrid::Settings::glass_diffuse_reduction` 缩短薄片或开放折射界面后的漫射续追。默认关闭。玻璃覆盖较大时可减少窗后的间接填光，直接阴影和反射继续按常规处理。玻璃覆盖下降后恢复完整续追。Lumenfold 会根据已完成帧的 GPU 时间调节该参数。
 
+在硬件光追的 ReSTIR GI 关闭漫射和镜面降噪时，`hybrid::Settings::rear_matte_queue_mib` 可限制窗后漫射续追队列的显存，范围为 0–128 MiB，默认 128 MiB。设为 0 或队列已满时，原光学阶段继续执行相同光路。Lumenfold 的滑块在 F7 → 高级 → 反射与透射。
+
 宿主可为 `hybrid::AdaptiveQuality` 提供 30–169 FPS 的目标以及窗后漫射、粗糙反射和 ReSTIR GI 漫射续追的质量上下限。控制器使用已完成帧的 GPU 时间逐项调整，并在负载下降时恢复画质。Lumenfold 在 F7 首页提供目标帧数滑块，「高级」里可以启用功能和编辑范围。
 
-用 `ViewMode::AmbientOcclusion` 查看局部遮蔽。GTAO 默认在 5×5 邻域交错采样，只合并法线与平面相符的遮蔽值。将 `filters.ao.radius` 设为 0 可查看原始遮蔽，将 `occlusion.radius` 设为 0 可关闭 GTAO。用 `ViewMode::Indirect` 检查按接收面插值的间接光。
+用 `ViewMode::Contact` 检查主方向灯的短距接触阴影。用 `occlusion.contact` 设置搜索长度，为零时关闭。用 `ViewMode::Indirect` 检查间接光。
 
 `restir_gi` 使用本机 RTXDI SDK 的 ReSTIR GI。Rust 默认关闭漫射间接光。启用时需要将 `TILEINK_RTXDI_INCLUDE` 指向外部 SDK 的 Include 目录，并可设置反弹、历史与邻域预算。可启用 `RestirGi::continuation_roulette`，减少多段候选的续追射线。更少的续追样本可能增加间接光的方差，此选项默认关闭。
 

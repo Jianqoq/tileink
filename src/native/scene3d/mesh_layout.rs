@@ -40,6 +40,8 @@ pub(super) struct MeshLayout {
     uv_pattern: u32,
     #[cfg(feature = "dx12")]
     closed_box_faces: Option<[u16; 6]>,
+    #[cfg(feature = "dx12")]
+    ray_cuts: Option<Box<[crate::native::runtime::ray::organization::Cut]>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
     pub(super) opacity_faces: Option<Box<[u8]>>,
     #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -148,6 +150,10 @@ impl MeshLayout {
             uv_pattern,
             #[cfg(feature = "dx12")]
             closed_box_faces: super::sealed_box::faces(vertices, indices, bounds.extents()),
+            #[cfg(feature = "dx12")]
+            ray_cuts: crate::native::runtime::ray::organization::split(indices, |i| {
+                glam::Vec3::from(vertices[i as usize].position)
+            }),
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
             opacity_faces,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]
@@ -192,6 +198,8 @@ impl MeshLayout {
             emitter_bounds: None,
             #[cfg(feature = "dx12")]
             closed_box_faces: self.closed_box_faces,
+            #[cfg(feature = "dx12")]
+            ray_cuts: self.ray_cuts.map(Rc::from),
             primitive_id: self.primitive_id,
             uv_pattern: self.uv_pattern,
             #[cfg(any(feature = "dx12", feature = "vulkan"))]

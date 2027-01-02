@@ -5,6 +5,8 @@ use super::adapter::Adapter;
 pub(in crate::native) mod cluster;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(in crate::native) mod opacity;
+#[cfg(feature = "dx12")]
+pub(in crate::native) mod organization;
 pub(in crate::native) mod partition;
 use std::{cell::Cell, rc::Rc};
 pub(in crate::native) struct Placement {
@@ -163,6 +165,8 @@ pub(in crate::native) struct PoseGroups {
 }
 
 pub(in crate::native) struct Build {
+    #[cfg(feature = "dx12")]
+    pub organization: Option<Rc<organization::Layout>>,
     pub groups: Option<Rc<PoseGroups>>,
     pub reuse: Option<Acceleration>,
     pub(in crate::native) partition: Option<Rc<partition::Groups>>,
@@ -225,6 +229,10 @@ impl Build {
     }
 
     pub(in crate::native) fn native_count(&self) -> usize {
+        #[cfg(feature = "dx12")]
+        if let Some(layout) = &self.organization {
+            return layout.count();
+        }
         self.groups.as_ref().map_or(self.count, |g| g.count)
     }
 
@@ -311,6 +319,24 @@ pub(crate) struct Acceleration {
     pub count: usize,
     pub adapter: Adapter,
 }
+impl Acceleration {
+    pub(in crate::native) fn organized(&self) -> bool {
+        #[cfg(feature = "dx12")]
+        return self.native.organized_records().is_some();
+        #[cfg(not(feature = "dx12"))]
+        false
+    }
+
+    pub(in crate::native) fn owns_mesh(&self, mesh: usize) -> bool {
+        #[cfg(feature = "dx12")]
+        return self.native.owns_mesh(mesh);
+        #[cfg(not(feature = "dx12"))]
+        {
+            let _ = mesh;
+            false
+        }
+    }
+}
 
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(super) struct RefitScratch {
@@ -376,6 +402,16 @@ pub(super) struct TopPlan {
 impl Build {
     // Native top-level storage is reused only within the selected layout.
     pub(super) fn reusable_top(&self) -> Option<&Native> {
+        #[cfg(feature = "dx12")]
+        if let Some(old) = &self.reuse
+            && (self.organization.is_some() != old.organized()
+                || old
+                    .native
+                    .organized_records()
+                    .is_some_and(|r| r.len() != self.native_count()))
+        {
+            return None;
+        }
         self.reuse
             .as_ref()
             .filter(|a| a.count == self.count && a.partition.is_some() == self.partition.is_some())
@@ -458,6 +494,8 @@ impl Build {
 #[test]
 fn fixed_layout_only_reserves_its_own_records_and_shared_blas_scratch() {
     let build = Build {
+        #[cfg(feature = "dx12")]
+        organization: None,
         groups: None,
         count: 100,
         resident: true,

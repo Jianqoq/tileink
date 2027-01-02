@@ -14,6 +14,7 @@ pub(super) enum OpticalPass {
     Unified,
     Reflect,
     Continue,
+    FinishMatte,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +88,7 @@ pub(super) enum LocalLighting {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct LightingTypes {
     pub pixel_gi: bool,
+    pub deferred_matte: bool,
     pub nrc_signal: bool,
     pub nrc_checkerboard: bool,
     pub separate_transmission: bool,
@@ -97,8 +99,11 @@ pub(super) struct LightingTypes {
     pub surface: Surface,
     pub cutouts: Cutouts,
     pub directional: bool,
+    pub bound_material_rows: bool,
     pub scattering: bool,
     pub dispersive: bool,
+    pub open_media_only: bool,
+    pub translation_only_geometry: bool,
     pub enclosed: bool,
     pub basic_vertices: bool,
     pub ray_generation: bool,
@@ -161,8 +166,25 @@ impl LightingTypes {
         types.gi_continuation_roulette &= matches!(pass, Pass::RestirGi | Pass::RestirGiCandidate);
         types.adaptive_gi_continuation &= matches!(pass, Pass::RestirGi | Pass::RestirGiCandidate);
         types.adaptive_reflection &= matches!(pass, Pass::Ambient(_, _, true));
+        types.deferred_matte &= matches!(
+            pass,
+            Pass::Optics(
+                false,
+                OpticalPass::Unified
+                    | OpticalPass::Reflect
+                    | OpticalPass::Continue
+                    | OpticalPass::FinishMatte
+            )
+        );
         types.enclosed &=
             surfaces && !pass.restir_gi() && !matches!(pass, Pass::OrcaSharc(_) | Pass::NrcTrace);
+        types.open_media_only &= matches!(pass, Pass::Optics(..) | Pass::RearTransmission);
+        let secondary_material = matches!(
+            pass,
+            Pass::Optics(..) | Pass::RestirGi | Pass::RestirGiCandidate
+        );
+        types.bound_material_rows &= secondary_material;
+        types.translation_only_geometry &= secondary_material;
         types.dispersive &= matches!(pass, Pass::RearTransmission | Pass::Optics(..));
         types.scattering &= matches!(
             pass,
@@ -190,10 +212,12 @@ impl LightingTypes {
         };
         types.ray_generation = self.ray_generation
             && match pass {
+                // Vulkan uses inline queries for rear receiver evaluation
+                // and for writing the deferred matte results.
+                Pass::Optics(_, OpticalPass::FinishMatte) | Pass::RearTransmission => {
+                    !self.indirect_ray_generation
+                }
                 Pass::Optics(..) => true,
-                // Inline ray queries reduced the cost of the Vulkan NRC receiver
-                // pass in the courtyard replay. Keep the existing DX12 selection.
-                Pass::RearTransmission => !self.indirect_ray_generation,
                 Pass::RestirGiCandidate | Pass::OrcaSharc(false) | Pass::NrcTrace => {
                     self.indirect_ray_generation
                 }
@@ -230,6 +254,17 @@ impl LightingTypes {
         }
         if self.dispersive {
             header.push_str("#define HY_DISPERSION 1\n");
+        }
+        if self.open_media_only {
+            // The palette contains only thin sheets and open interfaces.
+            // The shared boundary code can omit stack traversal and updates.
+            header.push_str("#define TI_OPEN_ONLY 1\n");
+        }
+        if self.translation_only_geometry {
+            header.push_str("#define TI_TRANSLATION_ONLY_GEOMETRY 1\n");
+        }
+        if self.bound_material_rows {
+            header.push_str("#define TI_BOUND_MATERIAL_ROWS 1\n");
         }
         if self.enclosed {
             header.push_str("#define HY_ENCLOSED 1\n");
@@ -365,7 +400,6 @@ impl Pass {
             (true, Self::DiffuseSignal) if types.nrc_signal => &[
                 "gbuf",
                 "sunlight",
-                "ambient",
                 "receivers",
                 "bounce_ray",
                 "nrc_distance",
@@ -375,7 +409,6 @@ impl Pass {
             (true, Self::DiffuseSignal) => &[
                 "gbuf",
                 "sunlight",
-                "ambient",
                 "receivers",
                 "bounce_ray",
                 "optical",
@@ -465,7 +498,6 @@ impl Pass {
             Self::DiffuseSignal => &[
                 "gbuf",
                 "sunlight",
-                "ambient",
                 "receivers",
                 "bounce_ray",
                 "optical",
@@ -478,6 +510,7 @@ impl Pass {
             Self::Base {
                 indirect: false, ..
             } => &["gbuf", "sunlight", "ambient", "receivers"],
+            Self::Optics(_, OpticalPass::FinishMatte) => &["receivers", "next_queue"],
             Self::Optics(true, _) => &[
                 "receivers",
                 "gbuf",
@@ -691,7 +724,16 @@ fn build(
         }
         Pass::Optics(_, OpticalPass::Reflect) => header.push_str("#define HY_REFLECT_FIRST 1\n"),
         Pass::Optics(_, OpticalPass::Continue) => header.push_str("#define HY_CONTINUE 1\n"),
+        Pass::Optics(_, OpticalPass::FinishMatte) => header.push_str("#define HY_FINISH_MATTE 1\n"),
         _ => {}
+    }
+    if types.deferred_matte
+        && matches!(
+            pass,
+            Pass::Optics(false, OpticalPass::Unified | OpticalPass::Continue)
+        )
+    {
+        header.push_str("#define HY_DEFER_MATTE 1\n");
     }
     if matches!(pass, Pass::GBuffer(_)) {
         header.push_str("#define HY_INIT 1\n");
@@ -703,14 +745,20 @@ fn build(
         header.push_str("#define HY_ADAPTIVE_GLASS 1\n");
     }
     if pass.geometry() {
-        // Diffuse GI rays need only distance before decoding the hit material.
-        // Optical rays can project the hit into the screen before shading.
+        // These passes consume the distance first, then resolve the hit from
+        // the same vertices as the material. Pooled optical proposals can
+        // also project a hardware hit before shading and need it resolved.
         let material_hits = matches!(
             pass,
             Pass::RearTransmission | Pass::OrcaSharc(_) | Pass::NrcTrace
         ) || pass.restir_gi();
         if material_hits && !layout.software {
             header.push_str("#define TI_RESOLVE_AT_MATERIAL 1\n");
+        } else if !layout.software
+            && matches!(pass, Pass::Optics(..))
+            && types.proposals != Proposals::Pool
+        {
+            header.push_str("#ifndef __spirv__\n#define TI_RESOLVE_AT_MATERIAL 1\n#endif\n");
         }
         header.push_str(QUERY);
     } else {
@@ -1044,6 +1092,8 @@ mod tests {
                 enclosed: true,
                 dispersive,
                 scattering: true,
+                bound_material_rows: !software,
+                translation_only_geometry: compact,
                 ..Default::default()
             }
             .for_pass(stage);
@@ -1061,13 +1111,14 @@ mod tests {
             else {
                 unreachable!();
             };
+            let source = native.get().unwrap().text(false).unwrap();
+            assert_eq!(source.contains("#define HY_COMPACT_MEDIA 1"), compact);
             assert_eq!(
-                native
-                    .get()
-                    .unwrap()
-                    .text(false)
-                    .unwrap()
-                    .contains("#define HY_COMPACT_MEDIA 1"),
+                source.contains("#define TI_BOUND_MATERIAL_ROWS 1"),
+                !software
+            );
+            assert_eq!(
+                source.contains("#define TI_TRANSLATION_ONLY_GEOMETRY 1"),
                 compact,
             );
         }
@@ -1102,6 +1153,7 @@ mod tests {
             for enclosed in [false, true] {
                 let types = LightingTypes {
                     enclosed,
+                    open_media_only: !enclosed && !software,
                     separate_transmission: true,
                     ..Default::default()
                 }

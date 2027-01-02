@@ -1,29 +1,9 @@
 // Build the current-frame screen source before any ray may sample it.
 #if HY_BASE || HY_COMBINED
-// Direct, indirect and AO diagnostics retain their separate signals.
+// Direct and indirect diagnostics retain their separate signals.
 bool hy_combined_light() {
     uint view=TI_RAW(0u).z;
-    return view!=9u && view!=11u && view!=12u;
-}
-// Only reconstruct the scalar horizon integral. Never smooth irradiance,
-// albedo, key visibility or the rendered image across a silhouette.
-float hy_resolve_ao(uint2 p,HySurface m,float4 local) {
-    if(local.w==0 || asfloat(TI_RAW(5u).x)<=0)return 1;
-    float3 origin=TI_LOAD(receivers,hy_plane(p,3u)).xyz;
-    float width=hy_pixel_width(m.depth);
-    float sum=local.x,weight=1;
-    [loop]for(int y=-HY_AO_HALF;y<=HY_AO_HALF;y++) {
-        [loop]for(int x=-HY_AO_HALF;x<=HY_AO_HALF;x++) {
-            int2 at=int2(p)+int2(x,y);
-            if((x==0 && y==0) || any(at<0) || any(at>=int2(HY_SIZE)))continue;
-            uint2 q=uint2(at);
-            float4 tap=TI_LOAD(ambient,q);
-            float w=saturate(tap.w)*hy_receiver_weight(m,origin,q,width,HY_AO_KERNEL)*exp2(-HY_AO_KERNEL.w*float(x*x+y*y));
-            sum+=tap.x*w;
-            weight+=w;
-        }
-    }
-    return sum/weight;
+    return view!=9u && view!=11u;
 }
 // Filter the reservoir's diffuse signal in lighting space, never base color.
 float3 hy_resolve_diffuse(uint2 p,HySurface m) {
@@ -34,49 +14,6 @@ float3 hy_resolve_diffuse(uint2 p,HySurface m) {
     [branch]if(all(isfinite(light)) && m.depth<HY_NRD_RANGE)return albedo*max(0,light);
 #endif
     return albedo*TI_LOAD(sunlight,hy_plane(p,2u)).rgb;
-}
-groupshared float4 hy_normal_depth[144];
-groupshared float4 hy_receiver[144];
-groupshared float hy_occlusion[144];
-
-void hy_load_base(uint2 p){
-    uint2 tile=p&~7u;
-    uint lane=(p.x&7u)+((p.y&7u)<<3u);
-    [unroll]for(uint i=0;i<3u;i++) {
-        uint j=lane+i*64u;
-        if(j>=144u)break;
-        int2 at=int2(tile)+int2(j%12u,j/12u)-2;
-        uint2 q=uint2(clamp(at,0,int2(HY_SIZE)-1));
-        float4 occlusion=TI_LOAD(ambient,q);
-        bool valid=all(at>=0)&&all(at<int2(HY_SIZE))&&occlusion.w>0;
-        hy_normal_depth[j]=TI_LOAD(gbuf,q);
-        hy_receiver[j]=float4(TI_LOAD(receivers,hy_plane(q,3u)).xyz,float(valid));
-        hy_occlusion[j]=occlusion.x;
-    }
-    GroupMemoryBarrierWithGroupSync();
-}
-float hy_base_tile(uint2 p,HySurface m,float4 kernel) {
-    uint home=(p.x&7u)+2u+12u*((p.y&7u)+2u);
-    float sum=hy_occlusion[home];
-    float weight=1;
-    float3 origin=hy_receiver[home].xyz;
-    float w0=max(1e-6f,hy_pixel_width(m.depth)*kernel.z);
-    int limit=int(kernel.x);
-    [loop]for(int y=-limit;y<=limit;y++) {
-        [loop]for(int x=-limit;x<=limit;x++) {
-            if(x==0&&y==0)continue;
-            uint k=home+uint(x+12*y);
-            float4 guide=hy_normal_depth[k];
-            float4 tap=hy_receiver[k];
-            float a=dot(m.n,guide.xyz);
-            float dh=abs(dot(m.g,tap.xyz-origin));
-            float w=tap.w*float(guide.w>0)*saturate((a-kernel.y)/(1-kernel.y))*saturate(1-dh/w0)
-                  *exp2(-kernel.w*float(x*x+y*y));
-            sum+=hy_occlusion[k]*w;
-            weight+=w;
-        }
-    }
-    return sum/weight;
 }
 #if HY_COMBINED
 void hy_diffuse_signal(uint2 p) {
@@ -89,11 +26,6 @@ void hy_diffuse_signal(uint2 p) {
     }
 #endif
     bool gather=hy_combined_light();
-    bool tiled=gather && asfloat(TI_RAW(5u).x)>0 && all((p&~7u)+7u<HY_SIZE) && HY_AO_HALF<=2;
-#if HY_NRC_CHECKERBOARD
-    tiled=false;
-#endif
-    if(tiled)hy_load_base(p);
     float4 light=TI_LOAD(sunlight,hy_plane(p,2u));
     HySurface m=hy_load(gbuf,p);
     if(hy_rear_candidate(m) && TI_LOAD(bounce_ray,p).w<0) {
@@ -103,11 +35,9 @@ void hy_diffuse_signal(uint2 p) {
         light=TI_LOAD(optical,p);
 #endif
     }else if(gather && m.depth<HY_NRD_RANGE && any(hy_diffuse(m)>0)){
-        float4 local=TI_LOAD(ambient,p);
-        float ao=tiled && local.w>0 ? hy_base_tile(p,m,HY_AO_KERNEL) : hy_resolve_ao(p,m,local);
         bool blocked=!any(light.xyz>0);
         float firstHit;
-        float3 gi=hy_gather(p,m,ao,firstHit);
+        float3 gi=hy_gather(p,firstHit);
         // Mix hit distances in world units before REBLUR normalization.
         // Mix the two distances by energy (NRD integration guide, D1/D35).
         // Interpolate inverse distance so a sky sample cannot force a full
@@ -134,15 +64,8 @@ float3 hy_local_light(uint2 p,HySurface m) {
 }
 #endif
 void hy_base(uint2 p) {
-    bool tiled=asfloat(TI_RAW(5u).x)>0 && all((p&~7u)+7u<HY_SIZE)&& HY_AO_HALF<=2 && (TI_RAW(0u).w!=0u||TI_RAW(0u).z==12u);
-#if HY_GATHER && HY_FILTERED
-    bool combined=hy_combined_light();
-    tiled=tiled && !combined;
-#endif
-    if(tiled)hy_load_base(p);
     HySurface m=hy_load(gbuf,p);
     float4 local=TI_LOAD(ambient,p);
-    float ao=1;
 
     float3 direct=TI_LOAD(sunlight,p).rgb;
 #if HY_LOCAL_SAMPLES
@@ -150,7 +73,7 @@ void hy_base(uint2 p) {
 #endif
     float3 key=any(HY_RADIANCE>0)?TI_LOAD(sunlight,hy_plane(p,1u)).rgb*local.z:0;
 #if HY_GATHER && HY_FILTERED
-    if(combined && m.depth<HY_NRD_RANGE){
+    if(hy_combined_light() && m.depth<HY_NRD_RANGE){
         float3 lit=hy_unpack_reblur(TI_LOAD(hy_filtered,p).xyz);
         if(all(isfinite(lit))){
             float3 weight=hy_diffuse(m);
@@ -163,23 +86,20 @@ void hy_base(uint2 p) {
         }
     }
 #endif
-    if(TI_RAW(0u).w!=0u || TI_RAW(0u).z==12u) {
-        ao=tiled && local.w>0 ? hy_base_tile(p,m,HY_AO_KERNEL) : hy_resolve_ao(p,m,local);
-    }
     if(HY_FILTER_DIFFUSE)direct+=hy_resolve_diffuse(p,m);
     if(TI_RAW(0u).z==9u) {
-        TI_STORE(p,float4(hy_clean(direct+key),ao));
+        TI_STORE(p,float4(hy_clean(direct+key),1));
         return;
     }
     float3 color=m.emission+direct+key;
     float3 indirect=0;
 #if HY_GATHER
     float firstHit;
-    float3 gi=hy_gather(p,m,ao,firstHit);
+    float3 gi=hy_gather(p,firstHit);
     indirect=hy_diffuse(m)*gi;
 #endif
     color=TI_RAW(0u).z==11u?indirect:color+indirect;
-    TI_STORE(p,float4(hy_clean(color),ao));
+    TI_STORE(p,float4(hy_clean(color),1));
 }
 #endif
 #endif

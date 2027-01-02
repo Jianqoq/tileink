@@ -20,6 +20,30 @@ RAB_Surface RAB_EmptySurface(){return (RAB_Surface)0;}
 RAB_Surface RAB_GetGBufferSurface(int2 xy,bool previous){
     if(any(xy<0) || any(xy>=int2(HY_SIZE)))return RAB_EmptySurface();
     uint2 p=uint2(xy);
+#if HY_GI_CANDIDATE_BUFFER && !defined(__spirv__) && !HY_SOFTWARE
+    if(previous){
+        // Candidate generation wrote zero depth for every invalid receiver.
+        // Carry the same admission decision through the previous GI bank.
+        uint bank=1u-(gi_options.Load(8u)&1u);
+        float4 world=gi_positions[hy_plane(p,bank)];
+        if(world.w<=0 || world.w>=HY_NRD_RANGE)return RAB_EmptySurface();
+        RAB_Surface saved;
+        saved.position=world.xyz;
+        saved.shading=TI_LOAD(previous_g,p).xyz;
+        saved.depth=world.w;
+        saved.identity=uint2(TI_LOAD(receivers,hy_plane(p,1u)).xy);
+#if HY_COMPACT || HY_TAGGED
+        uint tag=asuint(TI_LOAD(previous_g,hy_tile(p,1u)).w);
+        saved.geometry=TI_LOAD(receivers,p).xyz;
+        saved.material=uint2(((tag>>14u)&0x3fffu)+1u,(tag>>4u)&1023u);
+#else
+        float4 ids=TI_LOAD(previous_g,hy_tile(p,5u));
+        saved.geometry=TI_LOAD(previous_g,hy_tile(p,4u)).xyz;
+        saved.material=uint2(uint(ids.w)+1u,uint(ids.y));
+#endif
+        return saved;
+    }
+#endif
     HySurface m;
     if(previous)m=hy_load(previous_g,p);
     else m=hy_load(gbuf,p);

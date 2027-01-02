@@ -7,6 +7,7 @@ mod cluster;
 mod compact;
 mod micromap;
 pub(in crate::native) mod nvapi;
+mod organized;
 mod partition;
 mod pose;
 mod workspace;
@@ -46,6 +47,7 @@ pub(crate) struct Storage {
     pub(in crate::native::runtime) standard: [u64; 2],
     geometry: Vec<(usize, Geometry)>,
     groups: Vec<GroupBuild>,
+    organized: Option<organized::Organized>,
     count: u32,
 }
 struct GroupBuild {
@@ -125,6 +127,16 @@ impl Dx12 {
             ]
         };
         let prior = data.reuse.as_ref().map(|a| &*a.native);
+        let mut organized = organized::Organized::new(
+            device,
+            data,
+            prior.and_then(|p| p.organized.as_ref()),
+            prebuild,
+            allocate,
+        )?;
+        if let Some(o) = &organized {
+            max_scratch = o.jobs.iter().map(|j| j.level.scratch).max().unwrap_or(0);
+        }
         let cluster_plan = cluster::plan(&dxr, data, prior)?;
         if let Some(plan) = &cluster_plan {
             max_scratch = plan
@@ -141,6 +153,12 @@ impl Dx12 {
         let mut streams = data.pose_buffers(|p| Pose::allocate(device, p))?;
         let mut bottom = Vec::with_capacity(data.meshes.len());
         for (i, m) in data.meshes.iter().enumerate() {
+            if let Some(shared) = organized.as_ref().and_then(|o| o.owned[i].as_ref()) {
+                poses.push(None);
+                masks.push(None);
+                bottom.push(Rc::clone(shared));
+                continue;
+            }
             let previous = prior.zip(m.previous);
             let pose = m
                 .pose
@@ -293,10 +311,14 @@ impl Dx12 {
             .map(|p| cluster::Ops::new(device, data, p, prior, &poses, &masks, &bottom))
             .transpose()?;
         let count = data.native_count() as u32;
-        let metadata = data.metadata(
+        let mut metadata = data.metadata(
             |i| masks[i].is_some(),
             |m| partition::address(&bottom[m].handle),
         );
+        if let Some(o) = organized.as_mut().zip(data.organization.as_ref()) {
+            o.0.append_standalone(o.1, &metadata);
+            metadata.clear();
+        }
         let previous = data.reusable_top();
         let standard = data.standard_sizes(|| prebuild(&tlas(0, count)));
         let ops = data
@@ -362,11 +384,38 @@ impl Dx12 {
             work,
             geometry,
             groups,
+            organized,
             count,
         })
     }
 }
 impl Storage {
+    pub(in crate::native) fn organization(
+        &self,
+    ) -> Option<&crate::native::runtime::ray::organization::Layout> {
+        self.organized.as_ref().map(|o| &*o.layout)
+    }
+
+    pub(in crate::native) fn organized_records(&self) -> Option<&[[u32; 16]]> {
+        self.organized.as_ref().map(|o| o.records.as_slice())
+    }
+
+    pub(in crate::native) fn owns_mesh(&self, mesh: usize) -> bool {
+        self.organized
+            .as_ref()
+            .is_some_and(|o| o.owned[mesh].is_some())
+    }
+
+    pub(in crate::native) fn organized_bottom_bytes(&self) -> u64 {
+        self.organized
+            .as_ref()
+            .map_or(0, organized::Organized::bottom_bytes)
+    }
+
+    pub(in crate::native) fn organized_builds(&self) -> usize {
+        self.organized.as_ref().map_or(0, |o| o.jobs.len())
+    }
+
     pub(in crate::native) fn partition_header(
         &self,
         count: usize,
@@ -496,6 +545,12 @@ impl Storage {
                     .filter_map(|(i, _)| self.poses[*i].as_ref()),
             );
         Pose::record_batch(list, poses);
+        if let Some(o) = &self.organized {
+            for job in &o.jobs {
+                build(job.inputs(), &job.level.handle, None);
+                buffer::uav_barrier(list, &self.work.scratch);
+            }
+        }
         // Each ordinary in-place update writes a distinct BLAS. Order
         // prior readers and subsequent TLAS consumers once per batch.
         // Micromap baking and CLAS have their own scratch dependencies.

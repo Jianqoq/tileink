@@ -461,6 +461,13 @@ impl Viewport {
         environment: Option<GpuEnvironment>,
     ) -> Result<Self> {
         let mut hits = GpuVisibility::for_hybrid(device, shading_size)?;
+        let queries = QueryCache::new(device);
+        #[cfg(feature = "dx12")]
+        let queries = {
+            let mut queries = queries;
+            queries.moving = Some(rustc_hash::FxHashSet::default());
+            queries
+        };
         hits.enable_motion();
         let mut lights = GpuLights::new(device, &[])?;
         lights.set_viewport_environment(environment, settings.environment)?;
@@ -472,7 +479,7 @@ impl Viewport {
             previous: None,
             software: None,
             key: None,
-            queries: QueryCache::new(device),
+            queries,
             raster: None,
             hits,
             lights,

@@ -42,6 +42,8 @@ NVIDIA GameWorks，[Falcor 9.0 RenderGraphCompiler](https://github.com/NVIDIAGam
 
 [网格灯闪斑研究](experiments/restir-di-visibility.md#网格灯闪斑研究)记录 NVIDIA RR 白皮书、Junkins 等（2026）的相容邻居、Sawhney 等（2024）的储样变异、Peters（2021）的多边形采样、Bokšanský 与 Meister（2025）的可见性缓存、Heitz 等（2018）的照明与阴影分离，以及 Dittebrandt 等与 Kettunen 等（2023）的替代方案。报告分开记录已测近似与原论文方法，未在本次调研引入新算法。 [相容邻居](https://research.nvidia.com/labs/rtr/publication/junkins2026compatibility/) · [储样变异](https://research.nvidia.com/labs/prl/publication/sawhney2024decorrelating/) · [可见性缓存](https://jcgt.org/published/0014/02/01/)
 
+[相容邻居和灯面储样变异](experiments/hybrid-ray-reconstruction.md#相容邻居和灯面储样变异)在修正的 RR 原型内分别验证两项。参考 Junkins 等（HPG 2026）及 NVIDIA RTXDI PT 的几何评分，从固定大小的圆盘候选中独立实现无放回加权选择。参考 Sawhney 等（TOG 2024）的时域后变异、接受概率和权重转换，将对称 UV 核适配 Tileink 的规范三角形光源样本。 [Junkins 等](https://orion-junkins.github.io/CGNS/) · [RTXDI PT](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirPT.md) · [Sawhney 等](https://research.nvidia.com/labs/prl/publication/sawhney2024decorrelating/)
+
 
 
 
@@ -454,17 +456,16 @@ Lumenfold 的 NRC 导入、RTXDI 模式回退、REBLUR 信号及 ORCA + SHaRC �
 
 [灯桥镇 Split RC 玻璃的重影](experiments/lumenfold-hybrid-noise.md#灯桥镇-split-rc-玻璃的重影)记录 Alexey Panteleev（NVIDIA，2020）对透射接收面的处理、NVIDIA RTX 团队（NRD 4.18.0）的接收面引导规范，以及 Jack Tollenaar 的 Split RC 区间追踪说明。Tileink 在既有级联代码和 NRD 桥接上独立接入透射信号，保留宿主点材质程序。
 
+[灯桥镇近窗的漫射续追复用](experiments/lumenfold-hybrid-noise.md#近窗漫射续追复用)记录 Evgeny Makarov（NVIDIA，2023）的屏幕接收面复用条件、Alexey Panteleev（NVIDIA，2020）的主表面替换、Yaobin Ouyang 等（2021）和 NVIDIA RTXDI 的 GI 样本复用约束，以及 Microsoft HLSL wave 指令的活跃 lane 访问规则。两种候选均在 Tileink 的现有路径中独立实现，实测后淘汰。
+
+[DX12 玻璃接收面的单比特 SER](experiments/lumenfold-hybrid-noise.md#dx12-玻璃接收面的单比特-ser)记录 Microsoft DXR 定义的排程提示和 Louis Bavoil（NVIDIA，2025）的活跃状态分析，以及 Khronos 和 Microsoft DXC 团队关于 Vulkan 重排指令的背景。候选复用 Tileink 自身全路径续段的重排模式，测试后保留原有 DX12 派发。
+
 [灯桥镇玻璃自适应画质](experiments/lumenfold-hybrid-noise.md#灯桥镇玻璃自适应画质)参考 Epic Games《Dynamic Resolution in Unreal Engine》（UE 5.9）的 GPU 帧时反馈，以及 Pharr、Jakob、Humphreys（2023）和 Rath 等（2022）对路径截断与概率补偿的区分。Tileink 独立实现只适用于透射接收面漫射续追的调节，保留现有重建器和内部尺寸。
 
 [混合光追自适应画质](experiments/adaptive-render-quality.md#控制与光路)记录 Epic Games（UE 5.9）、Unity Technologies（6000.5）、Funkhouser 与 Séquin（1993）的多项画质预算参考，以及 PBRT 4e、Ouyang 等（2021）和 NVIDIA RTXDI 团队的续追抽样与储样边界。控制器和渲染器接入为独立实现。
 
 [灯桥镇窗后漫射光路复用](experiments/rear-transmission-gi-reuse.md#资料与实现边界)记录 Panteleev（NVIDIA，2020）的透射主表面替换、Ouyang 等（2021）和 NVIDIA RTXDI 团队的重连与储样资料，以及 NVIDIA SHaRC 的稀疏更新与查询职责。候选分档和实测结果由 Tileink 独立完成。同一份报告记录 NVIDIA GameWorks Falcor 9.0 全路径与 RTXDI 示例的透射覆盖范围，以及依据 Falcor 和 NVIDIA SER 资料开展的选灯、材质、payload 和调度消融。
 
-[纯三角形发光体的候选求值](experiments/bistro-nee-at.md#纯三角形发光体的候选求值)使用 NVIDIA RTX 团队的实时路径追踪白皮书（2026）及 RTXPT `LightSampler` 核对 NEE-AT 候选与可见性的边界。Pharr、Jakob、Humphreys（2023）的 PBRT 用于核对光源与 BSDF PDF 的配合，Moreau、Pharr、Clarberg（2019）用于评估更换光源分布的方案。Tileink 独立特化已有几何求值，使用原采样器。
-
-[灯桥镇长距离移动](experiments/lumenfold-hybrid-noise.md#灯桥镇长距离移动与-nrc-流送范围)列出 NVIDIA RTX 团队的 RTXGI 2.9／NRC 0.16 文档、Müller 等（2021）、Juha Sjoholm（2022）和 Khronos 规范对缓存范围、生命周期及提交停顿排查的具体依据。
-
-[混合光追实验](experiments/bistro-hybrid-transport.md)与[测量表](experiments/bistro-hybrid-transport.csv)记录具体机位、参考、采样预算、失败项和取舍。Bistro 的遮挡率、帧时间和玻璃残差均为本地实测，不归于上述文献作者。镜面和窗口的早期对照分别见[立镜运动](bistro-mirror-motion.md)及[窗户运动](experiments/bistro-window-motion.md)。
 [粗玻璃全路径的选灯与阴影求交](experiments/rough-glass-path-profile.md#来源与范围)记录 NVIDIA GPU 全局计时器、Falcor 9.0 的灯样本与遮挡流程，以及 DXR 实心命中的二值提前返回。Tileink 只在隔离诊断里使用 NVAPI 头文件，生产改动扩展原有可见性分支。
 
 [续追求交和出发面复用](experiments/rough-glass-path-profile.md#续追求交和出发面复用)补充 Falcor 9.0 的隔离续追计时，及 van Antwerpen（2023）、Wächter 和 Binder（2019）的自交误差分析。Tileink 保留已有折边判定，复用材质已计算的平面。
@@ -553,6 +554,14 @@ Lumenfold 的 NRC 导入、RTXDI 模式回退、REBLUR 信号及 ORCA + SHaRC �
 
 [仅有平移的实例省去线性变换](experiments/rough-glass-path-profile.md#仅有平移的实例省去线性变换)对照 NVIDIA GameWorks Falcor 9.0 的 `LoadShadingData`、`Scene::getVertexData`，参考 Pharr、Jakob、Humphreys（2023）《PBRT 4e》的变换与三角形章节，以及 Dirk Gerrit van Antwerpen（NVIDIA，2023）的 DXR 自命中分析。Microsoft DXR 1.52 与 Khronos Vulkan 规范用于核对对象空间三角形朝向的限制。Tileink 独立特化自己的几何计算，保留交点和光线起点的精度规则。
 
+[混合续追的共用阴影循环与纯平移特化](experiments/rough-glass-path-profile.md#混合续追的共用阴影循环与纯平移特化)沿用 Falcor 9.0 `Scene::getVertexData` 和 Pharr、Jakob、Humphreys（2023）《PBRT 4e》的变换语义。共用调用点试验参考 Samuli Laine、Tero Karras、Timo Aila（2013）的 GPU 波前执行、Louis Bavoil（NVIDIA，2025）的活跃状态分析。提早排除端点的试验参考 Microsoft DXR 1.52 的内联候选属性。Tileink 独立试验调度并复用自己的纯平移特化。
+
+[硬方向灯和次级光源提前选择](experiments/rough-glass-path-profile.md#硬方向灯和次级光源提前选择)参考 Pharr、Jakob、Humphreys（2023）《PBRT 4e》的定向光及离散选灯估计、Louis Bavoil（NVIDIA，2025）的活跃状态分析，以及 Bitterli、Wyman、Pharr、Shirley、Lefohn、Jarosz（2020）的 ReSTIR 储样复用。对照 Falcor 9.0 RTXDI 混合原型的单次次级可见性安排。Tileink 在隔离构建中独立试验，保留正式采样策略。
+
+[宿主验证次级材质行范围](experiments/rough-glass-path-profile.md#宿主验证次级材质行范围)参考 Microsoft 的 HLSL `GetDimensions`、DXR 1.52 的实例身份和 Louis Bavoil（NVIDIA，2025）的光追活跃状态分析。Tileink 独立复用自身场景缓存的材质行验证结果。同期主灯求值顺序试验参考 Pharr、Jakob、Humphreys（2023）的表面直接光估计和 Juha Sjoholm（NVIDIA，2022）的 RTX 遍历建议。
+
+[灯桥镇混合光追的静态 BLAS 分组反向对照](experiments/rough-glass-path-profile.md#灯桥镇混合光追的静态-blas-分组反向对照)使用 NVIDIA GameWorks Falcor 9.0 的 `SceneBuilder` 与 `RTDontMergeStatic`，参考 Juha Sjoholm（NVIDIA，2020、2022）的网格组织与 RTX 遍历建议。构建和回放留在独立目录。该对照未在 Tileink 中复用 Falcor 的分组源码。
+
 [几何特化后的剩余差额](experiments/rough-glass-path-profile.md#几何特化后的剩余差额)复核 NVIDIA GameWorks Falcor 9.0 的 traceSceneVisibilityRay，沿 Jim MacArthur、Martin Stich（NVIDIA，2020）的 DXR 计时分析区分整帧消融与单条指令成本。Tileink 诊断沿用原光路调用点。
 
 [阴影候选分类与退出方式](experiments/rough-glass-path-profile.md#阴影候选分类与退出方式)参考 NVIDIA GameWorks Falcor 9.0 的内联可见性循环、Microsoft DXR 1.52 的候选和 Abort 语义，以及 Juha Sjoholm（NVIDIA，2022）的候选性能建议。Tileink 独立记录候选类别和比较查询结束方式，未合入着色器试验。
@@ -600,3 +609,61 @@ Lumenfold 的 NRC 导入、RTXDI 模式回退、REBLUR 信号及 ORCA + SHaRC �
 [单采样 RayGen 复用每次反弹的 Sobol 键](experiments/rough-glass-path-profile.md#单采样-raygen-复用每次反弹的-sobol-键)参考 Brent Burley（2020）的按需 Owen 扰乱、Mark Jarzynski、Marc Olano（2020）的图形哈希分析和 Falcor 9.0 的轻量随机数发生器。Tileink 复用本身的采样键和随机序列，逐比特核对输出。
 
 [在续追前生成散射方向随机数](experiments/rough-glass-path-profile.md#在续追前生成散射方向随机数)参考 Louis Bavoil（NVIDIA，2025）的着色器活跃状态分析和 Falcor 9.0 `generateScatterRay` 的求值位置。Tileink 独立调整已有 Sobol 采样位置，另外对照共用一次表读取。
+
+[灯桥镇同场景的 Falcor Vulkan 回放](experiments/rough-glass-path-profile.md#灯桥镇同场景的-falcor-vulkan-回放)使用 NVIDIA GameWorks Falcor 9.0 的 PathTracer 与 PixelStats，并参考 Khronos glTF 2.0 和 `KHR_materials_transmission` 的薄片材质语义。由独立转换器导出 Lumenfold 捕获的同一静态场景，两套引擎分别执行各自的渲染实现。
+
+[Vulkan 原始纹理路径的自动 RayGen](experiments/rough-glass-path-profile.md#vulkan-原始纹理路径的自动-raygen)依据 Khronos 的 Vulkan 指南、Juha Sjoholm（NVIDIA，2022）对求交和调度的说明及 NVIDIA GameWorks Falcor 9.0 的 MinimalPayload 路径，独立对照 Tileink 的内联查询入口和队列成本。
+
+[Falcor NRD 的灯桥镇纹理和玻璃边噪点](experiments/rough-glass-path-profile.md#falcor-nrd-的灯桥镇纹理和玻璃边噪点)基于 NVIDIA GameWorks Falcor 9.0 的完整 NRD 图进行隔离修改，参考 NVIDIA RTX NRD 的主表面替换约定。Falcor 内的采样器、降噪输入和合成试验没有引入 Tileink。
+
+[Falcor 窗底天空倒影的能量检查](experiments/rough-glass-path-profile.md#falcor-窗底天空倒影的能量检查)参考 Alexey Panteleev（NVIDIA，2020）的《Rendering Perfect Reflections and Refractions in Path-Traced Games》与 NVIDIA NRD 3.1 的有效视深约定。在 Falcor 副本内分离分层重组和滤波造成的偏差，随后用 Falcor 9.0 的原始 PathTracer 和 GPU 计时器完成无降噪回放。 [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [Falcor 9.0](https://github.com/NVIDIAGameWorks/Falcor/tree/759aad033ff610fb0d82c74f7e0a508d0096d5f2)
+
+[灯桥镇 Falcor 与 Tileink 混合光追对照](experiments/rough-glass-path-profile.md#灯桥镇-falcor-与-tileink-混合光追对照)在 Falcor 9.0 副本调用其 RTXDI 光源采样、材质求值和 NRD 3.1。参照 Yaobin Ouyang、Shiqiu Liu、Markus Kettunen、Matt Pharr 与 Jacopo Pantaleoni（2021）的《ReSTIR GI: Path Resampling for Real-Time Path Tracing》独立实现静态场景的有限储样对照，参考 Pharr、Jakob 与 Humphreys（2023）的《Physically Based Rendering》第四版核对薄片介质传播方向。 [ReSTIR GI](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing) · [pbrt 薄片介质](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF#ThinDielectricBSDF) · [Falcor NRD 示例图](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/scripts/PathTracerNRD.py)
+
+[两面折射修正后的反射与透射分解](experiments/rough-glass-path-profile.md#两面折射修正后的反射与透射分解)核对 NVIDIA GameWorks 的 [Falcor 9.0 StandardBSDF](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Rendering/Materials/BSDFs/StandardBSDF.slang#L145-L164) 的理想镜面门槛，并参考 Pharr、Jakob 与 Humphreys（2023）《Physically Based Rendering》第四版的[介质 BSDF](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)和[镜面反射与透射](https://pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission)判断方向分布。Tileink 的窗后漫射对照沿用已有本地着色器，Falcor 仅独立导出分量。
+
+[Falcor 透射材质的低粗糙度与 Tileink 对齐](experiments/rough-glass-path-profile.md#falcor-透射材质的低粗糙度与-tileink-对齐)核对 NVIDIA GameWorks Falcor 9.0 的 [StandardBSDF](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Rendering/Materials/BSDFs/StandardBSDF.slang) 和 Pharr、Jakob、Humphreys（2023）《Physically Based Rendering》第四版的[微表面粗糙度](https://pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory)，用于区分理想波瓣与连续分布以及检验 GGX 数值稳定性。Falcor 本地副本沿用其现有采样器，使用 Tileink 的玻璃波瓣门槛，独立适配原型光源归属。原文件许可与版权声明保留。
+
+[灯桥镇玻璃差异的首交验证](experiments/rough-glass-path-profile.md#灯桥镇玻璃差异的首交验证)核对 Khronos [glTF 2.0 的 Alpha Coverage](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage)与[镜面透射扩展](https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_materials_transmission)的材质语义，以及 NVIDIA GameWorks [Falcor 9.0 的 BasicMaterial](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Scene/Material/BasicMaterial.cpp#L691-L714)如何通过底色纹理 alpha 范围选求交模式。独立 CPU 检查参考 Pharr、Jakob、Humphreys（2023）的 PBRT [折射与菲涅耳](https://pbr-book.org/4ed/Reflection_Models/Specular_Reflection_and_Transmission)及[平行介质界面](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF#ThinDielectricBSDF)，实际命中坐标与覆盖统计来自本地回放。
+
+[修复无接收面复用时的开放玻璃漫射续追](experiments/rough-glass-path-profile.md#修复无接收面复用时的开放玻璃漫射续追)参照 NVIDIA RTXDI 团队的[ReSTIR GI 集成指南](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md)核对首交及后续表面的采样分工，并参照 Matt Pharr、Wenzel Jakob 与 Greg Humphreys（2023）的[改进路径追踪器](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer)核对显式采灯与方向续追的归属。Tileink 使用自身已有的窗后漫射续追，没有采用外部着色器。
+
+[纯三角形发光体的候选求值](experiments/bistro-nee-at.md#纯三角形发光体的候选求值)使用 NVIDIA RTX 团队的实时路径追踪白皮书（2026）及 RTXPT `LightSampler` 核对 NEE-AT 候选与可见性的边界。Pharr、Jakob、Humphreys（2023）的 PBRT 用于核对光源与 BSDF PDF 的配合，Moreau、Pharr、Clarberg（2019）用于评估更换光源分布的方案。Tileink 独立特化已有几何求值，使用原采样器。
+
+[灯桥镇长距离移动](experiments/lumenfold-hybrid-noise.md#灯桥镇长距离移动与-nrc-流送范围)列出 NVIDIA RTX 团队的 RTXGI 2.9／NRC 0.16 文档、Müller 等（2021）、Juha Sjoholm（2022）和 Khronos 规范对缓存范围、生命周期及提交停顿排查的具体依据。
+
+[Falcor 混合管线的窗后续追和三角形灯采样](experiments/rough-glass-path-profile.md#falcor-混合管线的窗后续追和三角形灯采样)对照 NVIDIA GameWorks Falcor 9.0 的 RTXDI 三角形灯，依据 Pharr、Jakob、Humphreys（2023）的 PBRT 独立计算面积与立体角估计的方差。Ouyang 等（2021）、NVIDIA RTXDI、Peters（2021）和 NVIDIA 的光追性能资料用于界定储样、采样分布与求交成本，完整链接见实验报告。Tileink 的交叉对照沿用自己的面积采样与既有立体角采样实现。
+
+[采用面积采样后的同机位复测](experiments/rough-glass-path-profile.md#采用面积采样后的同机位复测)使用 NVIDIA GameWorks Falcor 9.0 的 `EmissiveLight` 核对面积分布，参考 Pharr、Jakob、Humphreys（2023）的 PBRT 核对方向密度转换。Microsoft DXR 1.52 与 Louis Bavoil（NVIDIA，2025）用于区分候选回调、可见性工作和跨查询状态的编译开销。Tileink 沿用已有的面积采样代码与端点规则，GPU 数据来自独立回放。
+
+[DX12 次级查询和无闭合介质特化](experiments/rough-glass-path-profile.md#dx12-次级查询和无闭合介质特化)依据 Microsoft DXR 1.52 的 RayQuery 模板标志、Juha Sjoholm（NVIDIA，2022）的遍历建议、Pharr、Jakob、Humphreys（2023）的介质边界与薄片模型，以及 Louis Bavoil（NVIDIA，2025）的活跃状态分析。Tileink 复用已有三角形查询和开放界面代码，以独立变体测量。报告另记录 PBRT 的光源提议方式和路径估计用于核对原有采样契约。 [Microsoft DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#ray-flags) · [Sjoholm](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [PBRT 介质](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF) · [PBRT 光源采样](https://pbr-book.org/4ed/Light_Sources/Light_Sampling) · [PBRT 路径积分](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+[Tileink 同位置 BLAS 消融](experiments/rough-glass-path-profile.md#tileink-同位置-blas-消融)及场景级组织参考 Juha Sjoholm（NVIDIA，2020、2022）的重叠实例合并、松散网格拆分和实例共享建议。Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的 PBRT 第四版用于解释表面积代价。Microsoft DXR 1.52 用于核对几何段变换、相对图元索引及实例掩码。Falcor 9.0 作为已量化的静态批次对照。Tileink 独立实现布局计划和逻辑编号映射。 [NVIDIA 网格组织](https://developer.nvidia.com/blog/creating-optimal-meshes-for-ray-tracing/) · [NVIDIA RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [PBRT BVH](https://pbr-book.org/4ed/Primitives_and_Intersection_Acceleration/Bounding_Volume_Hierarchies) · [Microsoft DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#d3d12_raytracing_geometry_triangles_desc) · [Falcor SceneBuilder](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Scene/SceneBuilder.cpp#L1832-L1947)
+
+[场景级 BLAS 后的次级着色与选灯查找](experiments/rough-glass-path-profile.md#场景级-blas-后的次级着色与选灯查找)参照 NVIDIA GameWorks Falcor 9.0 的属性读取、Microsoft DXR 1.52 的几何候选属性和 Louis Bavoil（NVIDIA，2025）的活跃状态分析，复用 Tileink 已有的重心锚定。区间表参考 George Marsaglia、Wai Wan Tsang、Jingbo Wang（2004）的离散随机变量查找，Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的 PBRT 第四版用于区分逆 CDF 和别名法。区间表独立实现，因整帧回退未采用。不透明几何标记试验参考 Juha Sjoholm（NVIDIA，2022）的几何不透明划分，及 Microsoft DXR 1.52 的候选几何编号。独立实现标记读取，仅保留试验数据。 [NVIDIA RTX 最佳实践](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/#non-opaque-geometries) · [DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#rayquery-candidategeometryindex) · [原论文](https://doi.org/10.18637/jss.v011.i03) · [PBRT](https://pbr-book.org/4ed/Sampling_Algorithms/The_Alias_Method)
+
+[场景级 BLAS 的可压缩空间](experiments/rough-glass-path-profile.md#场景级-blas-的可压缩空间)参照 Jiho Choi（NVIDIA，2021）的《Tips: Acceleration Structure Compaction》和 Microsoft DXR 1.52 的大小回读和复制语义，扩展 Tileink 自有的批量报告验证合并后 BLAS 的大小。 [NVIDIA](https://developer.nvidia.com/blog/tips-acceleration-structure-compaction/) · [Microsoft DXR 1.52](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#d3d12_raytracing_acceleration_structure_postbuild_info_compacted_size_desc)
+
+[灯桥镇次级阴影与命中解码复查](experiments/rough-glass-path-profile.md#复查灯桥镇次级阴影与命中解码)参照 Samuli Laine、Tero Karras、Timo Aila（2013）的波前着色研究、Louis Bavoil（NVIDIA，2025）的光追活跃状态分析、Microsoft DXR 1.52 和 Pharr、Jakob、Humphreys（2023）的可见性谓词。Eric A. Haines、Donald P. Greenberg（1986）与 Andrew Pearce、David Jevans（1991）的遮挡缓存，以及 Tomas Möller、Ben Trumbore（1997）和 Sven Woop、Carsten Benthin、Ingo Wald（2013）的求交研究支撑同一方向灯的遮挡复核实验。Microsoft HLSL `WaveReadLaneAt` 用于限定活动 lane。各候选独立实现并留在隔离构建，报告附原始来源与取舍。
+
+[方向灯保守遮挡格](experiments/rough-glass-path-profile.md#方向灯光平面上的保守遮挡格)参照 Andrew Pearce、David Jevans（1991）的《Exploiting Shadow Coherence in Ray Tracing》及 Pharr、Jakob、Humphreys（2023）的可见性加速综述。Microsoft《SV_InnerCoverage》（2022）明确区分整格覆盖与部分覆盖。试验以独立 CPU 边函数计算静态光平面保证，DX12 内联查询做逐条复核。 [Pearce 与 Jevans](https://graphicsinterface.org/wp-content/uploads/gi1991-15.pdf) · [PBRT 4e](https://pbr-book.org/4ed/Light_Sources/Further_Reading) · [Microsoft](https://learn.microsoft.com/en-us/windows/win32/direct3dhlsl/sv-innercoverage)
+
+[灯桥镇混合管线分账](experiments/falcor-hybrid-dx12-audit.md)核对 NVIDIA GameWorks Falcor 9.0 的内联求交、NVIDIA RTXDI GI 指南和 Ouyang 等（2021）的 ReSTIR GI，并用本地 Falcor 原型验证光学反弹的开销。Jorge Jimenez、Xian-Chun Wu、Angelo Pesce、Adrian Jarabo（2016）的《Practical Realtime Strategies for Accurate Indirect Occlusion》用于区分屏幕空间遮挡估计与光追间接光。Tileink 先跳过成片未读取的 AO 通道，随后按项目决定移除 GTAO。 [Falcor Inline Ray Query](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/Scene/RaytracingInline.slang) · [RTXDI GI](https://github.com/NVIDIA-RTX/RTXDI/blob/main/Doc/RestirGI.md) · [Ouyang 等](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing) · [Activision](https://research.activision.com/publications/archives/atvi-tr-16-01practical-realtime-strategies-for-accurate-indirect-occlusion)
+
+[ReSTIR GI 历史接收面读取](experiments/falcor-hybrid-dx12-audit.md#restir-gi-历史接收面读取)对照 NVIDIA RTXDI 团队的 3.2 表面接口、Ouyang 等（2021）的供样与归一化以及本地 Falcor 9.0 对照的历史复用。Tileink 独立简化已有历史读取，保持 SDK 重采样和连接可见性。 [RTXDI 3.2 Shader API](https://github.com/NVIDIA-RTX/RTXDI/blob/v3.2.0/Doc/ShaderAPI-RestirGI.md) · [ReSTIR GI 论文](https://research.nvidia.com/publication/2021-06_restir-gi-path-resampling-real-time-path-tracing)
+
+[同一光学任务的首段命中复用](experiments/falcor-hybrid-dx12-audit.md#同一光学任务的首段命中复用)对照本地 Falcor 9.0 混合原型的介质波瓣循环，参考 Laine、Karras、Aila（2013）、Bavoil（NVIDIA，2025）和 Pharr、Jakob、Humphreys（2023）比较回放、暂存命中和活跃状态。Tileink 独立试验在同一次调用中保留第一个命中，仅记录实验。 [Laine 等](https://research.nvidia.com/publication/2013-07_megakernels-considered-harmful-wavefront-path-tracing-gpus) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/) · [PBRT 4e](https://pbr-book.org/4ed/Wavefront_Rendering_on_GPUs/Path_Tracer_Implementation)
+
+[玻璃光路中已排除的灯池分量](experiments/falcor-hybrid-dx12-audit.md#玻璃光路中已排除的灯池分量)参考 Pharr、Jakob、Humphreys（2023）《PBRT 4e》及 NVIDIA RTXDI 3.2 的显式光源抽样与可见性，另比较 NVIDIA GameWorks Falcor 9.0 的 LightTileRIS 预备灯面记录。Tileink 独立试验跳过原有权重为零的估计和同帧暂存灯面发光，两个方案仅留隔离副本。 [PBRT](https://www.pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [RTXDI 3.2](https://github.com/NVIDIA-RTX/RTXDI/blob/v3.2.0/Doc/Integration.md) · [Falcor LightTileRISHelper](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/RenderPasses/PathTracer/LightTileRISHelper.slang#L67)
+
+[窗前机位灯旁墙面的直射与降噪引导](experiments/falcor-hybrid-dx12-audit.md#窗前机位灯旁墙面的直射与降噪引导)参考 Bitterli 等（2020）与 Sawhney 等（2024）区分直接光估计与储样相关性；NVIDIA GameWorks Falcor 9.0 混合原型及 NVIDIA RTX 团队 NRD 4.18.0 集成说明用于核对过滤器的输入距离。Tileink 独立捕获光源采样和比较输入距离，保留原筛选和积分。 [Bitterli 等](https://research.nvidia.com/labs/rtr/publication/bitterli2020spatiotemporal/) · [Sawhney 等](https://research.nvidia.com/labs/prl/publication/sawhney2024decorrelating/) · [NVIDIA NRD 4.18.0](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#noisy-inputs)
+
+[灯桥镇次级直接光试验](experiments/falcor-hybrid-dx12-audit.md#次级直接光的可见性与求值顺序)结合 Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的《Physically Based Rendering, Fourth Edition》、NVIDIA RTXPT 在 `303b408a` 的灯连接、Samuli Laine、Tero Karras、Timo Aila（2013）的《Megakernels Considered Harmful》和 Louis Bavoil（2025）的《Path Tracing Optimization in Indiana Jones》。直接光估计用于核对遮挡与响应相乘，RTXPT 用于核对灯选出后可见性的调用位置，后两项用于评估求交前后的活跃状态及波分歧。独立实现的两种顺序仅用于隔离性能试验。 [PBRT 4e](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [RTXPT](https://github.com/NVIDIA-RTX/RTXPT/blob/303b408ab81790a5051abd7573830b7a4112eb8e/Rtxpt/Shaders/PathTracer/PathTracerNEE.hlsli#L145-L246) · [Laine 等](https://research.nvidia.com/publication/2013-07_megakernels-considered-harmful-wavefront-path-tracing-gpus) · [Bavoil](https://developer.nvidia.com/blog/path-tracing-optimization-in-indiana-jones-shader-execution-reordering-and-live-state-reductions/)
+
+[窗后漫射终点单独派发](experiments/falcor-hybrid-dx12-audit.md#窗后接收面终点单独派发)参考 Samuli Laine、Tero Karras、Timo Aila（2013）的《Megakernels Considered Harmful》和 Matt Pharr、Wenzel Jakob、Greg Humphreys（2023）的《PBRT 4e》，在材质及光路状态已明确的点进行波前分流。Tileink 独立实现有界队列，并保留原采样和续追。 [Laine 等](https://research.nvidia.com/publication/2013-07_megakernels-considered-harmful-wavefront-path-tracing-gpus) · [PBRT 4e 波前实现](https://pbr-book.org/4ed/Wavefront_Rendering_on_GPUs/Path_Tracer_Implementation)
+
+[实例掩码与二值裁切](experiments/rough-glass-path-profile.md#用实例掩码隔开阴影端点)参考 Microsoft DXR 1.52 的实例掩码和首命中规则、Juha Sjoholm（NVIDIA，2022）对不透明几何的建议、NVIDIA GameWorks Falcor 9.0 的内联查询、Khronos glTF 2.0.1 的裁切／混合区别及 Pharr、Jakob、Humphreys（2023）的可见性谓词。分区与回退是 Tileink 独立实验，二值提前结束沿用 Tileink 已有点裁切证明。 [DXR](https://microsoft.github.io/DirectX-Specs/d3d/Raytracing.html#instance-masking) · [NVIDIA](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/) · [glTF](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#alpha-coverage) · [PBRT](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer)
+
+[实心候选重复标志](experiments/rough-glass-path-profile.md#组织后实心几何的候选重复标志)根据 Microsoft DXR 几何标志说明复查构建器的图元分割空间，沿用 Tileink 现有组织后的 BLAS 数据。Juha Sjoholm（NVIDIA，2022）的 RTX 指南用于区分候选与构建代价。标志变体只用于隔离回放。 [Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_raytracing_geometry_flags) · [NVIDIA](https://developer.nvidia.com/blog/best-practices-for-using-nvidia-rtx-ray-tracing-updated/)
+
+[混合光追实验](experiments/bistro-hybrid-transport.md)与[测量表](experiments/bistro-hybrid-transport.csv)记录具体机位、参考、采样预算、失败项和取舍。Bistro 的遮挡率、帧时间和玻璃残差均为本地实测，不归于上述文献作者。镜面和窗口的早期对照分别见[立镜运动](bistro-mirror-motion.md)及[窗户运动](experiments/bistro-window-motion.md)。

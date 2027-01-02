@@ -208,6 +208,8 @@ impl Mesh {
             emitter_bounds: None,
             #[cfg(feature = "dx12")]
             closed_box_faces: None,
+            #[cfg(feature = "dx12")]
+            ray_cuts: None,
             uv_pattern: 0,
             opacity_faces: None,
             opacity_charts: None,

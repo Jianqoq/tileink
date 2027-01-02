@@ -113,10 +113,22 @@ pub(super) fn prepare(
         .capacity(n, reuse.map_or(0, QueryView::capacity))
         .max(policy.min_capacity.min(EXACT));
     build.count = cap;
+    #[cfg(feature = "dx12")]
+    {
+        build.organization.take_if(|layout| !layout.fits(cap));
+    }
     build.instances.extend(padding(keys, cap));
     let revision = reuse.map_or(1, |v| v.revision.wrapping_add(1));
     let start = 1 + 5 * cap;
     let header = opacity.object_header(n, endpoints, cap);
+    #[cfg(feature = "dx12")]
+    let header = if let Some(layout) = &build.organization {
+        let mut header = header;
+        header[2] = f32::from_bits((start - 1 + layout.hits().count().div_ceil(2)) as u32);
+        header
+    } else {
+        header
+    };
     let Some(old) = reuse.filter(|v| v.capacity() == cap && v.opacity.same_storage(opacity)) else {
         let mut data = Vec::with_capacity(start);
         data.push(header);
@@ -130,6 +142,14 @@ pub(super) fn prepare(
             ));
         }
         data.resize(start, [0.; 4]);
+        #[cfg(feature = "dx12")]
+        if let Some(layout) = &build.organization {
+            let mut hits = layout.hits();
+            while let Some([object, triangle]) = hits.next() {
+                let [next_object, next_triangle] = hits.next().unwrap_or_default();
+                data.push([object, triangle, next_object, next_triangle].map(f32::from_bits));
+            }
+        }
         opacity.append(&mut data);
         let bytes = bytemuck::cast_slice(&data).to_vec();
         let buffer =

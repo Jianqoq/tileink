@@ -126,6 +126,8 @@ impl Mesh {
             emitter_bounds: self.emitter_bounds.clone(),
             #[cfg(feature = "dx12")]
             closed_box_faces: None,
+            #[cfg(feature = "dx12")]
+            ray_cuts: None,
             software: self
                 .software
                 .as_ref()

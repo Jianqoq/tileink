@@ -119,6 +119,10 @@ impl QueryView {
         #[cfg(any(feature = "dx12", feature = "vulkan"))]
         {
             let [top, instances, scratch] = self.map.native.bytes();
+            #[cfg(feature = "dx12")]
+            let organized_bytes = self.map.native.organized_bottom_bytes();
+            #[cfg(feature = "vulkan")]
+            let organized_bytes = 0;
             AccelerationBytes {
                 top,
                 instances: instances
@@ -134,15 +138,19 @@ impl QueryView {
                                 .map_or(0, |b| u64::from(b.state.size))
                     }),
                 scratch,
-                bottom: self
-                    .map
-                    .native
-                    .bottom
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.map.groups.as_ref().is_none_or(|g| g.widths[*i] != 0))
-                    .map(|(_, b)| b.bytes)
-                    .sum(),
+                bottom: organized_bytes
+                    + self
+                        .map
+                        .native
+                        .bottom
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| {
+                            !self.map.owns_mesh(*i)
+                                && self.map.groups.as_ref().is_none_or(|g| g.widths[*i] != 0)
+                        })
+                        .map(|(_, b)| b.bytes)
+                        .sum::<u64>(),
             }
         }
         #[cfg(feature = "metal")]

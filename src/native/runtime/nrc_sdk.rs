@@ -56,6 +56,27 @@ fn load() -> Option<Api> {
         })
     }
 }
+
+#[cfg(any(feature = "dx12", feature = "vulkan"))]
+fn bridge() -> Option<&'static Api> {
+    static API: std::sync::OnceLock<Option<Api>> = std::sync::OnceLock::new();
+    API.get_or_init(load).as_ref()
+}
+
+impl crate::NativeContext {
+    /// Whether the configured NRC bridge can be loaded and implements the
+    /// expected ABI. The device still needs to support NRC initialization.
+    #[must_use]
+    pub fn nrc_bridge_available() -> bool {
+        #[cfg(any(feature = "dx12", feature = "vulkan"))]
+        {
+            bridge().is_some()
+        }
+        #[cfg(not(any(feature = "dx12", feature = "vulkan")))]
+        false
+    }
+}
+
 pub(super) struct Cache {
     api: &'static Api,
     handle: NonNull<c_void>,
@@ -71,8 +92,7 @@ impl Cache {
         if !ctx.adapter.nrc_extensions() {
             return None;
         }
-        static API: std::sync::OnceLock<Option<Api>> = std::sync::OnceLock::new();
-        let api = API.get_or_init(load).as_ref()?;
+        let api = bridge()?;
         let device = ctx.adapter.reconstruction_device()?;
         // SAFETY: opaque handle borrows the same device as all bound textures.
         let handle =
