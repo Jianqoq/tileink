@@ -2,9 +2,14 @@
 //! successful submission. A bank ends with tile lists, votes and an integer global sampling table.
 use super::super::light::{EmitterKeys, LightSet};
 use super::{GpuVisibility, NativeShaderBatch, Result, invalid};
+#[cfg(test)]
+use crate::scene3d::passes::path::light_feedback::{VOTE_STRIPES, striped_votes};
+use crate::scene3d::passes::{
+    dispatch,
+    path::light_feedback::{counts_kernel, kernel, neighborhood_kernel, reduce_kernel},
+};
 use crate::{
-    NativeError, NativeShaderResource, ShaderBindingKind as B, ShaderPipeline,
-    ShaderResourceKind as R, ShaderSources,
+    NativeError, NativeShaderResource, ShaderPipeline,
     native::runtime::{adapter::Adapter, buffer::Buffer},
 };
 use std::rc::{Rc, Weak};
@@ -65,104 +70,6 @@ fn bank_bytes([w, h]: [u32; 2], lights: u32, limit: u32) -> Result<u32> {
         return Err(invalid("NEE-AT exceeds device buffer capacity"));
     }
     Ok(bytes as u32)
-}
-
-fn kernel(size: [u32; 2], entry: &'static str) -> Result<ShaderPipeline> {
-    feedback_kernel(size, entry, false, false)
-}
-
-const VOTE_STRIPES: u32 = 32;
-
-const fn striped_votes([w, h]: [u32; 2], lights: u32) -> bool {
-    // Each light and the total get a row of 32 counters. The neighborhood
-    // dispatch clears them using its first 16 columns on that row.
-    lights <= 128 && w >= VOTE_STRIPES && h.div_ceil(2) > lights
-}
-
-fn neighborhood_kernel(size: [u32; 2], lights: u32) -> Result<ShaderPipeline> {
-    feedback_kernel(
-        size.map(|d| d.div_ceil(2)),
-        "nee_neighborhood",
-        false,
-        striped_votes(size, lights),
-    )
-}
-
-fn reduce_kernel(size: [u32; 2], lights: u32) -> Result<ShaderPipeline> {
-    feedback_kernel(
-        size.map(|d| d + 7),
-        "nee_reduce",
-        lights <= 128,
-        striped_votes(size, lights),
-    )
-}
-
-fn feedback_kernel(
-    size: [u32; 2],
-    entry: &'static str,
-    indexed_tile_mass: bool,
-    striped_votes: bool,
-) -> Result<ShaderPipeline> {
-    let mut kinds = vec![R::Buffer, R::Buffer];
-    let mut bindings = vec![
-        (0, "limits", B::Uniform(48)),
-        (1, "records", B::ReadWriteBuffer),
-    ];
-    if entry == "nee_remap" {
-        kinds.extend([R::Buffer, R::Buffer]);
-        bindings.extend([(2, "history", B::ReadBuffer), (3, "mapping", B::ReadBuffer)]);
-    }
-    if entry == "nee_counts" {
-        kinds.extend([
-            R::Buffer,
-            R::Texture(crate::ShaderTextureFormat::Rgba32Float),
-            R::Texture(crate::ShaderTextureFormat::Rgba32Float),
-        ]);
-        bindings.extend([
-            (2, "history", B::ReadBuffer),
-            (3, "distribution", B::Texture),
-            (4, "sources", B::Texture),
-        ]);
-    }
-    let body = if entry == "nee_remap" {
-        include_str!("../../../../../shaders/sampling/scene/nee_remap.hlsli")
-    } else if matches!(entry, "nee_neighborhood" | "nee_reduce") {
-        include_str!("../../../../../shaders/sampling/scene/nee_reduce.hlsli")
-    } else {
-        include_str!("../../../../../shaders/sampling/scene/nee_build.hlsli")
-    };
-    let address = super::super::light_distribution::ADDRESS;
-    let layout = include_str!("../../../../../shaders/sampling/scene/nee_layout.hlsli");
-    let src = format!(
-        "
-cbuffer limits:register(b0) {{
-    uint2 extent; uint lights; uint frame;
-    uint base; uint continuous; float pixel; uint perspective;
-    float4 eye;
-}};
-#define AT_SIZE extent
-#define AT_LIGHTS lights
-#define TI_AT_INDEXED_REDUCTION {}
-#define TI_AT_STRIPED_VOTES {}
-#define TI_AT_VOTE_STRIPES {VOTE_STRIPES}u
-{layout}
-{address}
-{body}
-",
-        u32::from(indexed_tile_mass),
-        u32::from(striped_votes)
-    );
-    super::super::super::gpu::program(
-        ShaderSources {
-            hlsl: Some(src),
-            metal: None,
-        },
-        entry,
-        size,
-        &kinds,
-        bindings,
-    )
-    .map_err(|e| invalid(&e.to_string()))
 }
 
 // Votes are one-based. A zero in either direction means the emitter did
@@ -257,12 +164,7 @@ impl History {
                 [1024, (lights * 4).min(262_144).div_ceil(1024)],
                 "nee_clear",
             )?,
-            counts: feedback_kernel(
-                [1024, lights.div_ceil(1024)],
-                "nee_counts",
-                false,
-                striped_votes(size, lights),
-            )?,
+            counts: counts_kernel(size, lights)?,
             offsets: kernel([1, 1], "nee_offsets")?,
             fill: kernel([1024, lights.div_ceil(1024)], "nee_fill")?,
             neighborhood: neighborhood_kernel(size, lights)?,
@@ -320,7 +222,7 @@ impl History {
             );
             let previous = b.buffer(params(frame.wrapping_sub(1)))?;
             let mapping = b.buffer(bytemuck::cast_slice(&rekey.mapping).to_vec())?;
-            b.record(&rekey.shader, &[previous, prior, source, mapping])?;
+            dispatch(b, &rekey.shader, &[previous, prior, source, mapping])?;
             self.finish(b, prior, previous)?;
             prior
         } else if self.last.is_some() {
@@ -338,10 +240,14 @@ impl History {
                 .map_err(NativeError::Recording)?,
         );
         let config = b.buffer(params(frame))?;
-        b.record(&self.clear, &[config, next])?;
-        b.record(&self.counts, &[config, next, prior, distribution, emitters])?;
-        b.record(&self.offsets, &[config, next])?;
-        b.record(&self.fill, &[config, next])?;
+        dispatch(b, &self.clear, &[config, next])?;
+        dispatch(
+            b,
+            &self.counts,
+            &[config, next, prior, distribution, emitters],
+        )?;
+        dispatch(b, &self.offsets, &[config, next])?;
+        dispatch(b, &self.fill, &[config, next])?;
         Ok(([prior, next], config))
     }
 
@@ -351,8 +257,8 @@ impl History {
         next: NativeShaderResource,
         config: NativeShaderResource,
     ) -> Result<()> {
-        b.record(&self.neighborhood, &[config, next])?;
-        b.record(&self.reduce, &[config, next])?;
+        dispatch(b, &self.neighborhood, &[config, next])?;
+        dispatch(b, &self.reduce, &[config, next])?;
         Ok(())
     }
 

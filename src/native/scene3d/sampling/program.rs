@@ -26,7 +26,7 @@ pub(crate) fn kernel(
         super::scene::Layout::default(),
     )
 }
-pub(super) fn indexed_kernel(
+pub(in crate::native::scene3d) fn indexed_kernel(
     size: [u32; 2],
     inputs: &[&'static str],
     prelude: &str,

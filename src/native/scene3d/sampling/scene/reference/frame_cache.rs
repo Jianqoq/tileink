@@ -5,6 +5,7 @@ use super::super::{
     radiance::{CacheKind, FrameSeeds, SHARC_BYTES},
 };
 use super::{NativeShaderBatch, Result, ShaderPipeline, invalid, nee_at};
+use crate::scene3d::passes::dispatch;
 use crate::{
     NativeError, NativeShaderResource, ShaderBindingKind as B, ShaderResourceKind as R,
     ShaderSources,
@@ -109,7 +110,7 @@ fn clear(bytes: u32) -> Result<ShaderPipeline> {
     // Each pair of equal-size slots covers an integral number of uint4 stores.
     let stores = bytes / 16;
     let w = 1u32 << stores.trailing_zeros().min(10);
-    super::super::photons::clear_buckets([w, stores / w])
+    crate::scene3d::passes::buffers::clear_buckets([w, stores / w])
 }
 
 pub(super) struct Stamp {
@@ -225,7 +226,7 @@ impl Grid {
         } else {
             Some(&self.clear_all)
         } {
-            b.record(clear, &[buffer])?;
+            dispatch(b, clear, &[buffer])?;
         }
         Ok(buffer)
     }
@@ -248,18 +249,42 @@ impl Grid {
         buffer: NativeShaderResource,
         eyes: Option<[[f32; 4]; 2]>,
     ) -> Result<()> {
-        if let Some([still, moving, publish]) = &self.resolve {
-            if let Some(eyes) = eyes.filter(|[now, previous]| {
-                (0..3).map(|i| (now[i] - previous[i]).powi(2)).sum::<f32>() > 1e-6
-            }) {
-                let eyes = b.buffer(bytemuck::bytes_of(&eyes).to_vec())?;
-                b.record(moving, &[buffer, eyes])?;
-                b.record(publish, &[buffer])?;
-            } else {
-                b.record(still, &[buffer])?;
-            }
+        if self.record_resolve(b, buffer, eyes)? {
+            self.record_publish(b, buffer)?;
         }
         Ok(())
+    }
+    /// Returns whether this dispatch moved the cache and needs publication.
+    pub fn record_resolve(
+        &self,
+        b: &mut NativeShaderBatch,
+        buffer: NativeShaderResource,
+        eyes: Option<[[f32; 4]; 2]>,
+    ) -> Result<bool> {
+        let Some([still, moving, _]) = &self.resolve else {
+            return Ok(false);
+        };
+        if let Some(eyes) = eyes.filter(|[now, previous]| {
+            (0..3).map(|i| (now[i] - previous[i]).powi(2)).sum::<f32>() > 1e-6
+        }) {
+            let eyes = b.buffer(bytemuck::bytes_of(&eyes).to_vec())?;
+            dispatch(b, moving, &[buffer, eyes])?;
+            Ok(true)
+        } else {
+            dispatch(b, still, &[buffer])?;
+            Ok(false)
+        }
+    }
+    pub fn record_publish(
+        &self,
+        b: &mut NativeShaderBatch,
+        buffer: NativeShaderResource,
+    ) -> Result<()> {
+        let [_, _, publish] = self
+            .resolve
+            .as_ref()
+            .ok_or_else(|| invalid("missing cache publication"))?;
+        dispatch(b, publish, &[buffer])
     }
     pub(super) fn publish(&mut self, stamp: Option<Stamp>) {
         self.last = stamp;

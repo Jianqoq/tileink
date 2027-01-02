@@ -7,10 +7,10 @@ use crate::scene3d::sampling::{program::lighting_kernel, resident};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-pub(super) const POOL_SIDE: u32 = 256;
+pub(in crate::native::scene3d) const POOL_SIDE: u32 = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum OpticalPass {
+pub(in crate::native::scene3d) enum OpticalPass {
     Unified,
     Reflect,
     Continue,
@@ -18,7 +18,7 @@ pub(super) enum OpticalPass {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Pass {
+pub(in crate::native::scene3d) enum Pass {
     Samples,
     LocalSamples,
     GBuffer(bool),
@@ -28,7 +28,8 @@ pub(super) enum Pass {
     RestirGi,
     RestirGiCandidate,
     RestirGiResolve,
-    OrcaSharc(bool),
+    SharcSeeds,
+    Orca,
     NrcTrace,
     DiffuseSignal,
     Base { diffuse: bool, indirect: bool },
@@ -71,7 +72,7 @@ pub(super) enum SurfaceLayout {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Proposals {
+pub(in crate::native::scene3d) enum Proposals {
     #[default]
     Direct,
     ConstantSky,
@@ -86,7 +87,7 @@ pub(super) enum LocalLighting {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct LightingTypes {
+pub(in crate::native::scene3d) struct LightingTypes {
     pub pixel_gi: bool,
     pub deferred_matte: bool,
     pub deferred_rear_matte: bool,
@@ -96,9 +97,9 @@ pub(super) struct LightingTypes {
     pub gi_continuation_roulette: bool,
     pub adaptive_gi_continuation: bool,
     pub proposals: Proposals,
-    pub storage: SurfaceLayout,
-    pub surface: Surface,
-    pub cutouts: Cutouts,
+    pub(super) storage: SurfaceLayout,
+    pub(super) surface: Surface,
+    pub(super) cutouts: Cutouts,
     pub directional: bool,
     pub bound_material_rows: bool,
     pub scattering: bool,
@@ -110,13 +111,13 @@ pub(super) struct LightingTypes {
     pub basic_vertices: bool,
     pub ray_generation: bool,
     pub indirect_ray_generation: bool,
-    pub local_lighting: LocalLighting,
+    pub(super) local_lighting: LocalLighting,
     pub direct_specular_plane: u8,
     pub adaptive_glass: bool,
     pub adaptive_reflection: bool,
 }
 impl LightingTypes {
-    pub(super) fn for_pass(self, pass: Pass) -> Self {
+    pub(in crate::native::scene3d) fn for_pass(self, pass: Pass) -> Self {
         let mut types = if pass.lighting() {
             self
         } else {
@@ -129,7 +130,8 @@ impl LightingTypes {
                 | Pass::RestirGi
                 | Pass::RestirGiCandidate
                 | Pass::RestirGiResolve
-                | Pass::OrcaSharc(_)
+                | Pass::SharcSeeds
+                | Pass::Orca
                 | Pass::NrcTrace
                 | Pass::Optics(..)
         );
@@ -179,8 +181,9 @@ impl LightingTypes {
             )
         );
         types.deferred_rear_matte &= matches!(pass, Pass::RearTransmission(_));
-        types.enclosed &=
-            surfaces && !pass.restir_gi() && !matches!(pass, Pass::OrcaSharc(_) | Pass::NrcTrace);
+        types.enclosed &= surfaces
+            && !pass.restir_gi()
+            && !matches!(pass, Pass::SharcSeeds | Pass::Orca | Pass::NrcTrace);
         types.open_media_only &= matches!(pass, Pass::Optics(..) | Pass::RearTransmission(_));
         types.no_thin_shadow_materials &= matches!(pass, Pass::RearTransmission(_));
         let secondary_material = matches!(
@@ -222,7 +225,7 @@ impl LightingTypes {
                     !self.indirect_ray_generation
                 }
                 Pass::Optics(..) => true,
-                Pass::RestirGiCandidate | Pass::OrcaSharc(false) | Pass::NrcTrace => {
+                Pass::RestirGiCandidate | Pass::Orca | Pass::NrcTrace => {
                     self.indirect_ray_generation
                 }
                 _ => false,
@@ -329,7 +332,7 @@ impl LightingTypes {
 }
 
 #[derive(Default)]
-pub(super) struct Programs {
+pub(in crate::native::scene3d) struct Programs {
     pub types: LightingTypes,
     cached: HashMap<Pass, Program>,
 }
@@ -391,7 +394,10 @@ impl Programs {
 }
 
 impl Pass {
-    pub(super) const fn transmission_inputs(self, types: LightingTypes) -> &'static [&'static str] {
+    pub(in crate::native::scene3d) const fn transmission_inputs(
+        self,
+        types: LightingTypes,
+    ) -> &'static [&'static str] {
         if !types.separate_transmission {
             return &[];
         }
@@ -402,7 +408,10 @@ impl Pass {
         }
     }
 
-    pub(super) const fn resource_names(self, types: LightingTypes) -> &'static [&'static str] {
+    pub(in crate::native::scene3d) const fn resource_names(
+        self,
+        types: LightingTypes,
+    ) -> &'static [&'static str] {
         match (types.pixel_gi, self) {
             (true, Self::DiffuseSignal) if types.nrc_signal => &[
                 "gbuf",
@@ -494,8 +503,8 @@ impl Pass {
                 "gi_records",
                 "gi_options",
             ],
-            Self::OrcaSharc(true) => &["receivers", "gbuf", "frame_grid", "gi_options"],
-            Self::OrcaSharc(false) => &[
+            Self::SharcSeeds => &["receivers", "gbuf", "frame_grid", "gi_options"],
+            Self::Orca => &[
                 "receivers",
                 "gbuf",
                 "frame_grid",
@@ -620,7 +629,8 @@ impl Pass {
                 | Self::RestirGi
                 | Self::RestirGiCandidate
                 | Self::RestirGiResolve
-                | Self::OrcaSharc(_)
+                | Self::SharcSeeds
+                | Self::Orca
                 | Self::NrcTrace
                 | Self::RearTransmission(_)
                 | Self::Optics(..)
@@ -653,7 +663,7 @@ impl Pass {
             Self::RestirGi => ("HY_GI_TRACE", "hy_restir_gi"),
             Self::RestirGiCandidate => ("HY_GI_TRACE", "hy_gi_trace_candidate"),
             Self::RestirGiResolve => ("HY_GI_TRACE", "hy_restir_gi"),
-            Self::OrcaSharc(_) => ("HY_ORCA_SHARC", "hy_orca_sharc"),
+            Self::SharcSeeds | Self::Orca => ("HY_ORCA_SHARC", "hy_orca_sharc"),
             Self::NrcTrace => ("HY_NRC_TRACE", "hy_trace_nrc"),
             Self::Base { .. } => ("HY_BASE", "hy_base"),
             Self::Optics(..) => ("HY_OPTICS", "hy_optics"),
@@ -766,7 +776,7 @@ fn build(
         // also project a hardware hit before shading and need it resolved.
         let material_hits = matches!(
             pass,
-            Pass::RearTransmission(_) | Pass::OrcaSharc(_) | Pass::NrcTrace
+            Pass::RearTransmission(_) | Pass::SharcSeeds | Pass::Orca | Pass::NrcTrace
         ) || pass.restir_gi();
         if material_hits && !layout.software {
             header.push_str("#define TI_RESOLVE_AT_MATERIAL 1\n");
@@ -902,7 +912,8 @@ fn build(
             | Pass::RestirGi
             | Pass::RestirGiCandidate
             | Pass::RestirGiResolve
-            | Pass::OrcaSharc(_)
+            | Pass::SharcSeeds
+            | Pass::Orca
             | Pass::NrcTrace
             | Pass::Optics(..)
     ) {
@@ -950,11 +961,11 @@ fn build(
         ));
         header.push_str(shader!("nrc"));
     }
-    if let Pass::OrcaSharc(seed) = pass {
+    if matches!(pass, Pass::SharcSeeds | Pass::Orca) {
         let _ = writeln!(
             header,
             "#define TI_ORCA 1\n#define TI_ORCA_LEVELS 2u\n#define TI_FRAME_SEED {}",
-            u32::from(seed)
+            u32::from(pass == Pass::SharcSeeds)
         );
         let (begin, end) = shader!("orca_sharc")
             .split_once("/* TI_FRAME_CACHE_SHARED */")
@@ -1002,7 +1013,7 @@ fn build(
     }
     let bounds = if types.nrc_checkerboard {
         "uint2((HY_SIZE.x+1u)/2u,HY_SIZE.y)"
-    } else if pass == Pass::OrcaSharc(true) {
+    } else if pass == Pass::SharcSeeds {
         "gi_options.Load2(20u)"
     } else if pass == Pass::LocalSamples {
         // All lanes of the last group participate in the area reduction.
@@ -1082,7 +1093,7 @@ mod tests {
             (Pass::RestirGi, true),
             (Pass::RestirGiCandidate, true),
             (Pass::RestirGiResolve, false),
-            (Pass::OrcaSharc(false), false),
+            (Pass::Orca, false),
             (Pass::NrcTrace, false),
         ] {
             assert_eq!(lighting.for_pass(pass).gi_continuation_roulette, expected);
@@ -1306,11 +1317,7 @@ mod tests {
                 ..vulkan
             },
         ];
-        for pass in [
-            Pass::RestirGiCandidate,
-            Pass::OrcaSharc(false),
-            Pass::NrcTrace,
-        ] {
+        for pass in [Pass::RestirGiCandidate, Pass::Orca, Pass::NrcTrace] {
             assert!(vulkan.for_pass(pass).ray_generation);
             assert!(
                 fallback
@@ -1318,7 +1325,7 @@ mod tests {
                     .all(|frame| !frame.for_pass(pass).ray_generation)
             );
         }
-        for pass in [Pass::RestirGi, Pass::RestirGiResolve, Pass::OrcaSharc(true)] {
+        for pass in [Pass::RestirGi, Pass::RestirGiResolve, Pass::SharcSeeds] {
             assert!(!vulkan.for_pass(pass).ray_generation);
         }
         assert!(

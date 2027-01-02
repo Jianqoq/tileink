@@ -1,9 +1,17 @@
 //! SIGMA, RELAX and REBLUR share motion, normal and depth guides and
 //! transient input/output images. Each owns an independent history.
-use super::{Denoiser, LightKind, Result, SamplingDevice, frame::Input};
+use super::bindings::Frame;
 use crate::native::runtime::reconstruction::{
     Parameters, Pass as External, Session,
     nrd_sdk::{self, Camera, Signal},
+};
+use crate::scene3d::{
+    hybrid::{Denoiser, NrdSettings, Settings, ViewMode, program::Pass},
+    passes::Result,
+    sampling::{
+        SamplingDevice,
+        scene::{Light, LightKind},
+    },
 };
 use crate::{
     NativeError, NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderTextureFormat,
@@ -11,7 +19,7 @@ use crate::{
 use std::rc::Rc;
 
 #[derive(Default)]
-pub(super) struct Filters {
+pub(in crate::native::scene3d) struct Filters {
     request: [Option<Signal>; 3],
     sessions: [Option<Rc<Session>>; 3],
     checkerboard: bool,
@@ -27,7 +35,7 @@ struct Images {
     output: NativeTexture,
 }
 
-pub(super) struct Bindings {
+pub(in crate::native::scene3d) struct Bindings {
     pub guides: [Res; 3],
     pub input: Res,
     output: Res,
@@ -36,7 +44,16 @@ pub(super) struct Bindings {
     index: u32,
     checkerboard_phase: u32,
     sun: [f32; 3],
-    filters: super::NrdSettings,
+    filters: NrdSettings,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::native::scene3d) struct FrameCamera {
+    pub current: Camera,
+    pub history: bool,
+    pub key: Option<Light>,
+    pub index: u32,
+    pub settings: NrdSettings,
 }
 
 impl Filters {
@@ -44,22 +61,22 @@ impl Filters {
         &mut self,
         device: &SamplingDevice,
         size: [u32; 2],
-        frame: &Input<'_>,
+        settings: &Settings,
+        has_key_light: bool,
         noisy_direct: bool,
     ) -> Result<[Denoiser; 3]> {
-        let settings = frame.settings;
         let mut requested = [settings.shadows, settings.specular, settings.diffuse];
         let checkerboard = settings.nrc.is_some_and(|nrc| nrc.checkerboard)
-            && settings.view == super::ViewMode::Beauty
+            && settings.view == ViewMode::Beauty
             && size[0] >= 2
             && nrd_sdk::available(Signal::DiffuseCheckerboard, &settings.filters.nrd);
         if !noisy_direct && !checkerboard {
             requested[2] = Denoiser::Off;
         }
-        if frame.key.is_none() || settings.direct.angular_radius <= 0. {
+        if !has_key_light || settings.direct.angular_radius <= 0. {
             requested[0] = Denoiser::Off;
         }
-        if settings.reflections.is_none() || settings.view == super::ViewMode::ReflectionSource {
+        if settings.reflections.is_none() || settings.view == ViewMode::ReflectionSource {
             requested[1] = Denoiser::Off;
         }
         let ctx = &device.context;
@@ -130,7 +147,7 @@ impl Filters {
     pub fn begin(
         &mut self,
         b: &mut NativeShaderBatch,
-        input: &Input<'_>,
+        input: FrameCamera,
     ) -> Result<Option<Bindings>> {
         let Some(images) = self.guides.as_deref() else {
             return Ok(None);
@@ -138,12 +155,8 @@ impl Filters {
         let motion = b.overwrite_texture(&images.motion)?;
         let normal = b.overwrite_texture(&images.normal)?;
         let depth = b.overwrite_texture(&images.depth)?;
-        let current = Camera {
-            view: input.view.camera.to_cols_array(),
-            projection: input.projection.to_cols_array(),
-            jitter: input.jitter.map(|j| -j),
-        };
-        let previous = self.last.filter(|_| input.previous.is_some());
+        let current = input.current;
+        let previous = self.last.filter(|_| input.history);
         self.last = Some(current);
         let sun = match input.key.map(|key| key.kind) {
             Some(LightKind::Directional { direction }) => {
@@ -160,11 +173,53 @@ impl Filters {
             index: if previous.is_some() { input.index } else { 0 },
             checkerboard_phase: input.index & 1,
             sun: sun.to_array(),
-            filters: input.settings.filters.nrd,
+            filters: input.settings,
         }))
     }
 
-    pub fn record(
+    pub fn shadow(
+        &self,
+        batch: &mut NativeShaderBatch,
+        guide: Option<&Bindings>,
+    ) -> Result<Option<Res>> {
+        self.record(batch, guide, Signal::Penumbra)
+    }
+
+    pub fn specular(
+        &self,
+        batch: &mut NativeShaderBatch,
+        guide: Option<&Bindings>,
+    ) -> Result<Option<Res>> {
+        self.record(batch, guide, Signal::Specular)
+    }
+
+    pub fn pack_diffuse(
+        batch: &mut NativeShaderBatch,
+        frame: &mut Frame<'_>,
+        guide: &Bindings,
+        [geometry, direct, receivers, ray, distance]: [Res; 5],
+    ) -> Result<()> {
+        let args = [
+            geometry,
+            direct,
+            receivers,
+            ray,
+            distance,
+            guide.guides[2],
+            guide.input,
+        ];
+        frame.multi(batch, Pass::DiffuseSignal, &args)
+    }
+
+    pub fn diffuse(
+        &self,
+        batch: &mut NativeShaderBatch,
+        guide: Option<&Bindings>,
+    ) -> Result<Option<Res>> {
+        self.record(batch, guide, Signal::Diffuse)
+    }
+
+    fn record(
         &self,
         b: &mut NativeShaderBatch,
         targets: Option<&Bindings>,

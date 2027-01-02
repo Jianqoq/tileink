@@ -5,6 +5,7 @@ use super::super::resident;
 use super::{
     GpuVisibility, Result, guiding::Field, invalid, paths::scratch, transport_kernel::Signals,
 };
+use crate::scene3d::passes::dispatch;
 use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderPipeline};
 
 pub(super) struct History {
@@ -51,7 +52,7 @@ pub(super) fn tail(
     signals: Signals,
 ) -> Result<[Res; 2]> {
     let packet = [scratch(b, tail_bytes(size, signals)?)?, scratch(b, 24)?];
-    b.record(reset, &packet)?;
+    dispatch(b, reset, &packet)?;
     Ok(packet)
 }
 

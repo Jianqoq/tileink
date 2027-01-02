@@ -3,6 +3,7 @@
 //! camera cuts, discontinuous scene revisions, light edits and skipped frames.
 use super::super::resident;
 use super::{GpuVisibility, Result, light::LightSet};
+use crate::scene3d::passes::dispatch;
 use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderPipeline};
 use std::rc::{Rc, Weak};
 
@@ -42,7 +43,7 @@ impl World {
             bank: 0,
             both_valid: false,
             size,
-            reset: super::photons::clear_buckets(bank_size)?,
+            reset: crate::scene3d::passes::buffers::clear_buckets(bank_size)?,
             elect: resident::build(
                 size,
                 &["guide_in", "guide_hits", "guide_slots"],
@@ -118,9 +119,9 @@ impl World {
             sky
         };
         let map = b.overwrite_texture(&self.tables[2])?;
-        b.record(&self.reset, &[slots])?;
-        b.record(&self.elect, &[params, prev, surfaces, slots, map])?;
-        b.record(&self.resolve, &[params, slots, prev, surfaces, old, map])?;
+        dispatch(b, &self.reset, &[slots])?;
+        dispatch(b, &self.elect, &[params, prev, surfaces, slots, map])?;
+        dispatch(b, &self.resolve, &[params, slots, prev, surfaces, old, map])?;
         Ok(ordered(next, map))
     }
     // A cut clears the fine bank first. The first trainable frame then

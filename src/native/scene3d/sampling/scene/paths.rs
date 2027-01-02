@@ -1,12 +1,13 @@
 //! One resident continuation per pixel. The host records the bound on
 //! depth, never the number, addresses or materials of surviving paths.
-use super::super::{Domain, Sequence, Sequences, gpu, program::lighting_kernel, resident};
+use super::super::{Domain, Sequence, Sequences, program::lighting_kernel, resident};
 use super::{
     GpuLights, GpuVisibility, Layout, LightDraw, QueryView, Result, SamplingDevice, invalid,
 };
+use crate::scene3d::passes::{buffers::reset_queue, dispatch, path::kernels};
 use crate::{
     NativeError, NativeShaderBatch, NativeShaderResource as Res, NativeSubmission, NativeTexture,
-    ShaderBindingKind as B, ShaderPipeline, ShaderResourceKind as R, ShaderSources,
+    ShaderPipeline,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,27 +112,14 @@ fn build(size: [u32; 2], layout: Layout, routes: Sequences) -> Result<ShaderPipe
         layout,
     )
 }
-pub(super) fn scratch(batch: &mut NativeShaderBatch, len: usize) -> Result<Res> {
+pub(in crate::native::scene3d) fn scratch(
+    batch: &mut NativeShaderBatch,
+    len: usize,
+) -> Result<Res> {
     Ok(Res(batch
         .batch
         .scratch(len)
         .map_err(NativeError::Recording)?))
-}
-pub(super) fn reset_queue() -> Result<ShaderPipeline> {
-    gpu::program(
-        ShaderSources {
-            hlsl: Some(include_str!("../../../../shaders/sampling/scene/path_reset.hlsl").into()),
-            metal: None,
-        },
-        "reset_paths",
-        [1, 1],
-        &[R::Buffer, R::Buffer],
-        vec![
-            (0, "next_queue", B::ReadWriteBuffer),
-            (1, "launch", B::ReadWriteBuffer),
-        ],
-    )
-    .map_err(|e| invalid(&e.to_string()))
 }
 impl GpuPathSampler {
     /// # Errors
@@ -291,7 +279,7 @@ impl GpuPathSampler {
             let next = (depth % 2) as usize;
             let old = 1 - next;
             cfg[5][0] = depth;
-            b.record(&self.reset, &[queues[next], launch[next]])?;
+            dispatch(&mut b, &self.reset, &[queues[next], launch[next]])?;
             let mut args = vec![b.buffer(bytemuck::bytes_of(&cfg).to_vec())?];
             args.extend(shared);
             args.extend([
@@ -302,11 +290,9 @@ impl GpuPathSampler {
             ]);
             args.extend_from_slice(&geometry);
             args.push(dst);
-            b.record(step, &args)?;
+            dispatch(&mut b, step, &args)?;
             if depth > 0 {
-                b.batch
-                    .indirect(launch[old].0, 0)
-                    .map_err(NativeError::Recording)?;
+                kernels::launch_tail(&mut b, launch[old])?;
             }
             record(depth, &mut b, dst)?;
         }

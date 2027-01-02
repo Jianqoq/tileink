@@ -1,9 +1,10 @@
 //! GPU-only exposure. Histogram scratch is leased per submission. A view
 //! carries just one scalar forward, ping-ponged to avoid a read/write alias.
-use super::{NativeContext, NativeTexture, Result, invalid, output};
+use super::{Result, dispatch, display as output, invalid};
 use crate::{
-    NativeShaderBatch, NativeShaderResource, ShaderBindingKind as B, ShaderExtent, ShaderPipeline,
-    ShaderResource, ShaderResourceKind as R, ShaderTextureFormat as F,
+    NativeContext, NativeError, NativeShaderBatch, NativeShaderResource, NativeTexture,
+    ShaderBindingKind as B, ShaderPipeline, ShaderResource, ShaderResourceKind as R,
+    ShaderTextureFormat as F,
 };
 use std::{
     cell::Cell,
@@ -80,7 +81,9 @@ impl RayMetering {
 }
 
 pub(super) struct Histogram {
-    pipeline: ShaderPipeline,
+    measure: ShaderPipeline,
+    resolve: ShaderPipeline,
+    tiles: [u32; 2],
     state: [NativeTexture; 2],
     latest: Cell<Option<(usize, Instant)>>,
 }
@@ -90,57 +93,48 @@ impl Histogram {
         let state = || ctx.create_texture_format([1, 1], 1, false, F::Rgba32Float);
         let groups = size.map(|n| n.min(1024).div_ceil(32));
         let hdr = R::Texture(F::Rgba32Float);
-        let resources = vec![
-            ShaderResource::External {
-                index: 0,
-                kind: R::Buffer,
-            },
-            ShaderResource::External {
-                index: 1,
-                kind: hdr,
-            },
-            ShaderResource::External {
-                index: 2,
-                kind: hdr,
-            },
-            ShaderResource::External {
-                index: 3,
-                kind: hdr,
-            },
-            ShaderResource::Texture {
-                extent: ShaderExtent::Fixed([128, groups[0] * groups[1]]),
-                format: F::R32Float,
-            },
-            ShaderResource::Sampler(crate::ShaderSampler::Linear),
-        ];
-        let source = include_str!("../../../../shaders/sampling/scene/ray_histogram.hlsl");
-        let passes = vec![
+        let tiles = R::Texture(F::R32Float);
+        let source = include_str!("../../../shaders/sampling/scene/ray_histogram.hlsl");
+        let build = |kinds: [R; 4], pass| {
+            let resources = kinds
+                .into_iter()
+                .enumerate()
+                .map(|(index, kind)| ShaderResource::External { index, kind })
+                .collect();
+            ShaderPipeline::new(resources, vec![pass]).map_err(|e| invalid(&e.to_string()))
+        };
+        let measure = build(
+            [hdr, R::Sampler, tiles, R::Buffer],
             output::pass(
                 source.into(),
                 [16, 16, 1],
                 [groups[0], groups[1], 1],
                 &[
-                    ("source", B::Texture, 1),
-                    ("bilinear", B::Sampler, 5),
-                    ("tile", B::WriteTexture(F::R32Float), 4),
-                    ("Meter", B::Uniform(48), 0),
+                    ("source", B::Texture, 0),
+                    ("bilinear", B::Sampler, 1),
+                    ("tile", B::WriteTexture(F::R32Float), 2),
+                    ("Meter", B::Uniform(48), 3),
                 ],
             )?,
+        )?;
+        let resolve = build(
+            [tiles, hdr, hdr, R::Buffer],
             output::pass(
                 format!("#define RESOLVE_HISTOGRAM 1\n{source}"),
                 [1024, 1, 1],
                 [1, 1, 1],
                 &[
-                    ("histogram", B::Texture, 4),
-                    ("previous", B::Texture, 2),
-                    ("result", B::WriteTexture(F::Rgba32Float), 3),
-                    ("Meter", B::Uniform(48), 0),
+                    ("histogram", B::Texture, 0),
+                    ("previous", B::Texture, 1),
+                    ("result", B::WriteTexture(F::Rgba32Float), 2),
+                    ("Meter", B::Uniform(48), 3),
                 ],
             )?,
-        ];
+        )?;
         Ok(Self {
-            pipeline: ShaderPipeline::new(resources, passes)
-                .map_err(|e| invalid(&e.to_string()))?,
+            measure,
+            resolve,
+            tiles: [128, groups[0] * groups[1]],
             state: [state()?, state()?],
             latest: Cell::new(None),
         })
@@ -196,8 +190,36 @@ impl Histogram {
         };
         let next = b.overwrite_texture(&self.state[self.next()])?;
         let uniform = b.buffer(bytemuck::bytes_of(&constants).to_vec())?;
-        b.record(&self.pipeline, &[uniform, source, old, next])?;
+        let tiles = self.measure(b, source, uniform)?;
+        self.resolve(b, tiles, old, next, uniform)?;
         Ok(next)
+    }
+
+    fn measure(
+        &self,
+        batch: &mut NativeShaderBatch,
+        source: NativeShaderResource,
+        uniform: NativeShaderResource,
+    ) -> Result<NativeShaderResource> {
+        let tiles = batch
+            .batch
+            .shader_texture(self.tiles, F::R32Float)
+            .map(NativeShaderResource)
+            .map_err(NativeError::Recording)?;
+        let linear = batch.sampler(crate::ShaderSampler::Linear);
+        dispatch(batch, &self.measure, &[source, linear, tiles, uniform])?;
+        Ok(tiles)
+    }
+
+    fn resolve(
+        &self,
+        batch: &mut NativeShaderBatch,
+        tiles: NativeShaderResource,
+        previous: NativeShaderResource,
+        output: NativeShaderResource,
+        uniform: NativeShaderResource,
+    ) -> Result<()> {
+        dispatch(batch, &self.resolve, &[tiles, previous, output, uniform])
     }
 
     fn next(&self) -> usize {

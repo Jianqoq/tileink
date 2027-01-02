@@ -1,7 +1,7 @@
 //! Hybrid lighting for the same PBR meshes and emitters as Path.
 use super::{Light, LightKind, Result, invalid};
 use crate::scene3d::pbr;
-mod program;
+pub(in crate::native::scene3d) mod program;
 pub(super) mod software;
 mod tree;
 pub(in crate::native::scene3d) use software::Source;
@@ -17,18 +17,16 @@ use super::{
     GpuEnvironment, GpuLights, GpuVisibility, MeshLight, PaletteChange, PrimaryCamera, QueryCache,
     SamplingDevice, raster::Raster,
 };
-use crate::scene3d::{Mat4, SceneFrame, SceneStats, View, aa, pbr::rays::output, record_passes};
+use crate::scene3d::{
+    Mat4, SceneFrame, SceneStats, View, aa, passes::display as output, record_passes,
+};
 use crate::{NativeContext, NativeTexture, ShaderTextureFormat};
 use std::rc::{Rc, Weak};
-mod denoise;
-mod emitters;
+pub(in crate::native::scene3d) mod emitters;
 mod frame;
-mod graph;
-mod nrc;
-mod orca_sharc;
-mod reconstruction;
-mod restir_gi;
-mod work;
+pub(in crate::native::scene3d) mod nrc;
+pub(in crate::native::scene3d) mod orca_sharc;
+pub(in crate::native::scene3d) mod restir_gi;
 
 /// What actually ran. A surface that cannot be rasterized with exact primitive
 /// ownership can use a camera query while retaining hybrid lighting.

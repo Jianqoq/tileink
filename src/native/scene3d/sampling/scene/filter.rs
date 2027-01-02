@@ -4,15 +4,10 @@ use crate::native::runtime::reconstruction::{
     self as sdk,
     ray_sdk::{Camera, Frame},
 };
-use crate::{
-    NativeError, NativeShaderBatch, NativeSubmission, NativeTexture, ShaderBinding,
-    ShaderBindingKind as B, ShaderDispatch, ShaderKernel, ShaderPass, ShaderPipeline,
-    ShaderResource, ShaderResourceKind as R, ShaderSources, ShaderTextureFormat as F,
-};
+use crate::scene3d::passes::path::rr::{self, FilterStage};
+use crate::{NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline};
 use glam::Mat4;
 use std::rc::{Rc, Weak};
-
-mod rtxpt;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -39,25 +34,6 @@ pub struct FilterCamera {
     pub generation: u64,
 }
 
-/// Visibility stores previous minus current *projected* pixels. A positive
-/// sample offset shifts projected geometry the opposite way. Cancel that
-/// displacement once before RR applies its own jitter history.
-pub(in crate::native::scene3d) fn jitter_correction(
-    current: [f32; 2],
-    previous: [f32; 2],
-) -> [f32; 2] {
-    [previous[0] - current[0], previous[1] - current[1]]
-}
-
-#[test]
-fn stationary_surface_has_zero_sdk_motion_across_camera_jitter() {
-    let current = [0.25, -0.375];
-    let previous = [-0.125, 0.25];
-    let delta = jitter_correction(current, previous);
-    for i in 0..2 {
-        assert_eq!(current[i] - previous[i] + delta[i], 0.);
-    }
-}
 struct History {
     stream: Weak<()>,
     serial: u64,
@@ -68,13 +44,6 @@ pub struct GpuRayFilter {
     kernel: FilterPass,
     out: NativeTexture,
 }
-#[derive(Clone, Copy)]
-enum FilterStage {
-    Prepare,
-    Compose,
-    Upscale,
-}
-
 pub(in crate::native::scene3d) struct FilterPass {
     session: Rc<sdk::Session>,
     prepare: ShaderPipeline,
@@ -165,8 +134,8 @@ impl FilterPass {
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             session,
-            prepare: rtxpt::pipeline(film.input, FilterStage::Prepare)?,
-            compose: rtxpt::pipeline(
+            prepare: rr::pipeline(film.input, FilterStage::Prepare)?,
+            compose: rr::pipeline(
                 film.output,
                 if film.input == film.output {
                     FilterStage::Compose
@@ -236,7 +205,20 @@ impl RayPass for FilterPass {
             index: history.map_or(0, |h| h.frame.index.wrapping_add(1)),
         };
 
-        rtxpt::record(self, b, &input, frame)?;
+        let (result, guides) = self
+            .planes
+            .split_last()
+            .ok_or_else(|| invalid("missing RR targets"))?;
+        if !input.transport.matches_primary(input.primary) {
+            return Err(invalid("stale RTXPT camera sample"));
+        }
+        let layers = input
+            .transport
+            .rtxpt_atlas()
+            .ok_or_else(|| invalid("missing RTXPT guides"))?;
+        let prepared = rr::pack(&self.prepare, b, [input.color, layers], &frame, guides)?;
+        let filtered = rr::reconstruct(&self.session, b, frame, &prepared, result)?;
+        rr::compose(&self.compose, b, &prepared, filtered, input.output)?;
         self.history = None;
         self.pending = Some(History {
             stream,

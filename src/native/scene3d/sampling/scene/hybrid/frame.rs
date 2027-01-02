@@ -1,24 +1,24 @@
 //! All frame attachments are resident. The temporal pair rotates only after
 //! the entire frame has been recorded. Never alias a pass input with its output.
-use super::super::{
-    GpuLights, GpuVisibility, Layout, Light, LightKind, Result, SamplingDevice, invalid,
-};
+use super::super::{GpuLights, GpuVisibility, Light, LightKind, Result, SamplingDevice, invalid};
+use super::Denoiser;
 use super::program::{
-    Cutouts, LightingTypes, LocalLighting, OpticalPass, POOL_SIDE, Proposals, Surface,
-    SurfaceLayout,
+    Cutouts, LightingTypes, LocalLighting, POOL_SIDE, Proposals, Surface, SurfaceLayout,
 };
-use super::{
-    Denoiser,
-    graph::{HybridGraph, Modules, Stage},
+use super::{Mat4, Previous, PrimaryCamera, Settings, View, program::Programs};
+use crate::native::runtime::reconstruction::nrd_sdk::Camera;
+use crate::scene3d::passes::hybrid::{
+    ambient as contact, base as base_pass,
+    bindings::Frame,
+    compose, denoise, direct as direct_pass, geometry as gbuffer_pass,
+    graph::{HybridGraph, Modules, Reconstruction as ReconstructionStage, Stage},
+    light_proposals, nrc, optics, orca,
+    queue::Work,
+    reconstruction::{self, Reconstruction},
+    required as ready, restir_gi, sharc,
 };
-use super::{
-    Mat4, Previous, PrimaryCamera, Settings, View,
-    program::{Pass, Programs},
-    reconstruction::{Reconstruction, Source as ReconstructionSource},
-};
-use crate::native::runtime::reconstruction::nrd_sdk::Signal;
 use crate::scene3d::sampling::{Domain, Sequence, Sequences, resident::texture};
-use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeSubmission, NativeTexture};
+use crate::{NativeShaderBatch, NativeSubmission, NativeTexture};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
@@ -93,177 +93,16 @@ pub(super) struct Lighting {
     restir_gi: Option<super::restir_gi::History>,
     orca_sharc: Option<super::orca_sharc::Cache>,
     nrc: Option<super::nrc::Cache>,
-    queue: Option<super::work::Work>,
+    queue: Option<Work>,
     base: NativeTexture,
-    optics: Option<[NativeTexture; 2]>,
+    optics: Option<optics::Images>,
     transmission: Option<NativeTexture>,
     rays: Option<NativeTexture>,
     graph: HybridGraph,
     color: NativeTexture,
     aa: Reconstruction,
-    filters: super::denoise::Filters,
+    filters: denoise::Filters,
     pub(super) active: [Denoiser; 3],
-}
-
-pub(super) struct Frame<'a> {
-    pub(super) size: [u32; 2],
-    programs: &'a mut Programs,
-    scene: super::super::Layout,
-    point: Option<crate::scene3d::pbr::PointPathShader>,
-    config: Res,
-    raw: Res,
-    geometry: Vec<Res>,
-    lighting: [Res; 3],
-    samples: Option<Res>,
-    strata: Option<Res>,
-}
-
-impl Frame<'_> {
-    pub(super) fn multi(
-        &mut self,
-        b: &mut NativeShaderBatch,
-        pass: Pass,
-        inputs: &[Res],
-    ) -> Result<()> {
-        self.multi_filtered(b, pass, inputs, None)
-    }
-    fn multi_filtered(
-        &mut self,
-        b: &mut NativeShaderBatch,
-        pass: Pass,
-        inputs: &[Res],
-        filter: Option<Res>,
-    ) -> Result<()> {
-        let types = self.programs.types.for_pass(pass);
-        if inputs.len() != pass.resource_names(types).len() + pass.transmission_inputs(types).len()
-        {
-            return Err(invalid("hybrid guide list mismatch"));
-        }
-        let mut args = vec![self.config, self.raw];
-        args.extend_from_slice(inputs);
-        args.extend(filter);
-        let mut extent = self.size;
-        if self.programs.types.for_pass(pass).nrc_checkerboard {
-            extent[0] = extent[0].div_ceil(2);
-        }
-        b.record(self.programs.get(pass, extent, self.scene, None)?, &args)?;
-        Ok(())
-    }
-    pub(super) fn run(
-        &mut self,
-        b: &mut NativeShaderBatch,
-        pass: Pass,
-        inputs: &[Res],
-        output: &NativeTexture,
-    ) -> Result<Res> {
-        self.run_with_filter(b, pass, inputs, None, output)
-    }
-    fn run_with_filter(
-        &mut self,
-        b: &mut NativeShaderBatch,
-        pass: Pass,
-        inputs: &[Res],
-        filtered: Option<Res>,
-        output: &NativeTexture,
-    ) -> Result<Res> {
-        let camera = self.programs.types.enclosed && matches!(pass, Pass::GBuffer(_));
-        let types = self.programs.types.for_pass(pass);
-        let (inputs, deferred_transmission) = if self.programs.types.separate_transmission
-            && matches!(pass, Pass::Optics(_, OpticalPass::Reflect))
-        {
-            let (&transmission, inputs) = inputs
-                .split_last()
-                .ok_or_else(|| invalid("missing optical transmission output"))?;
-            (inputs, Some(transmission))
-        } else {
-            (inputs, None)
-        };
-        if inputs.len()
-            != pass.resource_names(types).len()
-                + usize::from(camera)
-                + pass.transmission_inputs(types).len()
-        {
-            return Err(invalid("hybrid resource list mismatch"));
-        }
-        let mut args = vec![self.config, self.raw];
-        args.extend_from_slice(inputs);
-        if matches!(pass, Pass::Direct(_)) {
-            args.extend(self.strata);
-        }
-        args.extend(filtered);
-        if pass.lighting() {
-            args.extend(self.lighting);
-        }
-        if self.programs.types.for_pass(pass).proposals == Proposals::Pool {
-            args.push(
-                self.samples
-                    .ok_or_else(|| invalid("missing hybrid light samples"))?,
-            );
-        }
-        if pass.geometry() {
-            args.extend_from_slice(&self.geometry);
-        }
-        let out = b.overwrite_texture(output)?;
-        args.push(out);
-        let extent = if types.nrc_checkerboard {
-            [self.size[0].div_ceil(2), self.size[1]]
-        } else if pass == Pass::LocalSamples {
-            super::emitters::STRATA_SIZE
-        } else if matches!(
-            pass,
-            Pass::Temporal | Pass::Reconstructed | Pass::OrcaSharc(true)
-        ) {
-            output.size
-        } else {
-            self.size
-        };
-        b.record(
-            self.programs.get(pass, extent, self.scene, self.point)?,
-            &args,
-        )?;
-        // The first pass is the sole producer of the continuation queue.
-        if let Pass::Optics(filter, OpticalPass::Reflect) = pass {
-            // The reflection-only pass cannot write transmission. Bind it
-            // only to the continuation that owns the glass paths.
-            if let Some(transmission) = deferred_transmission {
-                args.insert(2 + inputs.len(), transmission);
-            }
-            b.profile_group("Hybrid optics / Continuation");
-            b.record(
-                self.programs.get(
-                    Pass::Optics(filter, OpticalPass::Continue),
-                    extent,
-                    self.scene,
-                    self.point,
-                )?,
-                &args,
-            )?;
-        }
-        if types.deferred_matte
-            && matches!(
-                pass,
-                Pass::Optics(false, OpticalPass::Unified | OpticalPass::Reflect)
-            )
-        {
-            b.profile_group("Hybrid optics / Deferred matte");
-            return self.run(
-                b,
-                Pass::Optics(false, OpticalPass::FinishMatte),
-                &[inputs[0], inputs[3]],
-                output,
-            );
-        }
-        if types.deferred_rear_matte && pass == Pass::RearTransmission(false) {
-            b.profile_group("Hybrid optics / Rear diffuse continuation");
-            return self.run(
-                b,
-                Pass::RearTransmission(true),
-                &[inputs[0], inputs[2], inputs[3]],
-                output,
-            );
-        }
-        Ok(out)
-    }
 }
 
 impl Input<'_> {
@@ -463,7 +302,7 @@ impl Lighting {
             graph: HybridGraph::default(),
             color: texture(device, size)?,
             aa: Reconstruction::default(),
-            filters: super::denoise::Filters::default(),
+            filters: denoise::Filters::default(),
             active: [Denoiser::Off; 3],
         })
     }
@@ -515,7 +354,7 @@ impl Lighting {
             + bytes(&self.ambient)
             + self.samples.as_ref().map_or(0, bytes)
             + self.strata.as_ref().map_or(0, bytes)
-            + self.queue.as_ref().map_or(0, super::work::Work::bytes)
+            + self.queue.as_ref().map_or(0, Work::bytes)
             + self
                 .restir_gi
                 .as_ref()
@@ -527,10 +366,7 @@ impl Lighting {
             + self.nrc.as_ref().map_or(0, super::nrc::Cache::bytes)
             + bytes(&self.base)
             + self.rays.as_ref().map_or(0, bytes)
-            + self
-                .optics
-                .as_ref()
-                .map_or(0, |pair| bytes(&pair[0]) + bytes(&pair[1]))
+            + self.optics.as_ref().map_or(0, optics::Images::bytes)
             + self.transmission.as_ref().map_or(0, bytes)
             + bytes(&self.color)
             + self.aa.bytes()
@@ -746,9 +582,13 @@ impl Lighting {
             && set.keys.analytic == 1
             && matches!(lights.source.as_slice(), [light]
                 if light.radius == 0. && !matches!(light.kind, LightKind::Rectangle { .. }));
-        self.active =
-            self.filters
-                .configure(device, size, input, set.active != 0 && !single_delta)?;
+        self.active = self.filters.configure(
+            device,
+            size,
+            settings,
+            input.key.is_some(),
+            set.active != 0 && !single_delta,
+        )?;
         self.programs.types.nrc_checkerboard = self.filters.checkerboard();
         let (local_emitters, primary_emitters) = if self.active[1] == Denoiser::Nrd
             && self.active[2] == Denoiser::Nrd
@@ -801,19 +641,29 @@ impl Lighting {
             && settings.view == super::ViewMode::Beauty
             && settings.pixel_gi()
             && settings.reflections.is_some();
-        let modules = Modules {
-            proposals: samples || !local_emitters.is_empty(),
-            reconstruction: settings.temporal()
-                && settings.anti_aliasing != super::AntiAliasing::Off,
+        let rear_guides = reuse
+            && self.active[2] == Denoiser::Nrd
+            && (layout.software || input.previous.is_none() || hits.prior_view().is_some());
+        // The pane's diffuse slot is free for the rear receiver. Keep its
+        // reflection on the foreground specular guides (D1, D81).
+        let guided_transmission = rear_guides && replace_transmission;
+        let mut modules = Modules {
+            local_proposals: !local_emitters.is_empty(),
+            light_pool: samples,
+            reconstruction: ReconstructionStage::Off,
             restir_gi: settings.restir_gi.is_some(),
+            restir_reuse: settings.restir_gi.is_some_and(|gi| gi.history > 0),
             orca_sharc: settings.orca_sharc.is_some(),
             nrc: settings.nrc.is_some(),
             optics: settings.reflections.is_some(),
+            split_optics: false,
+            optical_matte: false,
+            rear_receivers: guided_transmission,
+            rear_matte: false,
             shadow: self.active[0] == Denoiser::Nrd,
             diffuse: self.active[2] == Denoiser::Nrd,
             specular: self.active[1] == Denoiser::Nrd,
         };
-        let plan = self.graph.plan(modules)?;
         if !modules.optics {
             self.optics = None;
         }
@@ -829,15 +679,29 @@ impl Lighting {
         if local_emitters.is_empty() {
             self.strata = None;
         }
-        if !modules.reconstruction {
-            self.aa = Reconstruction::default();
-        }
-        let fuse_guides = modules.reconstruction
+        let reconstruction = reconstruction::Request {
+            mode: if settings.temporal() {
+                settings.anti_aliasing
+            } else {
+                super::AntiAliasing::Off
+            },
+            output: input.output_size,
+            view: input.view,
+            jitter: input.jitter,
+            history: input.previous.is_some(),
+            index: input.index,
+        };
+        self.aa.prepare(device, size, reconstruction)?;
+        let fuse_guides = self.aa.vendor()
             && settings.view == super::ViewMode::Beauty
             && palette.program.is_none();
-        if fuse_guides {
-            self.aa.prepare(device, size, input)?;
-        }
+        modules.reconstruction = match &self.aa {
+            Reconstruction::Off => ReconstructionStage::Off,
+            Reconstruction::Tsr { .. } => ReconstructionStage::Tsr,
+            Reconstruction::External(_) => ReconstructionStage::Vendor {
+                fused_guides: fuse_guides,
+            },
+        };
         // The two producers and the optical dispatch must agree on which
         // end owns glass. Only split if the media walker will actually run.
         // The continuation queue has a single slot per lobe. Complete
@@ -850,12 +714,6 @@ impl Lighting {
             && settings
                 .reflections
                 .is_some_and(|r| r.transmission_layers > 0);
-        let rear_guides = reuse
-            && self.active[2] == Denoiser::Nrd
-            && (layout.software || input.previous.is_none() || hits.prior_view().is_some());
-        // The pane's diffuse slot is free for the rear receiver. Keep its
-        // reflection on the foreground specular guides (D1, D81).
-        let guided_transmission = rear_guides && replace_transmission;
         self.programs.types.adaptive_glass =
             guided_transmission && settings.glass_diffuse_reduction.is_some();
         self.programs.types.separate_transmission = guided_transmission;
@@ -885,11 +743,11 @@ impl Lighting {
             && modules.restir_gi
             && !palette.has_dispersion
             && !self.programs.types.adaptive_glass;
-        let work = if plan.secondary {
+        let work = if modules.optics {
             if self.rays.is_none() {
                 self.rays = Some(texture(device, size)?);
             }
-            Some(super::work::Work::acquire(
+            Some(Work::acquire(
                 &mut self.queue,
                 device,
                 size,
@@ -909,6 +767,10 @@ impl Lighting {
             work.map_or([0, 0], |work| [work.slots, work.matte_capacity]);
         self.programs.types.deferred_matte = defer_raw_matte && matte_capacity != 0;
         self.programs.types.deferred_rear_matte = defer_guided_matte && matte_capacity != 0;
+        modules.split_optics = split_optics;
+        modules.optical_matte = self.programs.types.deferred_matte;
+        modules.rear_matte = self.programs.types.deferred_rear_matte;
+        let plan = self.graph.plan(modules)?;
         let raw = b.buffer(input.uniforms(
             hits,
             self.active,
@@ -941,7 +803,20 @@ impl Lighting {
             samples: None,
             strata: None,
         };
-        let guides = self.filters.begin(&mut b, input)?;
+        let guides = self.filters.begin(
+            &mut b,
+            denoise::FrameCamera {
+                current: Camera {
+                    view: input.view.camera.to_cols_array(),
+                    projection: input.projection.to_cols_array(),
+                    jitter: input.jitter.map(|j| -j),
+                },
+                history: input.previous.is_some(),
+                key: input.key,
+                index: input.index,
+                settings: input.settings.filters.nrd,
+            },
+        )?;
         let (old_g, old_r) = if input.previous.is_some() {
             (
                 b.import_texture(&self.previous.g)?,
@@ -956,8 +831,6 @@ impl Lighting {
                 .filter(|_| self.active[i] == Denoiser::Nrd)
                 .map(|t| t.input)
         };
-        let ready =
-            |res: Option<Res>| res.ok_or_else(|| invalid("unproduced hybrid graph resource"));
         let mut g = None;
         let mut initial = None;
         let mut direct = None;
@@ -970,10 +843,12 @@ impl Lighting {
         let mut diffuse = None;
         let mut base = None;
         let mut optical = None;
+        let mut optical_inputs = None;
         let mut resolved = None;
         let mut specular = None;
-        let mut hdr = None;
-        let mut packed_guides = None;
+        let mut composed = None;
+        let mut vendor_guides = None;
+        let mut vendor_result = None;
         let mut queue = None;
         let mut reflect = None;
         let gi_source = modules
@@ -989,408 +864,425 @@ impl Lighting {
                 .extend(1.)
                 .to_array()
         });
+        // SHaRC owns the cache borrow from seed tracing through ORCA.
+        let mut orca_state = Some(&mut self.orca_sharc);
+        let mut sharc_cleared = None;
+        let mut sharc_seeds = None;
+        let mut sharc_resolved = None;
+        let mut sharc_cache = None;
+        let mut restir_bindings = None;
+        let mut nrc_trace = None;
         for &stage in plan.passes() {
             b.profile_group(stage.profile_name());
             match stage {
-                Stage::LightProposals => {
-                    if !local_emitters.is_empty() {
-                        let [width, height] = super::emitters::STRATA_SIZE;
-                        if self.strata.is_none() {
-                            self.strata = Some(texture(device, [width * 3, height])?);
-                        }
-                        let table = self
-                            .strata
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing local light samples"))?;
-                        frame.strata = Some(frame.run(&mut b, Pass::LocalSamples, &[], table)?);
-                    }
-                    if samples {
-                        if self.samples.is_none() {
-                            // Canonical samples, two sky planes and a resolved
-                            // secondary draw with its probability correction.
-                            self.samples = Some(texture(device, [POOL_SIDE, 4 * POOL_SIDE])?);
-                        }
-                        let image = self
-                            .samples
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing light sample storage"))?;
-                        let target = b.overwrite_texture(image)?;
-                        b.record(
-                            frame.programs.get(
-                                Pass::Samples,
-                                [POOL_SIDE; 2],
-                                Layout::default(),
-                                None,
-                            )?,
-                            &[config, raw, emitters, distribution, sky, target],
-                        )?;
-                        frame.samples = Some(target);
-                    }
+                Stage::LocalProposals => {
+                    light_proposals::local(&mut b, &mut frame, device, &mut self.strata)?;
+                }
+                Stage::LightPool => {
+                    light_proposals::pool(&mut b, &mut frame, device, &mut self.samples)?;
+                }
+                Stage::ClearQueue => {
+                    queue = Some(
+                        work.ok_or_else(|| invalid("missing hybrid work list"))?
+                            .reset(&mut b)?,
+                    );
                 }
                 Stage::Geometry => {
-                    let target = b.overwrite_texture(&self.current.reservoirs)?;
-                    initial = Some(target);
-                    if let Some(work) = work {
-                        queue = Some(work.reset(&mut b)?);
-                    }
-                    let mut attrs = vec![receivers, old_g, old_r, target];
-                    if let Some(t) = &guides {
-                        attrs.extend(t.guides);
-                    }
-                    if frame.programs.types.enclosed {
-                        attrs.push(ready(queue)?);
-                    }
-                    g = Some(frame.run(
+                    let [geometry, reservoirs] = gbuffer_pass::record(
                         &mut b,
-                        Pass::GBuffer(guides.is_some()),
-                        &attrs,
-                        &self.current.g,
-                    )?);
+                        &mut frame,
+                        [receivers, old_g, old_r],
+                        guides.as_ref().map(|t| t.guides),
+                        queue,
+                        gbuffer_pass::Targets {
+                            geometry: &self.current.g,
+                            reservoirs: &self.current.reservoirs,
+                        },
+                    )?;
+                    g = Some(geometry);
+                    initial = Some(reservoirs);
                 }
                 Stage::Direct => {
-                    let mut di = vec![receivers, ready(g)?, ready(initial)?];
-                    let penumbra = signal(0);
-                    di.extend(penumbra);
-                    direct = Some(frame.run(
+                    direct = Some(direct_pass::record(
                         &mut b,
-                        Pass::Direct(penumbra.is_some()),
-                        &di,
+                        &mut frame,
+                        [receivers, ready(g)?, ready(initial)?],
+                        signal(0),
                         &self.direct,
                     )?);
                 }
                 Stage::Shadow => {
-                    shadow = self
-                        .filters
-                        .record(&mut b, guides.as_ref(), Signal::Penumbra)?;
+                    shadow = self.filters.shadow(&mut b, guides.as_ref())?;
                 }
                 Stage::Ambient => {
-                    reflect = self
-                        .rays
-                        .as_ref()
-                        .map(|r| b.overwrite_texture(r))
-                        .transpose()?;
-                    let mut inputs = vec![receivers, ready(g)?, ready(direct)?];
-                    inputs.extend(queue);
-                    inputs.extend(reflect);
-                    let packed = if modules.pixel_gi() { None } else { signal(2) };
-                    inputs.extend(packed);
-                    ambient = Some(frame.run_with_filter(
+                    let (contact, reflection) = contact::record(
                         &mut b,
-                        Pass::Ambient(shadow.is_some(), packed.is_some(), plan.secondary),
-                        &inputs,
-                        shadow,
+                        &mut frame,
+                        contact::Inputs {
+                            receivers,
+                            geometry: ready(g)?,
+                            direct: ready(direct)?,
+                            queue,
+                            reflection_target: self.rays.as_ref(),
+                            diffuse_signal: if modules.pixel_gi() { None } else { signal(2) },
+                            filtered_shadow: shadow,
+                        },
                         &self.ambient,
-                    )?);
-                }
-                Stage::RestirGi => {
-                    let continuation = settings.adaptive_gi_continuation.unwrap_or(1.);
-                    let settings = settings
-                        .restir_gi
-                        .ok_or_else(|| invalid("missing ReSTIR GI settings"))?;
-                    let fields =
-                        super::restir_gi::History::acquire(&mut self.restir_gi, device, size)?;
-                    let (positions, records, options) = fields.bind(
-                        &mut b,
-                        settings,
-                        continuation,
-                        input.index,
-                        input.reservoir_history(),
-                        gi_source
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing ReSTIR GI source"))?,
                     )?;
-                    let inputs = [receivers, ready(g)?, old_g, positions, records, options];
-                    let pass = if settings.history > 0 {
-                        let candidate = Pass::RestirGiCandidate;
-                        let mut args = vec![frame.config, frame.raw];
-                        args.extend_from_slice(&inputs);
-                        args.extend(frame.lighting);
-                        if frame.programs.types.for_pass(candidate).proposals == Proposals::Pool {
-                            args.push(
-                                frame
-                                    .samples
-                                    .ok_or_else(|| invalid("missing GI proposals"))?,
-                            );
-                        }
-                        args.extend_from_slice(&frame.geometry);
-                        b.profile_group("Hybrid indirect / ReSTIR GI candidate");
-                        b.record(
-                            frame.programs.get(candidate, size, frame.scene, None)?,
-                            &args,
-                        )?;
-                        b.profile_group("Hybrid indirect / ReSTIR GI resampling");
-                        Pass::RestirGiResolve
+                    ambient = Some(contact);
+                    reflect = reflection;
+                }
+                Stage::RestirGi | Stage::RestirCandidates => {
+                    let bindings = restir_gi::bind(
+                        &mut b,
+                        device,
+                        size,
+                        &mut self.restir_gi,
+                        [receivers, ready(g)?, old_g],
+                        restir_gi::Request {
+                            settings: settings
+                                .restir_gi
+                                .ok_or_else(|| invalid("missing ReSTIR GI settings"))?,
+                            continuation: settings.adaptive_gi_continuation.unwrap_or(1.),
+                            frame: input.index,
+                            history: input.reservoir_history(),
+                            source: gi_source
+                                .as_ref()
+                                .ok_or_else(|| invalid("missing ReSTIR GI source"))?,
+                        },
+                    )?;
+                    if stage == Stage::RestirCandidates {
+                        restir_gi::candidates(&mut b, &mut frame, &bindings)?;
+                        restir_bindings = Some(bindings);
                     } else {
-                        Pass::RestirGi
-                    };
-                    bounce_ray = Some(frame.run(&mut b, pass, &inputs, &fields.signal)?);
-                    if guided_transmission {
-                        pixel_gi_output = Some(fields.signal.clone());
+                        bounce_ray = Some(restir_gi::trace(&mut b, &mut frame, &bindings)?);
+                        if guided_transmission {
+                            pixel_gi_output = Some(bindings.signal);
+                        }
                     }
                 }
-                Stage::OrcaSharc => {
+                Stage::RestirResample => {
+                    let bindings = restir_bindings
+                        .take()
+                        .ok_or_else(|| invalid("missing ReSTIR GI candidates"))?;
+                    bounce_ray = Some(restir_gi::resample(&mut b, &mut frame, &bindings)?);
+                    if guided_transmission {
+                        pixel_gi_output = Some(bindings.signal);
+                    }
+                }
+                Stage::SharcClear => {
                     let settings = settings
                         .orca_sharc
                         .ok_or_else(|| invalid("missing ORCA + SHaRC settings"))?;
-                    let cache = self.orca_sharc.get_or_insert_with(Default::default);
-                    let plan = cache.prepare(device, size, settings)?;
-                    let fields = cache.begin(
+                    let cache = orca_state
+                        .take()
+                        .ok_or_else(|| invalid("SHaRC seed pass repeated"))?
+                        .get_or_insert_with(Default::default);
+                    sharc_cleared = Some(sharc::clear(
                         &mut b,
-                        plan,
-                        settings.bounces,
-                        gi_source
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing GI source"))?,
-                        cache_eye.ok_or_else(|| invalid("missing ORCA camera position"))?,
-                        input.reservoir_history(),
-                    )?;
-                    let geometry = ready(g)?;
-                    b.profile_group("Hybrid indirect / ORCA + SHaRC seeds");
-                    let seeds = frame.run(
+                        device,
+                        size,
+                        cache,
+                        sharc::Request {
+                            settings,
+                            source: gi_source
+                                .as_ref()
+                                .ok_or_else(|| invalid("missing GI source"))?,
+                            eye: cache_eye
+                                .ok_or_else(|| invalid("missing ORCA camera position"))?,
+                            history: input.reservoir_history(),
+                        },
+                    )?);
+                }
+                Stage::SharcSeeds => {
+                    let cache = sharc_cleared
+                        .take()
+                        .ok_or_else(|| invalid("missing SHaRC clear"))?;
+                    sharc_seeds = Some(sharc::trace_seeds(
                         &mut b,
-                        Pass::OrcaSharc(true),
-                        &[receivers, geometry, fields.table, fields.options],
-                        fields.seeds,
-                    )?;
-                    fields.resolve(&mut b)?;
-                    b.profile_group("Hybrid indirect / ORCA reconstruction");
-                    bounce_ray = Some(frame.run(
+                        &mut frame,
+                        [receivers, ready(g)?],
+                        cache,
+                    )?);
+                }
+                Stage::SharcUpdate => {
+                    let seeds = sharc_seeds
+                        .take()
+                        .ok_or_else(|| invalid("missing SHaRC seeds"))?;
+                    sharc_resolved = Some(sharc::update(&mut b, seeds)?);
+                }
+                Stage::SharcPublish => {
+                    let resolved = sharc_resolved
+                        .take()
+                        .ok_or_else(|| invalid("missing SHaRC resolve"))?;
+                    sharc_cache = Some(sharc::publish(&mut b, resolved)?);
+                }
+                Stage::Orca => {
+                    let cache = sharc_cache
+                        .take()
+                        .ok_or_else(|| invalid("missing updated SHaRC cache"))?;
+                    let signal = cache.signal();
+                    bounce_ray = Some(orca::reconstruct(
                         &mut b,
-                        Pass::OrcaSharc(false),
-                        &[receivers, geometry, fields.table, fields.options, seeds],
-                        fields.signal,
+                        &mut frame,
+                        [receivers, ready(g)?],
+                        &cache,
+                        signal,
                     )?);
                     if guided_transmission {
-                        pixel_gi_output = Some(fields.signal.clone());
+                        pixel_gi_output = Some(signal.clone());
                     }
                 }
-                Stage::Nrc => {
-                    let settings = settings
-                        .nrc
-                        .ok_or_else(|| invalid("missing NRC GI settings"))?;
-                    let cache = self
-                        .nrc
-                        .as_ref()
-                        .ok_or_else(|| invalid("missing NRC GI state"))?;
-                    let network = cache
-                        .state
-                        .current()
-                        .ok_or_else(|| invalid("missing NRC GI network"))?;
-                    let prefix = cache
-                        .prefix
-                        .as_ref()
-                        .ok_or_else(|| invalid("missing NRC GI prefix"))?;
-                    let records = b.overwrite_texture(&network.records)?;
-                    let options = b.buffer(
-                        bytemuck::cast_slice(&[
-                            settings.bounces,
-                            u32::from(cache.training_frames >= settings.training_frames),
-                        ])
-                        .to_vec(),
-                    )?;
-                    b.profile_group("Hybrid indirect / NRC trace");
-                    let prefix = frame.run(
+                Stage::NrcTrace => {
+                    nrc_trace = Some(nrc::trace(
                         &mut b,
-                        Pass::NrcTrace,
-                        &[receivers, ready(g)?, records, options],
-                        prefix,
+                        &mut frame,
+                        self.nrc
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing NRC GI state"))?,
+                        [receivers, ready(g)?],
+                        settings
+                            .nrc
+                            .ok_or_else(|| invalid("missing NRC GI settings"))?,
+                    )?);
+                }
+                Stage::NrcUpdate => {
+                    let trace = nrc_trace
+                        .take()
+                        .ok_or_else(|| invalid("missing NRC trace records"))?;
+                    nrc_distance = Some(trace.distance);
+                    let (result, image) = nrc::update(
+                        &mut b,
+                        self.nrc
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing NRC GI state"))?,
+                        trace,
+                        input.index,
                     )?;
-                    b.profile_group("Hybrid indirect / NRC update and query");
-                    bounce_ray = Some(network.record(&mut b, records, prefix, input.index)?);
-                    nrc_distance = Some(prefix);
+                    bounce_ray = Some(result);
                     if guided_transmission {
-                        pixel_gi_output = Some(network.output.clone());
+                        pixel_gi_output = Some(image.clone());
                     }
+                }
+                Stage::RearReceivers => {
+                    let output = pixel_gi_output
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing indirect signal for transmission"))?;
+                    let prior_pose = if let Some((_, Some(snapshot))) = hits.prior_view() {
+                        b.import_texture(&snapshot.texture)?
+                    } else {
+                        receivers
+                    };
+                    let (ray, rear) = optics::rear_receivers(
+                        &mut b,
+                        &mut frame,
+                        optics::RearInputs {
+                            receivers,
+                            geometry: ready(g)?,
+                            queue: ready(queue)?,
+                            prior_pose,
+                            direct: ready(direct)?,
+                            guides: guides
+                                .as_ref()
+                                .ok_or_else(|| invalid("missing transmission guides"))?
+                                .guides,
+                            reusable_prefix: nrc_distance,
+                            transmission: self.transmission.as_ref(),
+                        },
+                        output,
+                    )?;
+                    bounce_ray = Some(ray);
+                    transmission = Some(rear);
+                }
+                Stage::RearMatte => {
+                    let output = pixel_gi_output
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing indirect signal for rear continuation"))?;
+                    bounce_ray = Some(optics::rear_matte(
+                        &mut b,
+                        &mut frame,
+                        [receivers, ready(queue)?, ready(transmission)?],
+                        output,
+                    )?);
+                }
+                Stage::PackDiffuse => {
+                    denoise::Filters::pack_diffuse(
+                        &mut b,
+                        &mut frame,
+                        guides
+                            .as_ref()
+                            .ok_or_else(|| invalid("missing hybrid diffuse guides"))?,
+                        [
+                            ready(g)?,
+                            ready(direct)?,
+                            receivers,
+                            ready(bounce_ray)?,
+                            ready(nrc_distance.or(transmission).or(reflect).or(ambient))?,
+                        ],
+                    )?;
                 }
                 Stage::Diffuse => {
-                    if let Some(output) = &pixel_gi_output {
-                        let pose = if let Some((_, Some(snapshot))) = hits.prior_view() {
-                            b.import_texture(&snapshot.texture)?
-                        } else {
-                            receivers
-                        };
-                        let [motion, normal, depth] = guides
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing transmission guides"))?
-                            .guides;
-                        // NRC can alias its prefix after the SDK has read it.
-                        // Other GI providers keep hit distance in their signal.
-                        let rear =
-                            if let Some(prefix) = nrc_distance {
-                                prefix
-                            } else {
-                                b.overwrite_texture(self.transmission.as_ref().ok_or_else(
-                                    || invalid("missing transmission lighting texture"),
-                                )?)?
-                            };
-                        transmission = Some(rear);
-                        b.profile_group("Hybrid optics / Transmission receivers");
-                        bounce_ray = Some(frame.run(
-                            &mut b,
-                            Pass::RearTransmission(false),
-                            &[
-                                receivers,
-                                ready(g)?,
-                                ready(queue)?,
-                                rear,
-                                pose,
-                                ready(direct)?,
-                                motion,
-                                normal,
-                                depth,
-                            ],
-                            output,
-                        )?);
-                    }
-                    if let Some(ray) = bounce_ray {
-                        b.profile_group("Hybrid diffuse denoise / Pack signal");
-                        let g = ready(g)?;
-                        let d = ready(direct)?;
-                        let guide = ready(nrc_distance.or(transmission).or(reflect).or(ambient))?;
-                        let images = guides
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing hybrid diffuse guides"))?;
-                        let depth = images.guides[2];
-                        let signal = images.input;
-                        let args = [g, d, receivers, ray, guide, depth, signal];
-                        frame.multi(&mut b, Pass::DiffuseSignal, &args)?;
-                    }
-                    // Ambient has consumed SIGMA's transient output.
-                    b.profile_group("Hybrid diffuse denoise / Filter");
-                    diffuse = self
-                        .filters
-                        .record(&mut b, guides.as_ref(), Signal::Diffuse)?;
+                    diffuse = self.filters.diffuse(&mut b, guides.as_ref())?;
                 }
                 Stage::Base => {
-                    let mut args = vec![ready(g)?, ready(direct)?, ready(ambient)?, receivers];
-                    args.extend(bounce_ray);
-                    base = Some(frame.run_with_filter(
+                    base = Some(base_pass::record(
                         &mut b,
-                        Pass::Base {
-                            diffuse: diffuse.is_some(),
-                            indirect: bounce_ray.is_some(),
-                        },
-                        &args,
+                        &mut frame,
+                        [ready(g)?, ready(direct)?, ready(ambient)?, receivers],
+                        bounce_ray,
                         diffuse,
                         &self.base,
                     )?);
                 }
                 Stage::Optics => {
-                    if self.optics.is_none() {
-                        self.optics = Some([texture(device, size)?, texture(device, size)?]);
-                    }
-                    let pair = self
+                    let target = optics::Images::acquire(&mut self.optics, device, size)?;
+                    let diffuse = match diffuse {
+                        Some(filtered) => Some((filtered, ready(bounce_ray.or(ambient))?)),
+                        None => None,
+                    };
+                    let inputs = optics::TraceInputs {
+                        receivers,
+                        geometry: ready(g)?,
+                        base: ready(base)?,
+                        queue: ready(queue)?,
+                        reflection: ready(reflect)?,
+                        diffuse,
+                        transmission,
+                    };
+                    optical = Some(optics::trace(
+                        &mut b,
+                        &mut frame,
+                        inputs,
+                        split_optics,
+                        target,
+                    )?);
+                    optical_inputs = Some(inputs);
+                }
+                Stage::OpticalContinuation => {
+                    optics::continue_trace(
+                        &mut b,
+                        &mut frame,
+                        optical_inputs.ok_or_else(|| invalid("missing optical inputs"))?,
+                        ready(optical)?,
+                    )?;
+                }
+                Stage::OpticalMatte => {
+                    let target = self
                         .optics
                         .as_ref()
                         .ok_or_else(|| invalid("missing hybrid optics"))?;
-                    let pass = if split_optics {
-                        OpticalPass::Reflect
-                    } else {
-                        OpticalPass::Unified
-                    };
-                    let g = ready(g)?;
-                    let queue = ready(queue)?;
-                    let reflect = ready(reflect)?;
-                    let mut args = vec![receivers, g, ready(base)?, queue, reflect];
-                    if diffuse.is_some() {
-                        args.push(ready(bounce_ray.or(ambient))?);
-                    }
-                    // The diffuse filter consumed rear lighting. Reuse the
-                    // same storage for the residual optical transmission.
-                    args.extend(transmission);
-                    let records = frame.run_with_filter(
+                    optical = Some(optics::matte(
                         &mut b,
-                        Pass::Optics(diffuse.is_some(), pass),
-                        &args,
-                        diffuse,
-                        &pair[0],
-                    )?;
-                    optical = Some(records);
-                    b.profile_group("Hybrid optics / Resolve");
-                    resolved = Some(if settings.view == super::ViewMode::ReflectionSource {
-                        // Filtering labels would invent hits on unsampled pixels.
-                        reflect
-                    } else if let Some(target) = signal(1) {
-                        let [motion, normal, depth] = guides
-                            .as_ref()
-                            .ok_or_else(|| invalid("missing specular guides"))?
-                            .guides;
-                        let mut args = vec![
-                            g, reflect, records, queue, target, receivers, motion, normal, depth,
-                        ];
-                        if frame.programs.types.direct_specular_plane != 0 {
-                            args.push(ready(direct)?);
-                        }
-                        args.extend(transmission);
-                        frame.run(&mut b, Pass::Resolve(true), &args, &pair[1])?
+                        &mut frame,
+                        [receivers, ready(queue)?],
+                        target,
+                    )?);
+                }
+                Stage::OpticalResolve => {
+                    let target = self
+                        .optics
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing hybrid optics"))?;
+                    let specular_signal = if let Some(signal) = signal(1) {
+                        Some((
+                            signal,
+                            guides
+                                .as_ref()
+                                .ok_or_else(|| invalid("missing specular guides"))?
+                                .guides,
+                        ))
                     } else {
-                        frame.run(&mut b, Pass::Resolve(false), &[g, reflect], &pair[1])?
-                    });
+                        None
+                    };
+                    let direct_specular = if specular_signal.is_some()
+                        && frame.programs.types.direct_specular_plane != 0
+                    {
+                        Some(ready(direct)?)
+                    } else {
+                        None
+                    };
+                    resolved = Some(optics::resolve(
+                        &mut b,
+                        &mut frame,
+                        optics::ResolveInputs {
+                            receivers,
+                            geometry: ready(g)?,
+                            records: ready(optical)?,
+                            queue: ready(queue)?,
+                            reflection: ready(reflect)?,
+                            signal: specular_signal,
+                            direct_specular,
+                            transmission,
+                            view: settings.view,
+                        },
+                        target,
+                    )?);
                 }
                 Stage::Specular => {
                     // Base and Optics have consumed RELAX's transient scratch.
-                    specular = self
-                        .filters
-                        .record(&mut b, guides.as_ref(), Signal::Specular)?;
+                    specular = self.filters.specular(&mut b, guides.as_ref())?;
                 }
                 Stage::Compose => {
-                    let direct = ready(direct)?;
-                    let base = ready(base)?;
-                    let g = ready(g)?;
-                    let records = optical.unwrap_or(direct);
-                    let reflection = resolved.unwrap_or(base);
-                    if fuse_guides {
-                        packed_guides = self.aa.guide_outputs(&mut b)?;
-                    }
-                    if let Some(targets) = packed_guides {
-                        let virtual_image = guides
-                            .as_ref()
-                            .filter(|_| guided_transmission)
-                            .map(|t| [t.guides[0], t.guides[2]]);
-                        let mut args = vec![receivers, g, base, records, reflection];
-                        args.extend(virtual_image.into_iter().flatten());
-                        args.extend(targets);
-                        args.extend(transmission);
-                        b.profile_group("Hybrid compose and external guides");
-                        frame.multi_filtered(
-                            &mut b,
-                            Pass::ComposeGuides(specular.is_some(), virtual_image.is_some()),
-                            &args,
-                            specular,
-                        )?;
-                    } else {
-                        let mut args = vec![
+                    composed = Some(compose::record(
+                        &mut b,
+                        &mut frame,
+                        compose::Inputs {
                             receivers,
-                            g,
-                            direct,
-                            ready(ambient)?,
-                            base,
-                            records,
-                            reflection,
-                        ];
-                        args.extend(transmission);
-                        hdr = Some(frame.run_with_filter(
-                            &mut b,
-                            Pass::Compose(specular.is_some()),
-                            &args,
+                            geometry: ready(g)?,
+                            direct: ready(direct)?,
+                            ambient: ready(ambient)?,
+                            base: ready(base)?,
+                            optical,
+                            resolved,
                             specular,
-                            &self.color,
-                        )?);
-                    }
-                }
-                Stage::Reconstruction => {
-                    let source = if let Some(targets) = packed_guides {
-                        ReconstructionSource::Prepared(targets)
-                    } else {
-                        ReconstructionSource::Color {
-                            images: [receivers, ready(g)?, ready(hdr)?, old_g],
+                            transmission,
                             virtual_guides: guides
                                 .as_ref()
                                 .filter(|_| guided_transmission)
                                 .map(|t| [t.guides[0], t.guides[2]]),
-                        }
+                        },
+                        fuse_guides.then_some(&self.aa),
+                        &self.color,
+                    )?);
+                }
+                Stage::Temporal => {
+                    let Some(compose::Output::Color(hdr)) = composed.take() else {
+                        return Err(invalid("missing TSR input"));
                     };
-                    self.aa.record(device, &mut b, &mut frame, input, source)?;
+                    self.aa.temporal(
+                        &mut b,
+                        &mut frame,
+                        reconstruction,
+                        [receivers, ready(g)?, hdr, old_g],
+                    )?;
+                }
+                Stage::VendorGuides => {
+                    let Some(compose::Output::Color(hdr)) = composed.take() else {
+                        return Err(invalid("missing vendor guide input"));
+                    };
+                    vendor_guides = Some(
+                        self.aa.pack(
+                            &mut b,
+                            &mut frame,
+                            [receivers, ready(g)?, hdr],
+                            guides
+                                .as_ref()
+                                .filter(|_| guided_transmission)
+                                .map(|t| [t.guides[0], t.guides[2]]),
+                        )?,
+                    );
+                }
+                Stage::VendorReconstruction => {
+                    let packed = if let Some(compose::Output::Prepared(targets)) = composed.take() {
+                        targets
+                    } else {
+                        vendor_guides.ok_or_else(|| invalid("missing packed vendor guides"))?
+                    };
+                    vendor_result = Some(self.aa.reconstruct(&mut b, reconstruction, packed)?);
+                }
+                Stage::VendorOutput => {
+                    self.aa
+                        .normalize(&mut b, &mut frame, ready(vendor_result)?)?;
                 }
             }
         }

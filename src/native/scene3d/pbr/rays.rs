@@ -6,19 +6,26 @@ use super::super::{
     sampling::{SamplingDevice, scene::*},
 };
 use super::{Renderer3D, Scene, SceneFrame, SceneStats, View, invalid};
-use crate::{NativeContext, NativeError, NativeSubmission, NativeTexture, ShaderTextureFormat};
+use crate::{NativeError, NativeSubmission, NativeTexture, ShaderTextureFormat};
 use std::time::Instant;
 
-mod frame_graph;
 mod layers;
-mod meter;
-pub use meter::{EyeAdaptation, RayMetering};
-pub(in crate::native::scene3d) mod output;
 mod progressive;
-use super::plugins::{Chain, RayMotion, RayPlan, RayPlugin};
-use frame_graph::{Output, PathGraph, Stage};
-pub use layers::RayView;
-pub use output::{RayDisplay, RayToneMap};
+use super::plugins::{RayMotion, RayPlan, RayPlugin};
+pub use crate::scene3d::passes::{
+    EyeAdaptation, RayMetering,
+    display::{RayDisplay, RayToneMap},
+    path::inspect::RayView,
+};
+use crate::scene3d::passes::{
+    display as output,
+    path::{
+        self,
+        filter::Chain,
+        graph::{Output, PathGraph, Stage},
+        inspect::Probe,
+    },
+};
 pub use progressive::{
     ProgressiveReference, ReconstructionPixel, ReferenceEvent, ReferencePixel, ReferencePreview,
     ReferenceReplay,
@@ -292,7 +299,7 @@ pub(in crate::native::scene3d) struct Viewport {
     screen_materials: bool,
     display: output::Display,
     view: RayView,
-    probe: Option<layers::Probe>,
+    probe: Option<Probe>,
     film_phases: u32,
     index: u32,
     generation: u64,
@@ -492,46 +499,29 @@ impl Viewport {
                             generation: self.generation,
                             ..Default::default()
                         };
-                        let mut source = config.primary_source(self.plan);
-                        if source == PrimarySource::InlinePath
-                            && !self.hits.inline_lighting_allowed(query, &self.lights)?
-                        {
-                            source = PrimarySource::Rays;
-                        }
-                        receiver_bytes = self.hits.submit(query, primary, source, jobs, start)?;
+                        receiver_bytes = path::visibility::record(
+                            &mut self.hits,
+                            query,
+                            &self.lights,
+                            primary,
+                            config.primary_source(self.plan),
+                            jobs,
+                            start,
+                        )?;
                     }
                     Stage::Transport => {
-                        let start = Instant::now();
-                        self.transport
-                            .set_lighting_rate(config.lighting_rate.percent() / 25);
-                        self.transport
-                            .set_thin_glass_direct_lighting(config.thin_glass_direct_lighting);
-                        self.transport.set_roulette(
-                            config
-                                .uses_path_roulette()
-                                .then(|| config.roulette_threshold.recip()),
-                        );
-                        let job = self.transport.render(
+                        path::transport::execute(
+                            &target.context,
+                            &mut self.transport,
                             query,
                             &self.hits,
                             &self.lights,
-                            TransportSettings {
-                                mode: config.mode,
-                                frame: self.index,
-                                rays: ReferenceSettings {
-                                    samples: config.samples,
-                                    max_bounces: config.bounces,
-                                    ..Default::default()
-                                },
+                            path::transport::Frame {
+                                settings: config,
+                                index: self.index,
                             },
-                        );
-                        let lighting = "Ray transport";
-                        for j in self.transport.drain_chunks() {
-                            jobs.push(j.measured(lighting, start, 0));
-                        }
-                        jobs.push(job?.measured(lighting, start, 0));
-                        #[cfg(any(feature = "dx12", feature = "vulkan"))]
-                        query.probe_poses(&target.context)?;
+                            jobs,
+                        )?;
                     }
                     Stage::Filter(index) => {
                         self.plugins.submit_pass(
@@ -550,8 +540,7 @@ impl Viewport {
                         let view = self.view;
                         let input = layers::source(view, &self.transport, &self.plugins)?;
                         if self.probe.as_ref().is_none_or(|p| p.view != view) {
-                            self.probe =
-                                Some(layers::Probe::new(&target.context, self.size, view)?);
+                            self.probe = Some(Probe::new(&target.context, self.size, view)?);
                         }
                         let probe = self
                             .probe
@@ -1293,7 +1282,7 @@ fn path_camera_reuses_rr_visibility_only_without_atlas_readers() {
         }
         fn create(
             &self,
-            _: &NativeContext,
+            _: &crate::NativeContext,
             _: [u32; 2],
         ) -> Result<Box<dyn super::plugins::RayPass>> {
             unreachable!()

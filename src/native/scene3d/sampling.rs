@@ -6,7 +6,7 @@
 mod allocator;
 mod config;
 pub mod diagnostics;
-mod gpu;
+pub(in crate::native::scene3d) mod gpu;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 pub(super) use gpu::program as compute_program;
 pub mod resident;
@@ -17,7 +17,7 @@ pub use allocator::{GpuBudget, Motion};
 pub mod budget;
 pub mod distribution;
 pub mod importance;
-mod program;
+pub(in crate::native::scene3d) mod program;
 pub mod reuse;
 pub use budget::{Adaptive, Allocation, SamplingPlan};
 pub use gpu::{Probe, SampleGrid};

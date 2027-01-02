@@ -4,7 +4,7 @@ use super::{Result, SamplingDevice, World, invalid};
 use crate::{NativeTexture, scene3d::sampling::resident::texture};
 
 #[derive(Default)]
-pub(super) struct Cache {
+pub(in crate::native::scene3d) struct Cache {
     pub state: State,
     pub prefix: Option<NativeTexture>,
     generation: Option<u64>,
@@ -12,7 +12,7 @@ pub(super) struct Cache {
 }
 
 impl Cache {
-    pub fn prepare(
+    pub(super) fn prepare(
         &mut self,
         device: &SamplingDevice,
         world: World<'_>,

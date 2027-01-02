@@ -6,10 +6,10 @@ use crate::{
 };
 use std::rc::{Rc, Weak};
 
-pub(super) struct Source(Weak<()>, Option<Light>);
+pub(in crate::native::scene3d) struct Source(Weak<()>, Option<Light>);
 
 impl Source {
-    pub fn new(world: World<'_>, key: Option<Light>) -> Self {
+    pub(super) fn new(world: World<'_>, key: Option<Light>) -> Self {
         Self(Rc::downgrade(world.bound().identity()), key)
     }
 
@@ -18,7 +18,7 @@ impl Source {
     }
 }
 
-pub(super) struct History {
+pub(in crate::native::scene3d) struct History {
     pub signal: NativeTexture,
     positions: NativeTexture,
     records: Buffer,

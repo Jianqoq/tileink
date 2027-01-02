@@ -1,6 +1,10 @@
 //! Standalone primary queries with optional material attributes and motion history.
 use super::super::resident::{params, texture};
 use super::{QueryKernel, QueryKind, QueryView, Result, SamplingDevice, invalid};
+use crate::scene3d::passes::{
+    dispatch,
+    path::{surface::Surfaces, visibility_debug::Diagnostic},
+};
 use crate::{NativeShaderBatch, NativeSubmission, NativeTexture};
 use glam::Mat4;
 use std::rc::{Rc, Weak};
@@ -79,12 +83,12 @@ pub struct GpuVisibility {
     pub(super) stream: Rc<()>,
     pub(super) serial: u64,
     spare: Option<NativeTexture>,
-    debug: Option<super::diagnostic::Diagnostic>,
+    debug: Option<Diagnostic>,
     motion: Option<super::motion::History>,
     prior_camera: Option<(PrimaryCamera, bool)>,
     material: Option<super::material::Evaluation>,
     materials_ready: bool,
-    surface: Option<super::surface::Surfaces>,
+    surface: Option<Surfaces>,
     last: Option<(PrimaryCamera, Weak<()>)>,
 }
 impl GpuVisibility {
@@ -202,11 +206,7 @@ impl GpuVisibility {
         if let Some(v) = self.debug.as_mut() {
             v.view = view;
         } else {
-            self.debug = Some(super::diagnostic::Diagnostic::new(
-                &self.device,
-                self.size,
-                view,
-            )?);
+            self.debug = Some(Diagnostic::new(&self.device, self.size, view)?);
         }
         Ok(())
     }
@@ -393,11 +393,7 @@ impl GpuVisibility {
     /// The device must support a 3 by 3 atlas of the output extent.
     pub fn enable_surfaces(&mut self) -> Result<()> {
         if self.surface.is_none() {
-            self.surface = Some(super::surface::Surfaces::new(
-                &self.device,
-                self.size,
-                false,
-            )?);
+            self.surface = Some(Surfaces::new(&self.device, self.size, false)?);
         }
         Ok(())
     }
@@ -408,11 +404,7 @@ impl GpuVisibility {
     pub fn set_packed_surfaces(&mut self, packed: bool) -> Result<()> {
         let w = self.size[0].saturating_mul(if packed { 2 } else { 3 });
         if self.surfaces().is_none_or(|t| t.size().0 != w) {
-            self.surface = Some(super::surface::Surfaces::new(
-                &self.device,
-                self.size,
-                packed,
-            )?);
+            self.surface = Some(Surfaces::new(&self.device, self.size, packed)?);
         }
         Ok(())
     }
@@ -591,7 +583,7 @@ impl GpuVisibility {
         let kernel = self
             .kernel
             .with_layout(scene.descriptors(), self.size, raster.is_some())?;
-        b.record(kernel, &args)?;
+        dispatch(&mut b, kernel, &args)?;
         let out = b.submit()?;
         self.materials_ready = self.material.is_some();
         self.last = Some((camera, Rc::downgrade(scene.identity())));
@@ -701,7 +693,11 @@ impl GpuVisibility {
             &mut self.kernel
         };
         args.push(hits);
-        b.record(kernel.program(scene, self.size, raster.is_some())?, &args)?;
+        dispatch(
+            &mut b,
+            kernel.program(scene, self.size, raster.is_some())?,
+            &args,
+        )?;
         if let (Some(motion), Some(extent)) = (&mut self.motion, capture) {
             if self.last.is_none() {
                 b.prewarm(
@@ -721,7 +717,8 @@ impl GpuVisibility {
             s.record(
                 &mut b,
                 self.size,
-                scene,
+                scene.descriptors(),
+                scene.extended,
                 &[args[0], args[1], hits, resources[1], resources[2]],
             )?;
             if let Some(m) = &self.material {
@@ -730,9 +727,14 @@ impl GpuVisibility {
             }
         }
         if let Some(d) = &self.debug {
+            let partition = scene
+                .map
+                .partition
+                .as_ref()
+                .and(scene.map.assignment.as_ref());
             d.record(
                 &mut b,
-                scene,
+                partition,
                 hits,
                 resources[2],
                 self.surfaces(),

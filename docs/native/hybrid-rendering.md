@@ -14,9 +14,13 @@
 
 [通用编译器](../../src/native/scene3d/render_graph.rs)接收任意可识别的资源和 pass。调用方声明导入、读取、写入、显式执行依赖和导出。从导出反向确定参与阶段，再生成拓扑顺序，记录每个逻辑资源的首用与末用。该设计参考 NVIDIA GameWorks 的 Falcor 9.0，Tileink 独立实现 Rust 编译器。 [Falcor 9.0 RenderGraphCompiler](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/RenderGraph/RenderGraphCompiler.cpp)
 
-[混合光追接线](../../src/native/scene3d/sampling/scene/hybrid/graph.rs)按实际可用的效果组合缓存执行计划。保留单批 GPU 提交，由原生录制器维护资源转换和同步。阴影、漫射和镜面降噪继续按依赖消费共享暂存。禁用间接光和光学时，次级工作队列、反馈纹理和队列清零派发从帧中移除。不参与的最终重建释放其历史。图记录的是逻辑生存期，跨帧历史与物理资源仍由渲染器拥有。
+[混合光追接线](../../src/native/scene3d/passes/hybrid/graph.rs)按实际可用的效果组合缓存执行计划。保留单批 GPU 提交，由原生录制器维护资源转换和同步。阴影、漫射和镜面降噪继续按依赖消费共享暂存。禁用间接光和光学时，次级工作队列、反馈纹理和队列清零派发从帧中移除。不参与的最终重建释放其历史。图记录的是逻辑生存期，视口保管跨帧历史与物理资源。
 
-[路径追踪接线](../../src/native/scene3d/pbr/rays/frame_graph.rs)使用同一个编译器。可见性和路径积分生成 HDR 与引导，启用的重建与每个 HDR 插件按注册顺序消费这些资源。最后根据视图生成成片、原始光照预览或诊断图。深度和运动等数据视图由诊断阶段直接写目标。检查原始光照时，启用的时域插件仍接受当前帧，并为 `ray_output()` 保留过滤结果。视口缓存计划，光路内派发、历史和物理资源由原模块维护。 [Falcor 9.0 路径追踪](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/docs/usage/path-tracer.md)
+[路径追踪接线](../../src/native/scene3d/passes/path/graph.rs)使用同一个编译器。可见性和路径积分生成 HDR 与引导，启用的重建与每个 HDR 插件按注册顺序消费这些资源。最后根据视图生成成片、原始光照预览或诊断图。深度和运动等数据视图由诊断阶段直接写目标。检查原始光照时，启用的时域插件仍接受当前帧，并为 `ray_output()` 保留过滤结果。 [Falcor 9.0 路径追踪](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/docs/usage/path-tracer.md)
+
+[3D Pass 库](../../src/native/scene3d/passes/mod.rs)提供可独立录制的渲染阶段。原子着色器 Pass 录制一次派发，SDK Pass 录制一次 SDK 调用。资源绑定、跨帧历史和批次提交由调用方组织。在路径追踪中，可见性、积分和显示是执行阶段，分别组合实际的首交、属性构建、采样批次、曝光和显示派发。两条管线调用同一个显示和曝光实现。设计参考 Falcor 9.0 的 Pass 资源声明和执行接口，沿用 Tileink 现有的 Rust、资源与 SDK 接口。 [Falcor RenderPass](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/RenderGraph/RenderPass.h) · [Falcor RenderGraphExe](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/RenderGraph/RenderGraphExe.cpp)
+
+[SHaRC](../../src/native/scene3d/passes/hybrid/sharc.rs)提供清理、种子、缓存求解和移动后发布，各自最多派发一次。[ORCA](../../src/native/scene3d/passes/hybrid/orca.rs)消费更新后的缓存和种子，单独重建漫射间接光。选择 ReSTIR GI 或 NRC 时，图会裁掉整条 SHaRC 和 ORCA 分支。ReSTIR GI 的候选与重采样分别接线，NRD 的信号打包与滤波、DLAA 和 FSR 的引导打包、SDK 调用与输出转换同样分别接线。玻璃光学分支显式声明窗后接收面、按需漫射续追、光学追踪、按需光学续追和镜面／透射解析之间的依赖。
 
 ```mermaid
 flowchart LR

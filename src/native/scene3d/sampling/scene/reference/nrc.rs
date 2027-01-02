@@ -9,12 +9,12 @@ use glam::Vec3;
 use std::rc::{Rc, Weak};
 
 #[derive(Default)]
-pub(in crate::native::scene3d::sampling::scene) struct State {
+pub(in crate::native::scene3d) struct State {
     network: Option<Network>,
     failed: bool,
 }
 
-pub(in crate::native::scene3d::sampling::scene) struct Network {
+pub(in crate::native::scene3d) struct Network {
     session: Rc<Session>,
     scene: Weak<()>,
     transform: Weak<()>,
@@ -105,7 +105,7 @@ impl State {
     pub const fn current(&self) -> Option<&Network> {
         self.network.as_ref()
     }
-    pub fn prepare(
+    pub(in crate::native::scene3d::sampling::scene) fn prepare(
         &mut self,
         enabled: bool,
         device: &SamplingDevice,

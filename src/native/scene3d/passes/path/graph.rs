@@ -1,8 +1,9 @@
-use super::{RayView, Result};
+use super::inspect::RayView;
+use crate::scene3d::passes::Result;
 use crate::scene3d::render_graph::{CompiledGraph, RenderGraph};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Output {
+pub(in crate::native::scene3d) enum Output {
     Beauty,
     Raw,
     DiagnosticColor,
@@ -10,7 +11,7 @@ pub(super) enum Output {
 }
 
 impl Output {
-    pub(super) const fn for_view(view: RayView, scaled: bool) -> Self {
+    pub(in crate::native::scene3d) const fn for_view(view: RayView, scaled: bool) -> Self {
         match view {
             RayView::Beauty => Self::Beauty,
             RayView::Raw if !scaled => Self::Raw,
@@ -21,7 +22,7 @@ impl Output {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stage {
+pub(in crate::native::scene3d) enum Stage {
     Visibility,
     Transport,
     Filter(usize),
@@ -94,14 +95,14 @@ fn compile(output: Output, filters: usize) -> Result<CompiledGraph<Stage, Attach
     graph.compile(&exports)
 }
 
-pub(super) struct PathGraph {
+pub(in crate::native::scene3d) struct PathGraph {
     output: Output,
     filters: usize,
     plan: CompiledGraph<Stage, Attachment>,
 }
 
 impl PathGraph {
-    pub(super) fn new(output: Output, filters: usize) -> Result<Self> {
+    pub(in crate::native::scene3d) fn new(output: Output, filters: usize) -> Result<Self> {
         Ok(Self {
             output,
             filters,
@@ -109,7 +110,7 @@ impl PathGraph {
         })
     }
 
-    pub(super) fn stages(&mut self, output: Output) -> Result<&[Stage]> {
+    pub(in crate::native::scene3d) fn stages(&mut self, output: Output) -> Result<&[Stage]> {
         if self.output != output {
             self.plan = compile(output, self.filters)?;
             self.output = output;

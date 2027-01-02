@@ -11,6 +11,10 @@ pub(in crate::native::scene3d) use window::ReferenceWindow;
 use super::super::{Domain, Sampler, Sequence, Sequences, resident};
 use super::{GpuLights, GpuVisibility, Layout, QueryView, Result, SamplingDevice, invalid};
 use crate::native::runtime::{adapter::Adapter, compute::PrivateScratch};
+use crate::scene3d::passes::{
+    dispatch,
+    path::{kernels, photons::Photons},
+};
 use crate::{NativeShaderBatch, NativeSubmission, NativeTexture, ShaderPipeline};
 
 pub(super) fn vertex_sample_keys(seed: u32, bounce: u32) -> [u32; 4] {
@@ -97,7 +101,7 @@ pub struct GpuReferenceTracer {
     first_guided: Option<FirstGuided>,
     seed_pass: Option<ShaderPipeline>,
     local_resume: Option<LocalResume>,
-    photons: Option<super::photons::Photons>,
+    photons: Option<Photons>,
     pub(super) photon_radius: f32,
     pub(super) vertex_merging: bool,
     pub(super) subpixel: bool,
@@ -473,7 +477,7 @@ impl GpuReferenceTracer {
             return Err(invalid("caustic branches must be 1, 2 or 4"));
         }
         if compact && self.reset.is_none() {
-            self.reset = Some(super::paths::reset_queue()?);
+            self.reset = Some(crate::scene3d::passes::buffers::reset_queue()?);
         }
         let blue = sampling == super::PathSampling::BlueNoise;
         if !self.photon_radius.is_finite() || self.photon_radius < 0. {
@@ -1035,7 +1039,7 @@ impl GpuReferenceTracer {
                 .transpose()?;
 
             let emission = if photons {
-                Some(super::photons::Photons::new(
+                Some(Photons::new(
                     device,
                     size,
                     kernel(size, layout, features, Pass::Emit)?,
@@ -1521,7 +1525,7 @@ impl GpuReferenceTracer {
                     inputs.extend(tail.into_iter().flatten());
                     inputs.extend_from_slice(&geometry);
                     inputs.push(next);
-                    b.record(allocate, &inputs)?;
+                    dispatch(&mut b, allocate, &inputs)?;
                     next
                 } else {
                     b.import_texture(plan)?
@@ -1570,12 +1574,10 @@ impl GpuReferenceTracer {
                     // VCM seeds its map from the first sample in a dense
                     // four-sample batch. Preserve those exact map boundaries.
                     if photon_inputs.is_none() || (self.vertex_merging && first.is_multiple_of(4)) {
-                        photon_inputs = Some(map.prepare(
-                            &mut b,
-                            bytemuck::bytes_of(&cfg),
-                            &args,
-                            &geometry,
-                        )?);
+                        let grid = map.clear(&mut b)?;
+                        let deposits =
+                            map.emit(&mut b, grid, bytemuck::bytes_of(&cfg), &args, &geometry)?;
+                        photon_inputs = Some([grid, deposits]);
                     }
                     if let Some(inputs) = photon_inputs {
                         args.extend(inputs);
@@ -1625,7 +1627,7 @@ impl GpuReferenceTracer {
                 // Always refresh the hit, medium stack and NEE-AT list at
                 // this stratum's film position. SHaRC only reads these slots.
                 if let Some(prepass) = &self.prepass {
-                    b.record(prepass, &args)?;
+                    dispatch(&mut b, prepass, &args)?;
                 }
                 if let Some(texture) = layers {
                     args.insert(queue_at, texture);
@@ -1642,23 +1644,10 @@ impl GpuReferenceTracer {
                     } else {
                         &args[..]
                     };
-                    if cache_stamp.is_some() && (optics.is_some() || signal_slot != pose_slot) {
-                        // Omit both kinds of guide output. A previous pose
-                        // may still be needed by NEE-AT with or without RR.
-                        let mut update = Vec::with_capacity(inputs.len());
-                        update.extend_from_slice(&inputs[..signal_slot]);
-                        if let Some([previous_pose, _]) = optics {
-                            if surface_motion {
-                                update.push(previous_pose);
-                            }
-                            update.extend_from_slice(&inputs[pose_slot + 2..]);
-                        } else {
-                            update.extend_from_slice(&inputs[pose_slot..]);
-                        }
-                        b.record(seed, &update)?;
-                    } else {
-                        b.record(seed, inputs)?;
-                    }
+                    let guides = (cache_stamp.is_some()
+                        && (optics.is_some() || signal_slot != pose_slot))
+                        .then_some([signal_slot, pose_slot]);
+                    kernels::seed(&mut b, seed, inputs, guides, optics, surface_motion)?;
                 }
                 if let Some((grid, buffer)) = cache {
                     grid.resolve(&mut b, buffer, cache_stamp.as_ref())?;
@@ -1676,17 +1665,19 @@ impl GpuReferenceTracer {
                     for row in (0..rows).step_by(resume.rows as usize) {
                         // gates.zw address the current band and its first counter.
                         // Keep pixel coordinates and sample domains global.
-                        if row != 0 {
+                        let uniform = if row == 0 {
+                            None
+                        } else {
                             cfg[3][2] = row * LOCAL_SIDE;
                             cfg[3][3] = row * cols;
-                            args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
-                        }
-                        b.record(step, &args)?;
+                            Some(bytemuck::bytes_of(&cfg))
+                        };
+                        kernels::sample(&mut b, step, &mut args, uniform)?;
                         let tail = initial.map_or(&resume.pipeline, |draw| &draw.resume);
-                        b.record(tail, &args)?;
+                        dispatch(&mut b, tail, &args)?;
                     }
                 } else {
-                    b.record(step, &args)?;
+                    dispatch(&mut b, step, &args)?;
                 }
                 if first + count == limit
                     && let Some((history, banks, config)) = feedback
@@ -1697,13 +1688,8 @@ impl GpuReferenceTracer {
                 if first + count == limit
                     && let Some([_, launch]) = tail
                 {
-                    cfg[3][2..].fill(0);
-                    cfg[5][0] |= 1 << 31;
-                    args[0] = b.buffer(bytemuck::bytes_of(&cfg).to_vec())?;
-                    b.record(step, &args)?;
-                    b.batch
-                        .indirect(launch.0, 0)
-                        .map_err(crate::NativeError::Recording)?;
+                    kernels::select_tail(&mut b, step, &mut args, &mut cfg)?;
+                    kernels::launch_tail(&mut b, launch)?;
                 }
                 prev = images[slot];
                 slot = 1 - slot;

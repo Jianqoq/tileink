@@ -14,7 +14,7 @@ mod environment;
 mod light;
 mod photometry;
 pub use photometry::IesProfile;
-mod light_distribution;
+pub(in crate::native::scene3d) mod light_distribution;
 pub use environment::{Daylight, GpuEnvironment};
 mod mesh_light;
 pub use light::{GpuLights, Light, LightKind};
@@ -40,7 +40,7 @@ pub(super) const DIRECT_MASK: u8 = 4;
     clippy::struct_excessive_bools,
     reason = "Independent shader capabilities"
 )]
-pub(super) struct Layout {
+pub(in crate::native::scene3d) struct Layout {
     pub meshes: u32,
     pub masks: u32,
     pub pages: u32,
@@ -111,22 +111,19 @@ pub use lod::RayLod;
 pub use top::{AccelerationBytes, RayGeometry, TlasMode, TlasPolicy};
 mod update;
 pub use update::{BuildPolicy, SceneStats, Update};
-mod diagnostic;
 mod material;
 pub use material::MaterialOutput;
 pub(in crate::native::scene3d) use material::PaletteChange;
 mod origin;
 pub use origin::SceneOrigin;
 mod motion;
-mod surface;
-pub use diagnostic::DebugView;
+pub use crate::scene3d::passes::path::visibility_debug::DebugView;
 #[cfg(any(feature = "dx12", feature = "vulkan"))]
 mod raster;
 pub(super) mod visibility;
 pub use visibility::{GpuVisibility, PrimaryCamera};
 pub(in crate::native::scene3d) use visibility::{PrimaryLayout, PrimarySource};
-mod paths;
-mod photons;
+pub(in crate::native::scene3d) mod paths;
 mod radiance;
 mod reference;
 mod transport;

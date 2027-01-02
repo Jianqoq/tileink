@@ -1,13 +1,12 @@
-//! Scene-linear radiance stays untouched until the native display pass.
-use super::{
-    NativeContext, NativeSubmission, NativeTexture, RayMetering, Result, invalid, meter::Histogram,
-};
+//! Shared scene-linear HDR display and exposure pass.
+use super::{RayMetering, Result, invalid, meter::Histogram};
 use crate::NativeShaderResource;
 use crate::native::runtime::compute::{ComputeBatch, SurfacePool};
+use crate::scene3d::passes::dispatch;
 use crate::{
-    NativeShaderBatch, ShaderBinding, ShaderBindingKind as B, ShaderDispatch, ShaderExtent,
-    ShaderKernel, ShaderPass, ShaderPipeline, ShaderResource, ShaderResourceKind as R,
-    ShaderSources, ShaderTextureFormat as F,
+    NativeContext, NativeShaderBatch, NativeSubmission, NativeTexture, ShaderBinding,
+    ShaderBindingKind as B, ShaderDispatch, ShaderExtent, ShaderKernel, ShaderPass, ShaderPipeline,
+    ShaderResource, ShaderResourceKind as R, ShaderSources, ShaderTextureFormat as F,
 };
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
@@ -48,7 +47,8 @@ impl RayDisplay {
     }
 }
 
-pub(in crate::native::scene3d) struct Display {
+/// Persistent exposure state and display pipeline for one view.
+pub struct Display {
     settings: RayDisplay,
     pipeline: ShaderPipeline,
     histogram: Option<(RayMetering, Histogram)>,
@@ -57,7 +57,11 @@ pub(in crate::native::scene3d) struct Display {
     surfaces: Rc<RefCell<SurfacePool>>,
 }
 impl Display {
-    pub(in crate::native::scene3d) fn new(
+    /// Create the display pass for an output extent.
+    ///
+    /// # Errors
+    /// Returns an error if the pipeline or exposure resources cannot be created.
+    pub fn new(
         ctx: &NativeContext,
         size: [u32; 2],
         settings: RayDisplay,
@@ -103,7 +107,7 @@ impl Display {
         Ok(())
     }
 
-    pub(super) const fn histogram(&self) -> bool {
+    pub(in crate::native::scene3d) const fn histogram(&self) -> bool {
         self.histogram.is_some()
     }
 
@@ -113,7 +117,7 @@ impl Display {
         }
     }
 
-    pub(super) fn input(
+    pub(in crate::native::scene3d) fn input(
         &self,
         b: &mut NativeShaderBatch,
         color: &NativeTexture,
@@ -128,6 +132,21 @@ impl Display {
             b.buffer(self.parameters(color, exposure))
         }
     }
+
+    /// Record the display transform with a prepared exposure input.
+    ///
+    /// # Errors
+    /// Returns a resource or pipeline recording error.
+    pub fn record(
+        &self,
+        batch: &mut NativeShaderBatch,
+        exposure: NativeShaderResource,
+        source: NativeShaderResource,
+        target: &NativeTexture,
+    ) -> Result<()> {
+        let target = batch.overwrite_texture(target)?;
+        dispatch(batch, &self.pipeline, &[exposure, source, target])
+    }
 }
 
 // Meter a bilinearly resampled image. For each axis, keep the largest
@@ -136,7 +155,11 @@ fn meter_size([w, h]: [u32; 2]) -> [u32; 2] {
     [w, h].map(|n| 1 << n.max(1).ilog2())
 }
 
-pub(in crate::native::scene3d) fn submit(
+/// Submit display conversion of one HDR input to the supplied output.
+///
+/// # Errors
+/// Returns an error if the resources cannot be bound or the batch cannot be submitted.
+pub fn submit(
     encode: &Display,
     ctx: &NativeContext,
     color: &NativeTexture,
@@ -151,12 +174,8 @@ pub(in crate::native::scene3d) fn submit(
         batch: ComputeBatch::with_surfaces(Rc::clone(&encode.surfaces)),
     };
     let source = b.import_texture(color)?;
-    let args = [
-        encode.input(&mut b, color, source, exposure, live.then_some(start))?,
-        source,
-        b.overwrite_texture(target)?,
-    ];
-    b.record(&encode.pipeline, &args)?;
+    let exposure = encode.input(&mut b, color, source, exposure, live.then_some(start))?;
+    encode.record(&mut b, exposure, source, target)?;
     jobs.push(b.submit()?.measured("Ray display", start, 0));
     if live && let Some((_, h)) = &encode.histogram {
         h.publish(start);
@@ -164,7 +183,7 @@ pub(in crate::native::scene3d) fn submit(
     Ok(())
 }
 
-pub(super) fn pass(
+pub(in crate::native::scene3d) fn pass(
     source: String,
     group: [u32; 3],
     grid: [u32; 3],
@@ -200,7 +219,7 @@ pub(super) fn pass(
     })
 }
 
-pub(super) fn pipeline(
+pub(in crate::native::scene3d) fn pipeline(
     [w, h]: [u32; 2],
     settings: RayDisplay,
     compare: bool,
@@ -230,7 +249,7 @@ pub(super) fn pipeline(
         output[0] = ("gain", B::Texture, 0);
         defines.push_str("#define HISTOGRAM_EXPOSURE 1\n");
     } else if settings.auto_exposure.is_some() {
-        let meter = include_str!("../../../../shaders/sampling/scene/ray_meter.hlsl");
+        let meter = include_str!("../../../shaders/sampling/scene/ray_meter.hlsl");
         let tiles = meter_size([w, h]).map(|n| n.div_ceil(16));
         for size in [tiles, [1, 1]] {
             resources.push(ShaderResource::Texture {
@@ -281,7 +300,7 @@ pub(super) fn pipeline(
         defines.push_str("#define HABLE 1\n");
     }
     defines.push_str(include_str!(
-        "../../../../shaders/sampling/scene/ray_output.hlsl"
+        "../../../shaders/sampling/scene/ray_output.hlsl"
     ));
     passes.push(pass(
         defines,

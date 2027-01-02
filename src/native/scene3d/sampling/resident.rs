@@ -24,7 +24,7 @@ pub(super) fn build(
 ) -> Result<ShaderPipeline> {
     kernel(size, inputs, &prelude(extra), shared, body)
 }
-pub(super) fn prelude(extra: &str) -> String {
+pub(in crate::native::scene3d) fn prelude(extra: &str) -> String {
     routed_prelude(super::Sequences::uniform(Sequence::Pcg), extra)
 }
 pub(super) fn routed_prelude(routes: super::Sequences, extra: &str) -> String {
@@ -104,7 +104,10 @@ impl SamplingDevice {
         gpu::read_bytes(self, image)
     }
 }
-pub(super) fn texture(d: &SamplingDevice, size: [u32; 2]) -> Result<NativeTexture> {
+pub(in crate::native::scene3d) fn texture(
+    d: &SamplingDevice,
+    size: [u32; 2],
+) -> Result<NativeTexture> {
     d.context
         .create_texture_format(size, 1, false, F::Rgba32Float)
 }

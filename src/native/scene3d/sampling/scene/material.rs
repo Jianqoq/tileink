@@ -2,6 +2,7 @@
 //! This pass evaluates parameters only. No rays, radiance or filtering history.
 use super::{Layout, NativeError, Result, SamplingDevice, invalid};
 use crate::native::runtime::buffer::Buffer;
+use crate::scene3d::passes::dispatch;
 use crate::{
     NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderPipeline, scene3d::pbr,
 };
@@ -914,7 +915,7 @@ impl Evaluation {
             args.push(self.pages(b)?);
         }
         args.push(b.overwrite_texture(&output.image)?);
-        b.record(&output.kernel, &args)
+        dispatch(b, &output.kernel, &args)
     }
 }
 

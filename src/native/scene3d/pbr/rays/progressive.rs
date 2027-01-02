@@ -6,10 +6,8 @@ use super::{
     NativeTexture, RayDisplay, ReferenceWindow, Renderer3D, Result, SamplingDevice, View, Viewport,
     invalid, output,
 };
-use crate::{
-    NativeShaderBatch, NativeSubmission, ShaderBindingKind as B, ShaderPipeline, ShaderResource,
-    ShaderResourceKind as R, ShaderTextureFormat as F,
-};
+use crate::scene3d::passes::path::reference_film;
+use crate::{NativeShaderBatch, NativeSubmission, ShaderPipeline, ShaderTextureFormat as F};
 pub use inspect::{ReconstructionPixel, ReferenceEvent, ReferencePixel, ReferenceReplay};
 
 /// How to display the reference inside its half-open pixel rectangle.
@@ -92,7 +90,7 @@ impl Renderer3D {
             size,
             samples: 0,
             films: [film()?, film()?],
-            accumulate: pipeline(size, false)?,
+            accumulate: reference_film::pipeline(size, false)?,
             reduction: None,
             display: self.ray_display,
             histogram: v.display.histogram(),
@@ -185,15 +183,7 @@ impl ProgressiveReference {
         )?;
         let mut b = NativeShaderBatch::new(&renderer.context);
         let last = (index & 1) as usize;
-        // No read of uninitialized VRAM for the first path.
-        let previous = if index == 0 { path } else { &self.films[last] };
-        let args = [
-            b.buffer(bytemuck::bytes_of(&[index + 1, 0, 0, 0]).to_vec())?,
-            b.import_texture(previous)?,
-            b.import_texture(path)?,
-            b.overwrite_texture(&self.films[1 - last])?,
-        ];
-        b.record(&self.accumulate, &args)?;
+        reference_film::accumulate(&mut b, &self.accumulate, &self.films, path, last, index)?;
         Ok((trace, b.submit()?))
     }
 
@@ -227,16 +217,14 @@ impl ProgressiveReference {
         let mut params = preview.params(self.origin, self.size)?;
         params[7] = self.samples;
         let mut b = NativeShaderBatch::new(&renderer.context);
-        let source = b.import_texture(raw)?;
-        let args = [
-            v.display
-                .input(&mut b, raw, source, v.settings.exposure, None)?,
-            source,
-            b.overwrite_texture(&self.target)?,
-            b.import_texture(self.mean()?)?,
-            b.buffer(bytemuck::bytes_of(&params).to_vec())?,
-        ];
-        b.record(&self.preview, &args)?;
+        reference_film::preview(
+            &mut b,
+            &self.preview,
+            &v.display,
+            [raw, &self.target, self.mean()?],
+            v.settings.exposure,
+            params,
+        )?;
         b.submit()?.wait()?;
         Ok(&self.target)
     }
@@ -266,7 +254,7 @@ impl ProgressiveReference {
         if self.reduction.is_none() {
             let tiles = self.size.map(|n| n.div_ceil(16));
             self.reduction = Some((
-                pipeline(self.size, true)?,
+                reference_film::pipeline(self.size, true)?,
                 ctx.create_texture_format(tiles, 1, false, F::Rgba32Float)?,
             ));
         }
@@ -275,8 +263,7 @@ impl ProgressiveReference {
             .as_ref()
             .ok_or_else(|| invalid("missing reference reduction"))?;
         let mut b = NativeShaderBatch::new(ctx);
-        let args = [b.import_texture(self.mean()?)?, b.overwrite_texture(tiles)?];
-        b.record(reduce, &args)?;
+        reference_film::reduce(&mut b, reduce, self.mean()?, tiles)?;
         b.submit()?.wait()?;
         estimate(&SamplingDevice::new(ctx).read_f32(tiles)?, self.samples)
     }
@@ -298,46 +285,6 @@ fn estimate(tiles: &[[f32; 4]], samples: u32) -> Result<f64> {
     } else {
         (sum / (n * (n - 1.) * power)).sqrt()
     })
-}
-
-fn pipeline([w, h]: [u32; 2], reduce: bool) -> Result<ShaderPipeline> {
-    let shader = include_str!("../../../../shaders/sampling/scene/reference_mean.hlsl");
-    let mut kinds = Vec::new();
-    let (source, side, bindings) = if reduce {
-        (
-            format!("#define REDUCE_ERROR 1\n{shader}"),
-            16u32,
-            vec![
-                ("film", B::Texture, 0),
-                ("blocks", B::WriteTexture(F::Rgba32Float), 1),
-            ],
-        )
-    } else {
-        kinds.push(R::Buffer);
-        (
-            shader.into(),
-            8,
-            vec![
-                ("Count", B::Uniform(16), 0),
-                ("previousFilm", B::Texture, 1),
-                ("path", B::Texture, 2),
-                ("updated", B::WriteTexture(F::Rgba32Float), 3),
-            ],
-        )
-    };
-    kinds.resize(bindings.len(), R::Texture(F::Rgba32Float));
-    let pass = output::pass(
-        source,
-        [side, side, 1],
-        [w.div_ceil(side), h.div_ceil(side), 1],
-        &bindings,
-    )?;
-    let resources = kinds
-        .into_iter()
-        .enumerate()
-        .map(|(index, kind)| ShaderResource::External { index, kind })
-        .collect();
-    ShaderPipeline::new(resources, vec![pass]).map_err(|e| invalid(&e.to_string()))
 }
 
 #[cfg(test)]

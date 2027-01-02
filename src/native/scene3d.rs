@@ -35,6 +35,7 @@ enum ClusterSource<'a> {
 }
 pub mod adaptive_quality;
 pub mod curves;
+pub mod passes;
 pub mod render_graph;
 mod resolution;
 pub mod sampling;

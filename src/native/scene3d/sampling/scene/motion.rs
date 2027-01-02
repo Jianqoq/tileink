@@ -3,6 +3,7 @@
 //! motion reads, publish the identity only after a successful submission.
 use super::{NativeShaderBatch, NativeShaderResource as Res, QueryView, Result, invalid};
 use crate::native::runtime::ray::PoseGroups;
+use crate::scene3d::passes::dispatch;
 use crate::{NativeTexture, ShaderPipeline};
 use std::rc::{Rc, Weak};
 
@@ -364,6 +365,6 @@ impl History {
         } else {
             meshes
         };
-        b.record(&kernel.store, &[settings, meta, input, objects, dst])
+        dispatch(b, &kernel.store, &[settings, meta, input, objects, dst])
     }
 }

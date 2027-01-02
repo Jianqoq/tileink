@@ -1,9 +1,13 @@
 //! Secondary work lists and the optional optical irradiance cache.
-use super::{Result, SamplingDevice, invalid};
 use crate::native::runtime::buffer::Buffer;
+use crate::scene3d::passes::dispatch;
+use crate::scene3d::{
+    passes::{Result, buffers::clear_buckets, invalid},
+    sampling::SamplingDevice,
+};
 use crate::{NativeError, NativeShaderBatch, NativeShaderResource, ShaderPipeline};
 
-pub(super) struct Work {
+pub(in crate::native::scene3d) struct Work {
     clear: ShaderPipeline,
     buffer: Buffer,
     bytes: u32,
@@ -67,7 +71,7 @@ impl Work {
         }) {
             let buffer = Buffer::new(adapter, bytes as usize).map_err(NativeError::Recording)?;
             *work = Some(Self {
-                clear: super::super::photons::clear_buckets([1, 1])?,
+                clear: clear_buckets([1, 1])?,
                 buffer,
                 bytes,
                 slots,
@@ -83,7 +87,7 @@ impl Work {
             .overwrite_buffer(&self.buffer)
             .map(NativeShaderResource)
             .map_err(NativeError::Recording)?;
-        b.record(&self.clear, &[res])?;
+        dispatch(b, &self.clear, &[res])?;
         Ok(res)
     }
 

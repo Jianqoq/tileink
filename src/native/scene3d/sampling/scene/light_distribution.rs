@@ -4,7 +4,7 @@ use super::{Result, light::LightSet};
 use crate::{NativeShaderBatch, NativeTexture};
 
 pub(super) const BLOCK: usize = 1024;
-pub(super) const ADDRESS: &str =
+pub(in crate::native::scene3d) const ADDRESS: &str =
     include_str!("../../../../shaders/sampling/scene/light_address.hlsli");
 const SHARED: &str = "float4 lanes[64];";
 

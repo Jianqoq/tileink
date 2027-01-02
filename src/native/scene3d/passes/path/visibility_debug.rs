@@ -1,10 +1,12 @@
 //! Diagnostic views consume actual pipeline outputs in the original submission.
-use super::{
-    NativeError, NativeShaderBatch, NativeShaderResource as Res, QueryView, Result, SamplingDevice,
-    invalid,
+use crate::native::runtime::buffer::Buffer;
+use crate::scene3d::{
+    passes::{Result, dispatch, invalid},
+    sampling::{SamplingDevice, gpu, resident},
 };
 use crate::{
-    NativeTexture, ShaderBindingKind as B, ShaderPipeline, ShaderResourceKind as R, ShaderSources,
+    NativeError, NativeShaderBatch, NativeShaderResource as Res, NativeTexture,
+    ShaderBindingKind as B, ShaderPipeline, ShaderResourceKind as R, ShaderSources,
     ShaderTextureFormat as F,
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +34,7 @@ pub enum DebugView {
     Transmission,
 }
 impl DebugView {
-    pub(super) fn validate(self, surface: bool, material: bool) -> Result<()> {
+    pub(in crate::native::scene3d) fn validate(self, surface: bool, material: bool) -> Result<()> {
         if (!surface && (self as u32) >= Self::ShadingNormal as u32)
             || (!material && (self as u32) >= Self::BaseColor as u32)
         {
@@ -41,7 +43,7 @@ impl DebugView {
         Ok(())
     }
 }
-pub(super) struct Diagnostic {
+pub(in crate::native::scene3d) struct Diagnostic {
     pub image: NativeTexture,
     pub view: DebugView,
     pipe: ShaderPipeline,
@@ -49,7 +51,7 @@ pub(super) struct Diagnostic {
 impl Diagnostic {
     pub fn new(d: &SamplingDevice, size: [u32; 2], view: DebugView) -> Result<Self> {
         let texture = R::Texture(F::Rgba32Float);
-        let pipe = super::super::gpu::program(
+        let pipe = gpu::program(
             ShaderSources {
                 hlsl: Some(
                     concat!(
@@ -74,7 +76,7 @@ impl Diagnostic {
         )
         .map_err(|e| invalid(&e.to_string()))?;
         Ok(Self {
-            image: super::super::resident::texture(d, size)?,
+            image: resident::texture(d, size)?,
             view,
             pipe,
         })
@@ -82,17 +84,12 @@ impl Diagnostic {
     pub fn record(
         &self,
         b: &mut NativeShaderBatch,
-        scene: &QueryView,
+        partition: Option<&Buffer>,
         hits: Res,
         objects: Res,
         surface: Option<&NativeTexture>,
         material: Option<&NativeTexture>,
     ) -> Result<()> {
-        let partition = scene
-            .map
-            .partition
-            .as_ref()
-            .and(scene.map.assignment.as_ref());
         let config = b.buffer(
             bytemuck::bytes_of(&[
                 self.view as u32,
@@ -117,6 +114,6 @@ impl Diagnostic {
             .transpose()?
             .unwrap_or(hits);
         let dst = b.overwrite_texture(&self.image)?;
-        b.record(&self.pipe, &[config, objects, groups, hits, data, dst])
+        dispatch(b, &self.pipe, &[config, objects, groups, hits, data, dst])
     }
 }

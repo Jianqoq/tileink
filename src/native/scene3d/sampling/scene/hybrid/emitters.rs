@@ -11,7 +11,7 @@ use std::rc::{Rc, Weak};
 // At any point at most OVERLAP volumes in each table contribute.
 const TABLE_LIMIT: usize = 16;
 const SECONDARY_LIMIT: usize = 16;
-pub(super) const STRATA_SIZE: [u32; 2] = [8, 8 * TABLE_LIMIT as u32];
+pub(in crate::native::scene3d) const STRATA_SIZE: [u32; 2] = [8, 8 * TABLE_LIMIT as u32];
 const OVERLAP: usize = 4;
 pub(super) const SAMPLES: u32 = 8;
 

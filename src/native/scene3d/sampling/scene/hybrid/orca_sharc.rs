@@ -10,13 +10,13 @@ use crate::{
 };
 
 #[derive(Default)]
-pub(super) struct Cache {
+pub(in crate::native::scene3d) struct Cache {
     grid: Option<Grid>,
     images: Option<[NativeTexture; 2]>,
     source: Option<(Source, [f32; 4])>,
 }
 
-pub(super) struct Frame<'a> {
+pub(in crate::native::scene3d) struct Frame<'a> {
     pub seeds: &'a NativeTexture,
     pub signal: &'a NativeTexture,
     pub table: NativeShaderResource,
@@ -26,7 +26,25 @@ pub(super) struct Frame<'a> {
 }
 
 impl Cache {
-    pub fn prepare(
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Explicit resources and history for one cache frame"
+    )]
+    pub fn begin_frame(
+        &mut self,
+        batch: &mut NativeShaderBatch,
+        device: &SamplingDevice,
+        size: [u32; 2],
+        settings: OrcaSharc,
+        source: &Source,
+        eye: [f32; 4],
+        history: bool,
+    ) -> Result<Frame<'_>> {
+        let seeds = self.prepare(device, size, settings)?;
+        self.begin(batch, seeds, settings.bounces, source, eye, history)
+    }
+
+    fn prepare(
         &mut self,
         device: &SamplingDevice,
         size: [u32; 2],
@@ -68,7 +86,7 @@ impl Cache {
         Ok(seeds)
     }
 
-    pub fn begin(
+    fn begin(
         &self,
         batch: &mut NativeShaderBatch,
         seeds: FrameSeeds,
@@ -131,8 +149,11 @@ impl Cache {
 }
 
 impl Frame<'_> {
-    pub fn resolve(&self, batch: &mut NativeShaderBatch) -> Result<()> {
-        batch.profile_group("Hybrid indirect / SHaRC resolve");
-        self.grid.resolve_frame(batch, self.table, self.eyes)
+    pub fn resolve(&self, batch: &mut NativeShaderBatch) -> Result<bool> {
+        self.grid.record_resolve(batch, self.table, self.eyes)
+    }
+
+    pub fn publish(&self, batch: &mut NativeShaderBatch) -> Result<()> {
+        self.grid.record_publish(batch, self.table)
     }
 }

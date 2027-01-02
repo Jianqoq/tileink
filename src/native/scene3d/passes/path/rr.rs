@@ -1,27 +1,38 @@
-//! Standalone RTXPT guide packing. No legacy resolve or history textures.
-use super::{
-    B, F, FilterPass, FilterStage, Frame, NativeError, NativeShaderBatch, R, RayFrame, Rc, Result,
-    ShaderBinding, ShaderDispatch, ShaderKernel, ShaderPass, ShaderPipeline, ShaderResource,
-    ShaderSources, invalid, jitter_correction, sdk,
+//! Atomic RTXPT guide packing, Ray Reconstruction and output composition.
+use crate::native::runtime::reconstruction::{
+    self as sdk,
+    ray_sdk::{Camera, Frame},
 };
+use crate::scene3d::passes::{Result, dispatch, invalid};
+use crate::{
+    NativeError, NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderBinding,
+    ShaderBindingKind as B, ShaderDispatch, ShaderKernel, ShaderPass, ShaderPipeline,
+    ShaderResource, ShaderResourceKind as R, ShaderSources, ShaderTextureFormat as F,
+};
+use std::rc::Rc;
 
-pub(super) fn record(
-    pass: &FilterPass,
+#[derive(Clone, Copy)]
+pub(in crate::native::scene3d) enum FilterStage {
+    Prepare,
+    Compose,
+    Upscale,
+}
+
+pub(in crate::native::scene3d) struct Prepared {
+    bindings: Vec<Res>,
+}
+
+pub(in crate::native::scene3d) fn pack(
+    shader: &ShaderPipeline,
     batch: &mut NativeShaderBatch,
-    input: &RayFrame<'_>,
-    frame: Frame,
-) -> Result<()> {
-    if !input.transport.matches_primary(input.primary) {
-        return Err(invalid("stale RTXPT camera sample"));
-    }
-    let layers = input
-        .transport
-        .rtxpt_atlas()
-        .ok_or_else(|| invalid("missing RTXPT guides"))?;
+    [color, layers]: [&NativeTexture; 2],
+    frame: &Frame,
+    targets: &[NativeTexture],
+) -> Result<Prepared> {
     let [x, y] = jitter_correction(frame.current.jitter, frame.previous.jitter);
     // Project the virtual hit once in the guide pass, never inside the
     // per-bounce transport loop. Both transforms are unjittered, reverse Z.
-    let vp = |c: &super::Camera| {
+    let vp = |c: &Camera| {
         glam::Mat4::from_cols_array(&c.projection) * glam::Mat4::from_cols_array(&c.view)
     };
     let [jx, jy] = frame.current.jitter;
@@ -29,35 +40,58 @@ pub(super) fn record(
     constants.extend(vp(&frame.current).inverse().transpose().to_cols_array_2d());
     constants.extend(vp(&frame.previous).transpose().to_cols_array_2d());
     let params = batch.buffer(bytemuck::cast_slice(&constants).to_vec())?;
-    let combined = batch.import_texture(input.color)?;
+    let combined = batch.import_texture(color)?;
     let atlas = batch.import_texture(layers)?;
-    let mut args = vec![params, atlas, combined];
-    let (result, inputs) = pass
-        .planes
-        .split_last()
-        .ok_or_else(|| invalid("missing RR targets"))?;
-    for plane in inputs {
-        args.push(batch.overwrite_texture(plane)?);
+    let mut args = Vec::with_capacity(3 + targets.len());
+    args.extend([params, atlas, combined]);
+    for target in targets {
+        args.push(batch.overwrite_texture(target)?);
     }
-    batch.record(&pass.prepare, &args)?;
+    dispatch(batch, shader, &args)?;
+    Ok(Prepared { bindings: args })
+}
+
+pub(in crate::native::scene3d) fn reconstruct(
+    session: &Rc<sdk::Session>,
+    batch: &mut NativeShaderBatch,
+    frame: Frame,
+    prepared: &Prepared,
+    result: &NativeTexture,
+) -> Result<Res> {
     let filtered = batch.overwrite_texture(result)?;
-    let images = args[3..].iter().chain([&filtered]).map(|v| v.0).collect();
+    let images = prepared.bindings[3..]
+        .iter()
+        .chain([&filtered])
+        .map(|v| v.0)
+        .collect();
     batch
         .batch
         .reconstruct(sdk::Pass {
-            session: Rc::clone(&pass.session),
+            session: Rc::clone(session),
             params: sdk::Parameters::Filter(Box::new(frame)),
             images,
         })
         .map_err(NativeError::Recording)?;
-    // Reuse the same jitter and current-frame atlas for surface emission.
-    batch.record(
-        &pass.compose,
-        &[params, filtered, combined, atlas, input.output],
-    )
+    Ok(filtered)
 }
 
-pub(super) fn pipeline([w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPipeline> {
+pub(in crate::native::scene3d) fn compose(
+    shader: &ShaderPipeline,
+    batch: &mut NativeShaderBatch,
+    prepared: &Prepared,
+    filtered: Res,
+    output: Res,
+) -> Result<()> {
+    let [params, atlas, combined] = prepared.bindings[..3] else {
+        return Err(invalid("missing packed RR bindings"));
+    };
+    dispatch(batch, shader, &[params, filtered, combined, atlas, output])
+}
+
+pub(in crate::native::scene3d) fn pipeline(
+    [w, h]: [u32; 2],
+    stage: FilterStage,
+) -> Result<ShaderPipeline> {
     let mut bindings = Vec::new();
     let mut resources = Vec::new();
     let mut bind = |name: &str, kind, usage| {
@@ -88,7 +122,7 @@ pub(super) fn pipeline([w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPip
             }
             (
                 "prepare",
-                include_str!("../../../../../shaders/sampling/scene/rtxpt_prepare.hlsl"),
+                include_str!("../../../../shaders/sampling/scene/rtxpt_prepare.hlsl"),
             )
         }
         FilterStage::Compose | FilterStage::Upscale => {
@@ -106,10 +140,10 @@ pub(super) fn pipeline([w, h]: [u32; 2], stage: FilterStage) -> Result<ShaderPip
                 if matches!(stage, FilterStage::Upscale) {
                     concat!(
                         "#define SCALED_RR_OUTPUT 1\n",
-                        include_str!("../../../../../shaders/sampling/scene/rtxpt_copy.hlsl")
+                        include_str!("../../../../shaders/sampling/scene/rtxpt_copy.hlsl")
                     )
                 } else {
-                    include_str!("../../../../../shaders/sampling/scene/rtxpt_copy.hlsl")
+                    include_str!("../../../../shaders/sampling/scene/rtxpt_copy.hlsl")
                 },
             )
         }
@@ -167,4 +201,21 @@ fn rtxpt_uses_only_seven_guides_and_one_copy() {
     }
     assert_eq!(compose[1].name, "filtered");
     assert_eq!(compose[4].kind, B::WriteTexture(F::Rgba32Float));
+}
+
+/// Visibility stores previous minus current *projected* pixels. A positive
+/// sample offset shifts projected geometry the opposite way. Cancel that
+/// displacement once before RR applies its own jitter history.
+const fn jitter_correction(current: [f32; 2], previous: [f32; 2]) -> [f32; 2] {
+    [previous[0] - current[0], previous[1] - current[1]]
+}
+
+#[test]
+fn stationary_surface_has_zero_sdk_motion_across_camera_jitter() {
+    let current = [0.25, -0.375];
+    let previous = [-0.125, 0.25];
+    let delta = jitter_correction(current, previous);
+    for i in 0..2 {
+        assert_eq!(current[i] - previous[i] + delta[i], 0.);
+    }
 }

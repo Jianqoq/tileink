@@ -12,6 +12,8 @@ NVIDIA GameWorks，[Falcor 9.0 RenderGraphCompiler](https://github.com/NVIDIAGam
 
 [Lumenfold 庭院的颗粒与漫射 REBLUR](experiments/lumenfold-hybrid-noise.md)核对 NVIDIA NRD 4.18.0 的色彩编码、归一化命中距离及后方接收面引导。复用 Tileink 的 REBLUR 信号转换与旧分支桥接方式，接入本机官方 SDK。ReSTIR DI、SVGF 和 Split RC 的作者资料用于对照噪声来源，完整出处见报告。
 
+[3D Pass 库](../../src/native/scene3d/passes/mod.rs)参考 NVIDIA GameWorks 的 Falcor 9.0 `RenderPass`、`RenderGraphCompiler` 和 `RenderGraphExe`，核对 Pass 的资源声明、按输出选择执行节点及录制职责。Tileink 独立组织原有 Rust 录制器和 shader 接口，沿用自身的提交、暂存复用和历史管理。 [RenderPass](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/RenderGraph/RenderPass.h) · [RenderGraphCompiler](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/RenderGraph/RenderGraphCompiler.cpp) · [RenderGraphExe](https://github.com/NVIDIAGameWorks/Falcor/blob/759aad033ff610fb0d82c74f7e0a508d0096d5f2/Source/Falcor/RenderGraph/RenderGraphExe.cpp)
+
 [灯桥镇首次开启与同世界恢复](experiments/lumenfold-hybrid-noise.md#灯桥镇首次开启与同世界恢复)参考 NVIDIA RTX 团队的 RTXGI 2.9／NRC 0.16 协议、Tim Cheblokov（2023）的 PSO 编译建议和 Khronos Vulkan 管线缓存规范。Lumenfold 独立维护暂停时的场景资源，SDK 的算法和代码沿用官方桥。
 
 [灯桥镇 ReSTIR GI 的玻璃透射引导](experiments/lumenfold-hybrid-noise.md#灯桥镇-restir-gi-的玻璃透射引导)复核 Alexey Panteleev（NVIDIA，2020）的单一最终 AA 运动引导、NVIDIA RTX 团队的 NRD 4.18.0 与 RTXDI ReSTIR GI 的表面协议，以及 NVIDIA Streamline 团队的 DLSS 引导协议。Tileink 独立扩展已有光学记录和引导路由。固定参考由 Blender 5.3.1 Cycles 生成。

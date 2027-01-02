@@ -1,9 +1,10 @@
 //! Point diagnostics use the frozen frame. The replay is path #0 of the
 //! independent reference sequence, never an inference from the RR image.
 use super::super::{RayView, layers};
-use super::{
-    B, F, NativeShaderBatch, ProgressiveReference, R, Renderer3D, Result, SamplingDevice,
-    ShaderPipeline, ShaderResource, invalid, live, output,
+use super::{ProgressiveReference, Renderer3D, Result, SamplingDevice, invalid, live, output};
+use crate::{
+    NativeShaderBatch, ShaderBindingKind as B, ShaderPipeline, ShaderResource,
+    ShaderResourceKind as R, ShaderTextureFormat as F,
 };
 
 type Color = [f32; 3];

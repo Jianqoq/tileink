@@ -1,9 +1,12 @@
 //! Reconstruct attributes at the primary hit. No additional traversal or
 //! implicit derivatives across different triangles, instances, or silhouettes.
-use super::{QueryView, Result, SamplingDevice, invalid};
+use crate::scene3d::{
+    passes::{Result, dispatch, invalid},
+    sampling::{SamplingDevice, program, resident, scene::Layout},
+};
 use crate::{NativeShaderBatch, NativeShaderResource as Res, NativeTexture, ShaderPipeline};
 
-pub(super) struct Surfaces {
+pub(in crate::native::scene3d) struct Surfaces {
     pub image: NativeTexture,
     kernels: [Option<(u32, ShaderPipeline)>; 2],
 }
@@ -17,7 +20,7 @@ impl Surfaces {
             return Err(invalid("surface atlas too large"));
         }
         Ok(Self {
-            image: super::super::resident::texture(d, size.map(|x| x * tiles))?,
+            image: resident::texture(d, size.map(|x| x * tiles))?,
             kernels: [None, None],
         })
     }
@@ -25,13 +28,13 @@ impl Surfaces {
         &mut self,
         b: &mut NativeShaderBatch,
         size: [u32; 2],
-        scene: &QueryView,
+        layout: Layout,
+        extended: bool,
         inputs: &[Res],
     ) -> Result<()> {
-        let layout = scene.descriptors();
-        let cached = &mut self.kernels[usize::from(scene.extended)];
+        let cached = &mut self.kernels[usize::from(extended)];
         if cached.as_ref().is_none_or(|(m, _)| *m < layout.meshes) {
-            let mut code = super::super::resident::prelude(concat!(
+            let mut code = resident::prelude(concat!(
                 "\n// TI_SCENE_FUNCTIONS\n",
                 include_str!("../../../../shaders/sampling/scene/packing.hlsli"),
                 include_str!("../../../../shaders/sampling/scene/weights.hlsli"),
@@ -43,10 +46,10 @@ impl Surfaces {
             }
             // Eliminate tangent, color and auxiliary UV loads only if every
             // mesh has the basic layout. Mixed scenes still branch per hit.
-            if !scene.extended {
+            if !extended {
                 code.insert_str(0, "#define TI_BASIC_VERTEX 1\n");
             }
-            let kernel = super::super::program::indexed_kernel(
+            let kernel = program::indexed_kernel(
                 size,
                 &["raw_data", "visibility", "mesh_buffers", "objects"],
                 &code,
@@ -58,7 +61,8 @@ impl Surfaces {
         }
         let mut args = inputs.to_vec();
         args.push(b.overwrite_texture(&self.image)?);
-        b.record(
+        dispatch(
+            b,
             &cached
                 .as_ref()
                 .ok_or_else(|| invalid("missing surface pipeline"))?

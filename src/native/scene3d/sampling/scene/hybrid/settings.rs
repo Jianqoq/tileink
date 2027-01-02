@@ -322,7 +322,7 @@ impl Default for Settings {
     }
 }
 impl Denoiser {
-    pub(super) const fn requests_nrd(self) -> bool {
+    pub(in crate::native::scene3d) const fn requests_nrd(self) -> bool {
         !matches!(self, Self::Off)
     }
 }
