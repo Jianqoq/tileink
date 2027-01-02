@@ -189,10 +189,16 @@ impl Object {
         }
         if let Some(map) = self.map {
             let slot = match map.kind {
+                TextureKind::Base => pbr::Slot::Base,
                 TextureKind::Emissive => pbr::Slot::Emissive,
                 TextureKind::Normal => pbr::Slot::Normal,
             };
-            mat.maps[slot as usize] = Some(linear_map(map.image, AddressMode::Clamp));
+            let mut sample = linear_map(map.image, AddressMode::Clamp);
+            if matches!(map.kind, TextureKind::Base) {
+                sample.nearest = true;
+                sample.minification = pbr::Minification::Nearest;
+            }
+            mat.maps[slot as usize] = Some(sample);
         }
         mat
     }
@@ -334,10 +340,15 @@ fn case_atlas(
     if cfg!(feature = "quality-hybrid")
         && let Some(path) = case.point_path
     {
-        // A shared white point atlas activates the host material hooks while
-        // preserving the material responses in the Cycles reference.
-        let image = ctx.create_texture(1, 1)?;
-        image.upload_rgba8(vec![255; 4])?.wait()?;
+        // Use one shared point atlas as a host would. Untextured fixtures
+        // use a single white texel so their reference material is unchanged.
+        let (size, rgba) = match case.textures.as_slice() {
+            [] => ([1, 1], vec![255; 4]),
+            [texture] => (texture.size, bytemuck::cast_slice(&texture.rgba).to_vec()),
+            _ => return Err("Point path fixtures support one atlas".into()),
+        };
+        let image = ctx.create_texture(size[0], size[1])?;
+        image.upload_rgba8(rgba)?.wait()?;
         let mut atlas = pbr::Atlas::from_gpu_layers(&image, 1)?;
         atlas.set_point_path_base_program(pbr::PointPathShader {
             emission: None,

@@ -220,6 +220,7 @@ impl HdrSpot {
 #[derive(Serialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum TextureKind {
+    Base,
     Emissive,
     Normal,
 }
@@ -1237,6 +1238,16 @@ fn nested_water(out: &mut Vec<Case>) {
     out.push(s);
 }
 
+const PASSTHROUGH_POINT_PATH: &str = "
+    uint ti_program_camera() { return 0u; }
+    uint ti_program_cross(uint id, uint row, bool front) { return id; }
+    void ti_program_segment(uint id, bool primary, float3 origin, float3 direction,
+        float distance, uint2 pixel, uint index, inout float3 beta, inout float3 light) {}
+    float3 ti_program_sky(float3 direction, float3 base) { return base; }
+    void ti_program_surface(float3 position, float2 uv, float4 tangent,
+        uint row, inout float4 m[16]) {}
+";
+
 fn glass_optics(out: &mut Vec<Case>) {
     let mut s = Case::new("glass_dark_rough_receiver");
     s.eye = [0., -0.6, 4.8];
@@ -1331,17 +1342,7 @@ fn glass_optics(out: &mut Vec<Case>) {
 
     let mut s = Case::new("glass_refracted_receiver_motion");
     s.travel = 0.65;
-    s.point_path = Some(
-        "
-        uint ti_program_camera() { return 0u; }
-        uint ti_program_cross(uint id, uint row, bool front) { return id; }
-        void ti_program_segment(uint id, bool primary, float3 origin, float3 direction,
-            float distance, uint2 pixel, uint index, inout float3 beta, inout float3 light) {}
-        float3 ti_program_sky(float3 direction, float3 base) { return base; }
-        void ti_program_surface(float3 position, float2 uv, float4 tangent,
-            uint row, inout float4 m[16]) {}
-        ",
-    );
+    s.point_path = Some(PASSTHROUGH_POINT_PATH);
     s.sky = [0.07, 0.09, 0.12];
     s.add(
         quad(vec3(0., 0., 1.), 4.1 * X, 2.75 * Y),
@@ -1358,6 +1359,51 @@ fn glass_optics(out: &mut Vec<Case>) {
         Emit,
         0.,
     );
+    out.push(s);
+
+    let mut s = Case::new("glass_receiver_point_texture");
+    s.eye = [0., 0., 4.8];
+    s.shift = 0.12;
+    s.sky = [0.12; 3];
+    s.point_path = Some(PASSTHROUGH_POINT_PATH);
+    let colors = [
+        [213, 34, 30, 255],
+        [26, 53, 196, 255],
+        [35, 157, 54, 255],
+        [226, 171, 36, 255],
+        [35, 30, 28, 255],
+    ];
+    let mut rgba = Vec::new();
+    for y in 0..32 {
+        for x in 0..128 {
+            let color = if x == 0 {
+                [255; 4]
+            } else if y % 16 == 0 {
+                colors[4]
+            } else {
+                colors[((x / 3) + (y / 16)) % colors.len()]
+            };
+            rgba.push(color);
+        }
+    }
+    s.textures.push(FixtureTexture {
+        size: [128, 32],
+        rgba,
+    });
+    let mut glass = quad(vec3(-0.76, 0., 1.65), 1.65 * X, 2.32 * Y);
+    glass.texcoords.fill([0.5 / 128., 0.5 / 32.]);
+    s.add(glass, [1.; 3], Kind::OpenGlass, 0.04);
+    s.add(
+        quad(vec3(0., 0., -1.1), 4.8 * X, 2.4 * Y),
+        [1.; 3],
+        Kind::Dielectric,
+        0.85,
+    );
+    s.objects[1].map = Some(FixtureMap {
+        image: 0,
+        kind: TextureKind::Base,
+    });
+    s.point([0.55, 0.7, 0.3], [8., 7., 6.]);
     out.push(s);
 
     let mut s = Case::new("glass_open_diffuse_bounce");

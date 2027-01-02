@@ -135,17 +135,19 @@ def material(item, texture):
         if kind in ("solid", "water", "absorb", "openglass"):
             bsdf.inputs["IOR"].default_value = 1.333 if kind == "water" else 1.5
     if texture is not None:
+        texture_kind = item["map"]["kind"]
         sample = make("ShaderNodeTexImage")
         sample.image = texture
-        sample.interpolation = "Linear"
+        sample.interpolation = "Closest" if texture_kind == "base" else "Linear"
         sample.extension = "EXTEND"
-        if item["map"]["kind"] == "emissive":
+        if texture_kind in ("base", "emissive"):
             # D69. Emissive RGB supplies both visible radiance and illumination.
             mul = make("ShaderNodeVectorMath")
             mul.operation = "MULTIPLY"
             mul.inputs[1].default_value = rgb
             links.new(sample.outputs["Color"], mul.inputs[0])
-            links.new(mul.outputs["Vector"], bsdf.inputs["Color"])
+            target = "Base Color" if texture_kind == "base" and kind == "dielectric" else "Color"
+            links.new(mul.outputs["Vector"], bsdf.inputs[target])
         else:
             normal = make("ShaderNodeNormalMap")
             links.new(sample.outputs["Color"], normal.inputs["Color"])
@@ -258,9 +260,9 @@ def populate(scene, data):
                                               float_buffer=True)
                 texture.colorspace_settings.name = "Non-Color"
                 pixels = np.asarray(source["rgba"], dtype=np.float32) / 255
-                if kind == "emissive":
+                if kind in ("base", "emissive"):
                     rgb = pixels[:, :3]
-                    # D62 and D69. Decode only emissive RGB, not normal vectors.
+                    # D62 and D69. Decode colors, not normal vectors.
                     rgb[:] = np.where(rgb <= .04045, rgb / 12.92,
                                       ((rgb + .055) / 1.055) ** 2.4)
                 texture.pixels.foreach_set(pixels.ravel())

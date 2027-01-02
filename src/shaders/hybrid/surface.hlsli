@@ -1,18 +1,18 @@
-HySurface hy_decode(inout TiHit hit,float3 v,bool primary,float diameter) {
+HySurface hy_decode(inout TiHit hit,float3 v,bool primary,float diameter,inout TiFootprint footprint) {
     HySurface m=(HySurface)0;
     if (hit.t<0) return m;
     float4 s[16],uv;
     float3 derivatives[2];
-    TiFootprint footprint=(TiFootprint)0;
     if(primary) footprint=ti_camera_frame(hit.position,v,hit.normal);
 #if TI_RESOLVE_AT_MATERIAL
     // Recover position and the geometric normal from the same posed
     // vertices used for shading. Later bounces consume the updated hit.
-    float3 departure;
-    if(!ti_path_material(hit,v,diameter,footprint,derivatives,s,uv,departure,!primary)) return m;
+    bool rebuild=!primary;
 #else
-    if(!ti_path_material(hit,v,diameter,footprint,derivatives,s,uv)) return m;
+    const bool rebuild=false;
 #endif
+    float3 departure;
+    if(!ti_path_material(hit,v,diameter,footprint,derivatives,s,uv,departure,rebuild)) return m;
     m.g=hit.normal;
     m.n=hy_unit(s[12].xyz,m.g);
     if(dot(m.n,m.g)<0)m.n=-m.n;
@@ -33,6 +33,10 @@ HySurface hy_decode(inout TiHit hit,float3 v,bool primary,float diameter) {
     m.slot=float(hit.obj);
     m.boundary=uint(s[14].z>0) | (uint(s[8].w>0)<<1u) | ((uint(s[1].w)&16u)>>2u);
     return m;
+}
+HySurface hy_decode(inout TiHit hit,float3 v,bool primary,float diameter) {
+    TiFootprint footprint=(TiFootprint)0;
+    return hy_decode(hit,v,primary,diameter,footprint);
 }
 #if HY_GBUFFER
 // D111. An object can stay in view while rotating through a different

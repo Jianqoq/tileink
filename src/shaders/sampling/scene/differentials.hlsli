@@ -2,6 +2,10 @@
 // denotes a non-specular scattering event; use its widening cone instead.
 struct TiFootprint {
     float3 dx,dy,vx,vy;
+#if HY_REAR_TRANSMISSION && TI_POINT_COLOR
+    float3 receiverRay,receiverOriginDelta;
+    float4 receiverUv;
+#endif
 };
 float4 ti_unproject(float4 v){
     return float4(dot(asfloat(TI_RAW(7)),v),dot(asfloat(TI_RAW(8)),v),

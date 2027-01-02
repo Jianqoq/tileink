@@ -143,6 +143,20 @@ void ti_attributes(float4 id,float3 g,uint2 p,float3 view,float diameter,out flo
 #endif
     n=safe_unit(raw_n,g);
     float3 plane=cross(e,f);
+#if HY_REAR_TRANSMISSION && TI_POINT_COLOR
+    footprint.receiverUv=0;
+    if(any(footprint.receiverRay!=0) && dot(footprint.receiverRay,g)<-1e-5f){
+        float3 offset=footprint.receiverOriginDelta+hit.t*(footprint.receiverRay+view);
+        float3 delta=ti_on_plane(offset,footprint.receiverRay,g);
+        float2 b=id.zw+float2(dot(cross(delta,f),plane),dot(cross(e,delta),plane))/max(dot(plane,plane),1e-30f);
+        // Use a material guide only where the central ray projects onto the
+        // sampled triangle. Keep adjacent faces and their visibility intact.
+        if(all(b>=0) && b.x+b.y<=1){
+            float2 center=uv[0].xy+b.x*(uv[1].xy-uv[0].xy)+b.y*(uv[2].xy-uv[0].xy);
+            footprint.receiverUv=float4(result[3].xy,center);
+        }
+    }
+#endif
 #ifdef TI_PATH_SURFACE
 #if TI_SOLID_LAUNCH_BOUND
     hit.launch_interior=ti_solid_launch_interior(hit.position,w,e,f,plane);

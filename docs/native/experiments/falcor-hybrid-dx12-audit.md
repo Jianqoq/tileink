@@ -262,3 +262,20 @@ Tileink 的光学着色在反射光路已负责网格灯和天空时，原有 `h
 有窗主光学两轮均多 0.067–0.078 ms，空窗整帧也回退。各工况的线性末帧和四张连续显示帧分别逐字节相同，显存仍为 1775 MiB。候选未进入渲染器，原始结果在 `falcor-goal-optimize/optics-direct-zero-lobe`。重复帧按散列核对后清理，计时和校验清单保留。未测计数器，无法区分控制流、寄存器和实际分支触发率对回退的贡献。
 
 编译了允许不用灯池的首段命中复用候选 `optics-direct-replay-first-hit` 后，核对回放使用地形材质表，两种有折射率的材质均标记为开放界面。Tileink 只在材质表含闭合体积时为此光学派发启用 `HY_ENCLOSED`。它是候选所需的 `HY_SPLIT_GLASS` 前提，因此这版在灯桥镇也不会运行。没有开始计时。灯桥镇的实际开销应继续从开放界面的原路径及其命中后的有效选灯、阴影和漫射续追查起。 [光学派发类型](../../../src/native/scene3d/sampling/scene/hybrid/frame.rs) · [分叉条件](../../../src/shaders/hybrid/optics.hlsli)
+
+## 折射底色引导与纹理颗粒
+
+沿用 `4e944f8aa` 加已验证的窗后阴影可见性优化、RTX 4090／621.47、DX12 Agility 620、自动 DXC 1.8.2502.8。原生 1920 × 1080、固定曝光、两次 ReSTIR GI 漫射反弹、六次光学事件、粗糙度上限 0.80，开启 NRD，关闭抗锯齿和自动画质。各轮 73 帧预热、120 帧计时。采样结束后，用左书架的 `[298,537) × [618,785)` 裁区独立抓 12 帧。参照 Alexey Panteleev（NVIDIA，2020）的折射主表面替换，以及 Bokšanský、Crassin、Akenine-Möller（2021）的折射纹理足迹。NRD 4.18 的资料约束信号拆分。PBRT 第四版的图像贴图和 Pharr 等（2024）的着色后纹理滤波解释为什么仅滤底色会改变结果。Tileink 独立实现以下引导，未调用额外光线查询，未更改采样、遮挡、玻璃前反射或 NRD 参数。 [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/) · [折射光线锥](https://research.nvidia.com/publication/2021-08_refraction-ray-cones-texture-level-detail) · [NRD 4.18](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#material-demodulation) · [PBRT 图像贴图](https://pbr-book.org/4ed/Textures_and_Materials/Image_Texture#ImageMapFiltering) · [Pharr 等](https://research.nvidia.com/labs/rtr/publication/pharr2024stochtex/)
+
+窗前的随机反射和穿过玻璃的实际折射保持同一采样。点纹理窗后重建另外解析传播折射中心方向，只借用已命中的各玻璃面继续传播。中心线投影落在真实接收三角形时，从同一三角形的对应纹素计算底色引导；着色仍用原随机命中并将原采样辐亮度除以该引导，然后由原合成乘回。中心线落到三角形外或实际发生内部反射时回退到原有底色。重建仍有近似，灯桥镇裁区的平均显示亮度上升约 5 个 8 位亮度级。相隔 8 像素的平均 RGB 通道差为 22.71 → 26.39，书脊可辨。代码未将折射当做理想透明，也未开启新滤波器。 [后接收面源码](../../../src/shaders/hybrid/transmission_receivers.hlsli)
+
+| 有窗候选 | GPU 平均 ms，两轮 | GPU P95 ms，两轮 | 窗后派发平均 ms，两轮 | 书架 12 帧相邻亮度差，平均 / P95 |
+| --- | ---: | ---: | ---: | ---: |
+| 原逐帧底色 | 11.6730 / 11.5390 | 12.2573 / 12.0750 | 4.3840 / 4.3377 | 8.73 / 54.50 |
+| 折射中心底色 | 11.7110 / 11.8524 | 12.3095 / 12.3525 | 4.5246 / 4.5524 | 1.68 / 3.58–3.71 |
+| 覆盖过滤 | 11.8765 / 11.9002 | 12.3689 / 12.3996 | 4.5707 / 4.6070 | 7.60 / 32.84 |
+| 省首个面投影及一次等价向量项 | 11.7639 / 11.9281 | 12.3505 / 12.6126 | 4.5312 / 4.6235 | 1.68 / 3.66 |
+
+中心底色的显存读回 2016–2017 MiB，原档 2017 MiB。空窗单次复测 6.5451／6.8516 → 6.6469／7.0011 ms，空窗画面仍有外侧玻璃。覆盖版第一轮误以发光强度为零作为过滤条件，默认强度为 1 使书架未启用，结果 8.73；按实际发光颜色修正条件后如表。仅允许首面开放界面投影的候选仍为 8.73。扩展到同一个三角形的 UV 包围盒外推只能把残余降到 1.47，且缺少相邻几何证明，因此未采用。计算简化相对中心底色的交错复测（11.7511 和 11.7074 ms）没有收益。前两项计时的台阶与变体无关的部分未做硬件计数，不将差值外推到其他显卡。残差诊断显示，约 6.0% 的相邻像素对有至少一帧没通过中心投影，其亮度差占总残差约 64%。投影两帧均有效时平均变化 0.64 级，仍包含光照和折射边缘变化。现有测量不支持 99% 的书架颗粒降幅。原始计时和诊断在 `F:/tileink-lantern-review-20270102/rear-coverage-20270102`。
+
+新增 `glass_receiver_point_texture`，一半色条隔着清玻璃、一半敞开，沿水平相机轨迹推进。Blender 5.3.1 / OptiX / OIDN 在 RTX 4090 烘焙一次 1920 × 1080、8192 SPP 参考。DX12 和 Vulkan 各跑修前、修后，以及 `glass_refracted_receiver_motion`、`glass_transmission_receiver_layers`。相邻旧场景在各自后端的修前和修后 PNG 逐像素一致。新场景条纹边缘在玻璃后更稳定，固定 Cycles 参考仍复用。 [3D 快照](../../../tests/transport_quality/glass_receiver_point_texture)

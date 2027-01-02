@@ -82,8 +82,22 @@ void hy_shade_transmission_receiver(uint2 p,HySurface pane,uint rearPixels) {
     float3x3 rotation=float3x3(1,0,0,0,1,0,0,0,1),priorRotation=rotation;
     float3 offset=0,priorOffset=0;
     bool planesValid=true,turned=false;
+#if TI_POINT_COLOR
+    // Refraction ray cones describe which texels the optical path spans.
+    // For NRD's material factor, also carry the center through the sampled
+    // planes. This uses the real hit sequence without another ray query.
+    TiFootprint materialGuide=(TiFootprint)0;
+    float3 guidePos=anchor,guideDir=ray;
+#endif
     [loop]for(uint event=0u;;event++) {
         if(event>=HY_OPTICAL_BOUNCES || dot(v,m.g)<=0)return;
+#if TI_POINT_COLOR
+        if(any(guideDir!=0)){
+            float nd=dot(guideDir,m.g);
+            if(nd<-1e-5f)guidePos+=guideDir*(dot(start-guidePos,m.g)/nd);
+            else guideDir=0;
+        }
+#endif
         float eta=1;
         bool through=true;
         if((m.boundary&2u)!=0u) {
@@ -122,6 +136,12 @@ void hy_shade_transmission_receiver(uint2 p,HySurface pane,uint rearPixels) {
                 if(charge>remaining)return;
                 remaining-=charge;
                 float3 outDir=refract(-v,micro,eta);
+#if TI_POINT_COLOR
+                if(any(guideDir!=0)){
+                    float3 central=refract(guideDir,m.n,eta);
+                    guideDir=dot(central,m.g)<0?normalize(central):0;
+                }
+#endif
                 if(f>=1 || dot(outDir,m.g)>=0)return;
                 start=ti_scatter_origin(from,true,true,v,media.depth>0u);
                 if(!ti_cross(media,edge,id.x))return;
@@ -155,7 +175,13 @@ void hy_shade_transmission_receiver(uint2 p,HySurface pane,uint rearPixels) {
         if((m.boundary&6u)==6u)ior=rcp(eta);
         apparent+=hit.t/ior;
         cone=ti_advance_cone(cone,hit.t,m.rough*m.rough,eta);
+#if TI_POINT_COLOR
+        materialGuide.receiverRay=bent && !turned?guideDir:0;
+        materialGuide.receiverOriginDelta=guidePos-start;
+        m=hy_decode(hit,v,false,cone.x,materialGuide);
+#else
         m=hy_decode(hit,v,false,cone.x);
+#endif
         if(any(m.emission>0) || m.transmit==0 || !hy_rear_candidate(m))break;
         start=hit.position;
         from=hit;
@@ -246,6 +272,24 @@ void hy_shade_transmission_receiver(uint2 p,HySurface pane,uint rearPixels) {
     // PSR (D1, D81): modulate the filtered radiance with the receiver
     // response. Include its reflected highlights here so only the pane's
     // front reflection uses the original specular guides.
+#if TI_POINT_COLOR
+    if(m.metal==0 && any(materialGuide.receiverUv.xy!=materialGuide.receiverUv.zw)){
+        uint w,h;
+        path_maps[0].GetDimensions(w,h);
+        float2 size=float2(w,h);
+        int2 sampled=clamp(int2(floor(materialGuide.receiverUv.xy*size)),0,int2(w,h)-1);
+        int2 stable=clamp(int2(floor(materialGuide.receiverUv.zw*size)),0,int2(w,h)-1);
+        if(any(sampled!=stable)){
+            float3 from=decode_srgb(path_maps[0].Load(int3(sampled,0)).rgb);
+            float3 to=decode_srgb(path_maps[0].Load(int3(stable,0)).rgb);
+            // This factor only conditions reconstruction. Dividing and
+            // multiplying by it leaves the sampled transport in the NRD
+            // signal, even where the sampled texel has a zero channel.
+            float3 stableAlbedo=lerp(to,albedo*to/max(from,1e-5f),float3(from>1e-5f));
+            q=uint3(saturate(beta*stableAlbedo)*255+0.5f);
+        }
+    }
+#endif
     q=max(q,1u);
     uint packed=q.x|(q.y<<8u)|(q.z<<16u);
     float3 response=float3(q)*(1.f/255.f);
