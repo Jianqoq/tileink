@@ -353,3 +353,28 @@ Falcor 9.0 本地混合原型在 `FinalShading.cs.slang` 的 `hybridOpticalLobe`
 窗后两段计时合计少 0.250 ms，整帧平均少 0.238 ms，GPU FPS 107.6 → 110.4，显存均为 2145 MiB。有窗／空窗末帧 RGB8 平均绝对通道差 0.0058／0.0063 级，P99 均为 0。有窗线性 RGB 均值 0.368539 → 0.368538。未测硬件计数器，不能将差值在矩阵与材质行两个特化之间分账。报告、隔离源码和末帧读回在 `F:/tileink-lantern-review-20270102/guided-reflection-20270102`。
 
 清除隔离试验的开关及独立反射派发后，正式候选同一有窗工况复跑为平均／P95 9.0741／9.1228 ms，设备报告 2146 MiB。正式候选和测试基线的整图 RGB8 平均通道差 0.0051 级，P99 为 0。Release Clippy 保留 22 条既有警告，DXIL 与 SPIR-V 接收面着色器编译检查通过。以已推送 128 MiB 版为对照，DX12 NRD + DLAA 的 `glass_open_diffuse_bounce`、`glass_refracted_receiver_motion` 和 `glass_transmission_receiver_layers` 三张快照逐字节一致，继续使用各场景的 Cycles 参考。Vulkan 运行时沿用原特化资格，本轮未重新计时或输出 Vulkan 快照。
+
+## 白墙方块和镜中叶片投影
+
+DX12 Agility 620、RTX 4090、1920 × 1080、ReSTIR GI、快照默认机位和光学事件上限 6。以 `57ce6f163` 为基线，反射排队优化前后的两张 NRD + DLAA PNG 分别逐字节一致。与原 Cycles 8192 SPP 对照，白墙的反弹光有矩形台阶，镜中叶片在背板上的投影消失。快照测试验证出图和功能启用，未验证这两处画质。关闭重建时镜中有投影，白墙的窗后反弹光有明显方差；仅启用 DLAA 没有两处异常；仅启用 NRD 已复现两处。OMM 和普通 Alpha 裁切输出都保留叶片孔洞，同样复现阴影丢失。首次诊断漏设 RTXDI Include、随后使用了不能激活 NRD 的旧桥，两个测试按报告失败。重跑使用本机 RTXDI 头文件与 ABI 7 桥。
+
+保留 NRD + DLAA，仅在隔离版本绕过 `hy_follow_one` 里将接收面的直射辐照度和间接光写入世界空间格子并回读平均的分支。镜中叶片的背板投影恢复，说明点灯的逐点可见性在送进 REBLUR 前已被格子平均。窗后白墙的矩形消失，但同侧的红色反弹也几乎全黑。这个单方向光场景不启动漫射 NRD，因而没有后接收面分流；原始路径的逐点漫射续追又受 `HY_REUSE_SLOTS==0` 限制。NRD 模式仍分配格子时，只跳过写入会让这个场景失去窗后反弹路径。试验已还原，未改生产逻辑或测性能。图及日志在 `F:/tileink-lantern-review-20270102/optical-lobes-20270102`。依据 NVIDIA RTX 团队 NRD 4.18 的输入协议与 Alexey Panteleev（NVIDIA，2020）的主表面替换，区分接收点着色、引导和滤波。 [NRD 4.18](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#interaction-with-primary-surface-replacements-psrs) · [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/)
+
+### 保留逐点可见性和窗后漫射
+
+光学接收面的亮度输入仍包含原有的直接照明估计。请求用于格子复用的单位反射率辐照度时，排除半径为零的主方向灯，以及光源采样密度为零的点灯等离散光源。它们的阴影可见性在各自原始接收点上保留。天空、面光和原有的间接光统计继续复用，光源提议、权重、可见性查询与随机尺寸沿用。通过开放折射界面并在 NRD 接收面分流之外到达漫射接收点时，使用已有的逐点漫射续追。这个分支按实际光路选择，与场景是否分配格子无关。参考 Pharr、Jakob、Humphreys（2023）对表面顶点直接光和续追估计的分解，及 NVIDIA 的实际接收点着色约定，沿用 Tileink 已有估计器。 [PBRT 4e](https://pbr-book.org/4ed/Light_Transport_I_Surface_Reflection/A_Better_Path_Tracer) · [NRD 4.18](https://github.com/NVIDIA-RTX/NRD/blob/v4.18.0/README.md#interaction-with-primary-surface-replacements-psrs) · [Panteleev](https://developer.nvidia.com/blog/rendering-perfect-reflections-and-refractions-in-path-traced-games/)
+
+在 DX12 与 Vulkan 的 NRD + DLAA 快照里，白墙的矩形台阶消失，红色间接光保留，镜中背板的阴影恢复。两端都实际使用 32 个 OMM 三角形。与固定的 Cycles 8192 SPP 参考相比，DX12 全图 RGB8 平均绝对通道差由 3.6702 降至 2.8995（白墙），由 5.0853 降至 1.8578（叶片）。Vulkan 分别为 3.6775 → 2.8995 和 5.0855 → 1.8579。白墙仍能看到弱颗粒和亮度差。参考图沿用已有文件。
+
+在独立低层测试中启用 NRD 路径，用 SDK 的分屏模式检查滤波前的亮度。修复前，同一格子里的镜中亮区和阴影都为 0.53027，窗后靠近和远离红地板的白墙采样都为 0.19323，两项均失败。使用修复后，DX12 和 Vulkan 的两条测试均通过，原有 DX12 镜面辐照度复用的均值与方差测试也通过。Release 格式检查与 Clippy 通过。Clippy 保留 22 条库警告和一条测试模块位置警告，均来自未修改的代码。首轮运行将物理显卡筛选误填为 `1`，初始化失败，移除筛选后重跑。
+
+相邻的 `vitrine_clear` 与 `glass_refracted_receiver_motion` 在 DX12 同配置前后 PNG 分别逐字节一致。Vulkan 重跑了两例，并检查了与 Cycles 的对照。`glass_open_diffuse_bounce` 和 `omm_leaf_reflection` 的双后端结果随用例保存，叶片同时保存普通 Alpha 裁切对照。
+
+灯桥镇有窗回放沿用 1080p、ReSTIR DI 五候选、ReSTIR GI 两段、最多六次光学事件、反射粗糙度上限 0.80、128 MiB、漫射和镜面 REBLUR。关闭 AA 和自适应画质。两版采用相同的本地反射排队优化作为共用基线，实际加载 DX12 Agility 620，分别指定 DXC 1.8.2502 与续追编译器 1.9.2609。RTX 4090 上每轮预热 73 帧，计时 120 帧，第二轮倒序。
+
+| 灯桥镇 DX12 | GPU 平均／P95 ms，第一轮 | GPU 平均／P95 ms，反序 | 主光学平均 ms，两轮 |
+| --- | ---: | ---: | ---: |
+| 修复前 | 9.5017／9.9369 | 9.3388／9.6829 | 2.6466／2.6304 |
+| 修复后 | 9.7637／10.2113 | 10.1824／10.7633 | 2.9458／3.1117 |
+
+两轮 GPU 平均 9.4203 → 9.9731 ms，约 106.2 → 100.3 GPU FPS，两轮 P95 的均值 9.8099 → 10.4873 ms。单轮增量 0.26–0.84 ms，其中主光学阶段增加 0.30–0.48 ms。恢复逐点续追的工作量与未进入接收面分流的像素有关，本轮未计射线条数。两版显存均为 2145 MiB。显示末帧 RGB8 平均绝对通道差为 0.1034 和 0.1153 级，P99 都是 2 级。Vulkan 验证画质，未测帧时。计时表和原始画面在 `F:/tileink-lantern-review-20270102/optical-lobes-20270102` 的 `receiver-town-*` 路径。

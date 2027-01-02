@@ -3085,6 +3085,215 @@ fn hybrid_mirror_reuse_reduces_noise_and_forgets_previous_illumination() -> Resu
     Ok(())
 }
 
+/// Both patches of the reflected wall land in the same irradiance cell.
+/// A point light reaches one patch and a secondary-only panel blocks the other.
+#[test]
+fn hybrid_optical_receivers_preserve_reflected_point_shadows() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::CameraOnly,
+            roughness: 0.,
+            metallic: 1.,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            ..matte()
+        },
+        pbr::Material {
+            ray_visibility: pbr::RayVisibility::Secondary,
+            color: [0., 0., 0., 1.],
+            ..matte()
+        },
+    ];
+    let models = [
+        Mat4::IDENTITY,
+        Mat4::from_translation(Vec3::Z),
+        Mat4::from_translation(Vec3::new(0.52, 0., 0.6))
+            * Mat4::from_scale(Vec3::new(0.0175, 0.15, 1.)),
+    ];
+    let instances: [_; 3] = std::array::from_fn(|material| pbr::Instance {
+        geometry: &chain,
+        material,
+        motion_id: 1 + material as u64,
+        model: models[material],
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let lamps = [Light::new(
+        LightKind::Point {
+            position: [1.25, 0., 0.2],
+        },
+        [8.; 3],
+    )];
+    let view = View {
+        vertical_fov: 0.18,
+        ..View::default()
+    };
+    let target = ctx.create_texture(96, 80)?;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let config = Settings {
+            intersection,
+            orca_sharc: Some(OrcaSharc::default()),
+            specular: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            filters: optical_input_filters(),
+            ..direct_only()
+        };
+        renderer
+            .render(&scene, &target, view, config, &lamps)?
+            .wait()?;
+        if !optical_input_active(&renderer) {
+            continue;
+        }
+        let image = dev.read_f32(renderer.linear().unwrap())?;
+        let shadow = optical_patch_mean(&image, 22..32);
+        let lit = optical_patch_mean(&image, 64..74);
+        assert!(
+            lit > 0.1 && shadow < lit * 0.1,
+            "{intersection:?} reflected point light, shadow {shadow}, lit {lit}"
+        );
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+/// A finite floor patch illuminates one side of a white wall through a single
+/// oriented interface. A wall cell cannot represent the two receivers.
+#[test]
+fn hybrid_optical_receivers_keep_local_bounce_behind_open_glass() -> Result<()> {
+    let ctx = graphics::context()?;
+    let dev = SamplingDevice::new(&ctx);
+    let (atlas, ready) = pbr::Atlas::upload(&ctx, [])?;
+    ready.wait()?;
+    let mesh = Mesh::with_software_queries(&ctx, &vertices(), QUAD, None)?;
+    let chain = LodChain::new(&mesh);
+    let materials = [
+        pbr::Material {
+            transmission: 1.,
+            thickness: 1.,
+            open_interface: true,
+            roughness: 0.04,
+            specular: 1.,
+            ..matte()
+        },
+        matte(),
+        pbr::Material {
+            color: [0.9, 0., 0., 1.],
+            ..matte()
+        },
+    ];
+    let models = [
+        Mat4::from_translation(0.75 * Vec3::Z),
+        Mat4::IDENTITY,
+        Mat4::from_translation(Vec3::new(-0.43, -0.32, 0.39))
+            * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2)
+            * Mat4::from_scale(Vec3::new(0.075, 0.0675, 1.)),
+    ];
+    let instances: [_; 3] = std::array::from_fn(|material| pbr::Instance {
+        geometry: &chain,
+        material,
+        motion_id: 1 + material as u64,
+        model: models[material],
+    });
+    let scene = pbr::Scene {
+        atlas: &atlas,
+        materials: &materials,
+        instances: &instances,
+        msaa: Msaa::Off,
+        max_error_pixels: 0.,
+        max_transparent_layers: 1,
+    };
+    let lamps = [Light::new(
+        LightKind::Directional {
+            direction: [0., -1., 0.],
+        },
+        [12.; 3],
+    )];
+    let view = View {
+        vertical_fov: 0.32,
+        ..View::default()
+    };
+    let target = ctx.create_texture(96, 80)?;
+    for intersection in modes(&dev) {
+        let mut renderer = Renderer::new(&ctx);
+        let config = Settings {
+            intersection,
+            orca_sharc: Some(OrcaSharc::default()),
+            specular: Denoiser::Nrd,
+            reflections: Some(Reflections {
+                screen_steps: 0,
+                ..Default::default()
+            }),
+            filters: optical_input_filters(),
+            ..direct_only()
+        };
+        let mut near = 0.;
+        let mut far = 0.;
+        for _ in 0..24 {
+            renderer
+                .render(&scene, &target, view, config, &lamps)?
+                .wait()?;
+            if !optical_input_active(&renderer) {
+                break;
+            }
+            let image = dev.read_f32(renderer.linear().unwrap())?;
+            near += optical_patch_mean(&image, 13..23);
+            far += optical_patch_mean(&image, 73..83);
+        }
+        if optical_input_active(&renderer) {
+            assert!(
+                near / 24. > 0.03 && near > 2. * far,
+                "{intersection:?} open-interface bounce, near {}, far {}",
+                near / 24.,
+                far / 24.
+            );
+        }
+    }
+    ctx.check_validation()?;
+    Ok(())
+}
+
+fn optical_input_filters() -> FilterSettings {
+    let mut filters = FilterSettings::default();
+    filters.nrd.common.split_screen = 1.;
+    filters
+}
+
+fn optical_input_active(renderer: &Renderer) -> bool {
+    let active = renderer.report().unwrap().specular == Denoiser::Nrd;
+    if std::env::var("TILEINK_REQUIRE_NRD_CONTROLS").as_deref() == Ok("1") {
+        assert!(active);
+    }
+    active
+}
+
+fn optical_patch_mean(image: &[[f32; 4]], columns: std::ops::Range<usize>) -> f32 {
+    let rows = &image.as_chunks::<96>().0[35..45];
+    let sum: f32 = rows
+        .iter()
+        .flat_map(|row| &row[columns.clone()])
+        .map(|pixel| pixel[0])
+        .sum();
+    sum / (rows.len() * columns.len()) as f32
+}
+
 /// Three sources use a receiver-independent proposal. A mostly uniform
 /// panorama has a known integral on a white Lambertian surface. The odd
 /// border uses private draws while full groups use shared draws.

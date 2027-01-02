@@ -110,7 +110,7 @@ Rust 向 [Cycles 脚本](../../scripts/blender/bake_transport.py)传相同顶点
 | glass_replay_hdr | 两层闭合玻璃、HDR 环境和三盏灯，检查多级玻璃分支重放及灯光采样 |
 | glass_refracted_receiver_motion | 相机前移经过单界面清玻璃，检查玻璃后两种深度的明暗交界及前表面的灯带反射。混合光追启用一个保持原材质响应的点材质程序，复现宿主的材质接入路径 |
 | glass_receiver_point_texture | 横移经过半幅清玻璃，比较窗内与空窗的高反差点采样色条。连续帧检查折射底色颗粒，固定 Cycles 参考检查纹素边缘和窗缘 |
-| glass_open_diffuse_bounce | 同一面白墙一半隔着有朝向的两面清玻璃。关闭 NRD 时，观察红地板反弹到白墙的照明是否在窗缘消失 |
+| glass_open_diffuse_bounce | 同一面白墙一半隔着有朝向的两面清玻璃。对照窗内外的红色反弹光，检查开启 NRD 后的墙面亮度有无格状台阶 |
 | glass_dark_rough_receiver | 透过薄玻璃看两块不同亮度的粗糙介电板和两盏彩色面灯，检查深色板是否因反照率低而丢失接收面引导 |
 | glass_transmission_receiver_layers | 横移经过半幅清玻璃，检查暗木顶、凸出接收面、可见灯边和玻璃前反射能否各自保留 |
 | atmosphere_day、atmosphere_haze | 日间和低太阳高气溶胶。原始参考的天空沿 Z 轴向上。保留独立的 PBR 天空背景图，仅光追输出包含环境照明 |

@@ -510,7 +510,8 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
         else
 #endif
             direct=hy_sample_light(m,h.position,v,uint2(h.obj,h.prim),seed,knownDiffuse,
-                                     irradiance,traced,traceEmitters,reflectedReceiver);
+                                     irradiance,traced,traceEmitters,reflectedReceiver,
+                                     false,false,true);
         bool enclosed=false;
 #if HY_ENCLOSED
         enclosed=TI_RAW(0u).w!=0u && (media.depth>0u || (refracted && crossed>0u));
@@ -537,10 +538,17 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
             direct+=hy_diffuse(m)*(estimate/float(strata));
         }
 #endif
+        // A transmitted path not handled by receiver replacement still needs
+        // diffuse transport at its actual hit. Cache allocation elsewhere in
+        // the frame does not make the receiver's irradiance piecewise constant.
+        bool rearMatte=openRefraction && TI_RAW(0u).w!=0u &&
+            through && crossed>0u && !enclosed && !knownDiffuse && !glossy && !follow &&
+            media.depth==0u && m.transmit==0 && m.back==0 && any(hy_diffuse(m)>0);
         uint address=0;
         // Only the original branch has space for an irradiance link.
         // Side paths retain their own unmodified direct estimates.
-        if(route==0u && reuse && !enclosed && !local && !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {
+        if(route==0u && reuse && !rearMatte && !enclosed && !local &&
+           !knownDiffuse && !follow && any(hy_diffuse(m)>0) && m.back==0) {
             uint a=hy_claim_irradiance(m,h.position);
             if(a!=0u) {
                 link=hy_link(a,beta*hy_diffuse(m));
@@ -557,14 +565,6 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
                 }
             }
         }
-        // A curved receiver seen directly behind the sheet cannot use a
-        // piecewise constant world-cell mean without showing cell edges.
-        // An open interface does not enter the closed-medium branch. When
-        // there are no receiver reuse slots, shade the rear diffuse hit locally.
-        // Keep its direct-light proposal, including the visible-emitter split.
-        bool rearMatte=openRefraction && HY_REUSE_SLOTS==0u && TI_RAW(0u).w!=0u &&
-            through && crossed>0u && !enclosed && !knownDiffuse && !glossy && !follow &&
-            media.depth==0u && m.transmit==0 && m.back==0 && any(hy_diffuse(m)>0);
 #if HY_DEFER_MATTE
         bool oneRoute=true;
 #if HY_SPLIT_GLASS
@@ -572,8 +572,7 @@ float3 hy_follow_one(uint2 p,TiHit h,HySurface m,float3 v,float3 micro,bool tran
 #endif
         // The terminal receiver owns the raw transmission pixel. Leave
         // side routes, resolved links and the reflected lobe in this walk.
-        if(rearMatte && transmit && route==0u && oneRoute && !reuse &&
-           !solidReflection && !traceEmitters && address==0u &&
+        if(rearMatte && route==0u && oneRoute && !reuse && !solidReflection && !traceEmitters &&
            hy_defer_matte(p,h,m,v,maxCross-crossed,beta,direct,result))return 0;
 #endif
         if(glossy || address!=0u || matte || rearMatte){

@@ -324,9 +324,12 @@ bool hy_sample_local_groups(HySurface m,float3 pos,float3 v,uint2 id,float3 albe
 // Sample emissive triangles uniformly in area, as in Falcor RTXDI. Replay
 // converts the density to solid angle before evaluating the response (D86).
 // Split only the diffuse term of the same sample and visibility test.
+// Optical cells may share stochastic irradiance. Keep delta visibility in
+// the pixel's radiance because it can change inside one receiver cell (D84).
 float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,bool knownDiffuse,
                        out float3 irradiance,bool reflectedConnection=false,bool traceEmitters=false,
-                       bool localReceiver=false,bool throughSheets=false,bool residual=false) {
+                       bool localReceiver=false,bool throughSheets=false,bool residual=false,
+                       bool shareableIrradiance=false) {
     irradiance=0;
     float3 albedo=knownDiffuse?0:hy_diffuse(m);
     float3 c=0;
@@ -340,7 +343,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
             sun.direction=d; sun.distance_to_light=HY_INF; sun.endpoint=~0u;
             float3 visibility=hy_sample_visibility(pos,m.g,id,sun,throughSheets);
             c+=rgb*visibility;
-            irradiance+=HY_RADIANCE*light*visibility;
+            if(!shareableIrradiance || HY_SUN.w>0)irradiance+=HY_RADIANCE*light*visibility;
         }
     }
     if(settings.region.z>0u) {
@@ -433,7 +436,7 @@ float3 hy_sample_light(HySurface m,float3 pos,float3 v,uint2 id,inout uint seed,
         if(any(rgb>0)){
             float3 visibility=weight*hy_sample_visibility(pos,m.g,id,r,throughSheets);
             c+=rgb*visibility;
-            irradiance+=light*visibility;
+            if(!shareableIrradiance || r.density>0)irradiance+=light*visibility;
         }
     }
     return hy_clean(c);
